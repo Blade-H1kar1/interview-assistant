@@ -1,15 +1,60 @@
 import OpenAI from 'openai'
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions'
 import type { LlmConnectionTestResult } from '@shared/domain'
-import type { LlmClientPort, LlmResolvedConfig, LlmStreamRequest } from '../core/ports'
+import type {
+  LlmChatMessage,
+  LlmClientPort,
+  LlmResolvedConfig,
+  LlmStreamRequest
+} from '../core/ports'
+
+const VISION_UNSUPPORTED_ERROR_MESSAGE =
+  '当前配置的模型不支持图片输入，请更换支持视觉的多模态模型（如 GPT-4o、Qwen-VL 等），或继续使用语音与文字提问'
+
+const VISION_UNSUPPORTED_PATTERNS = [
+  /image_url/i,
+  /multimodal/i,
+  /vision/i,
+  /does not support image/i,
+  /not support(?:ed)?.*image/i,
+  /image.*not support/i,
+  /invalid.*content.*type/i,
+  /unknown variant.*image/i,
+  /untagged enum/i,
+  /deserialize.*content/i,
+  /content must be a string/i,
+  /expected.*string.*content/i,
+  /不支持图片/,
+  /不支持多模态/,
+  /不支持视觉/
+]
 
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '')
 }
 
-function formatLlmError(err: unknown): string {
+function requestContainsImage(messages: LlmChatMessage[]): boolean {
+  return messages.some(
+    (msg) => Array.isArray(msg.content) && msg.content.some((part) => part.type === 'image_url')
+  )
+}
+
+function isVisionUnsupportedMessage(message: string): boolean {
+  return VISION_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(message))
+}
+
+function flattenMessageText(content: LlmChatMessage['content']): string {
+  if (typeof content === 'string') return content
+  return content.map((part) => (part.type === 'text' ? part.text : '')).join('\n')
+}
+
+export function formatLlmError(err: unknown, hasImage = false): string {
   if (err instanceof OpenAI.APIError) {
     if (err.status === 401 || err.status === 403) {
       return `认证失败（HTTP ${err.status}），请检查 API Key 是否有效`
+    }
+    if (hasImage && isVisionUnsupportedMessage(err.message)) {
+      return VISION_UNSUPPORTED_ERROR_MESSAGE
     }
     if (err.status === 404) {
       return `接口或模型不存在（HTTP 404），请检查 Base URL 与 Model 名称`
@@ -20,9 +65,24 @@ function formatLlmError(err: unknown): string {
     return `大模型服务端错误（HTTP ${err.status ?? '未知'}）：${err.message}`
   }
   if (err instanceof Error) {
+    if (hasImage && isVisionUnsupportedMessage(err.message)) {
+      return VISION_UNSUPPORTED_ERROR_MESSAGE
+    }
     return `连接大模型失败：${err.message}`
   }
   return '连接大模型失败，请检查网络与配置'
+}
+
+function toOpenAiMessages(messages: LlmChatMessage[]): ChatCompletionMessageParam[] {
+  return messages.map((msg) => {
+    if (msg.role === 'system') {
+      return { role: 'system', content: flattenMessageText(msg.content) }
+    }
+    if (msg.role === 'assistant') {
+      return { role: 'assistant', content: flattenMessageText(msg.content) }
+    }
+    return { role: 'user', content: msg.content }
+  })
 }
 
 export class OpenAiLlmClient implements LlmClientPort {
@@ -36,11 +96,12 @@ export class OpenAiLlmClient implements LlmClientPort {
 
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
     const client = this.createClient(request)
+    const hasImage = requestContainsImage(request.messages)
     try {
       const stream = await client.chat.completions.create(
         {
           model: request.model,
-          messages: request.messages,
+          messages: toOpenAiMessages(request.messages),
           stream: true
         },
         { signal: request.signal }
@@ -56,7 +117,7 @@ export class OpenAiLlmClient implements LlmClientPort {
       }
       return fullText
     } catch (err) {
-      throw new Error(formatLlmError(err))
+      throw new Error(formatLlmError(err, hasImage))
     }
   }
 

@@ -87,6 +87,7 @@ export function buildQaMessages(params: {
   recentQaRecords: QaRecord[]
   settings: AppSettings
   questionText: string
+  imageDataUrl?: string
   resume?: { title: string; content: string } | null
   knowledgeBlocks?: string[]
   enableSkipGate?: boolean
@@ -96,6 +97,7 @@ export function buildQaMessages(params: {
     recentQaRecords,
     settings,
     questionText,
+    imageDataUrl,
     resume,
     knowledgeBlocks = [],
     enableSkipGate = false
@@ -135,6 +137,17 @@ export function buildQaMessages(params: {
     })
   }
 
-  messages.push({ role: 'user', content: questionText.trim() })
+  const trimmedQuestion = questionText.trim()
+  if (imageDataUrl) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: trimmedQuestion },
+        { type: 'image_url', image_url: { url: imageDataUrl } }
+      ]
+    })
+  } else {
+    messages.push({ role: 'user', content: trimmedQuestion })
+  }
   return messages
 }

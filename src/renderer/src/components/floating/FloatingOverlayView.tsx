@@ -176,6 +176,7 @@ export function FloatingOverlayView({
   const transcriptSegments = detail?.transcriptSegments ?? []
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [togglingCapture, setTogglingCapture] = React.useState(false)
+  const [capturingScreenshot, setCapturingScreenshot] = React.useState(false)
   const headerRef = React.useRef<HTMLElement | null>(null)
   const bannersRef = React.useRef<HTMLDivElement | null>(null)
   const questionHeaderRef = React.useRef<HTMLDivElement | null>(null)
@@ -301,6 +302,17 @@ export function FloatingOverlayView({
     await onQuickAnswer(session.id)
   }
 
+  async function handleScreenshotQa(): Promise<void> {
+    if (!session || !isActive || !llmReady || activeStreaming || capturingScreenshot) return
+    stickToBottomRef.current = true
+    setCapturingScreenshot(true)
+    try {
+      await onScreenshotQa(session.id)
+    } finally {
+      setCapturingScreenshot(false)
+    }
+  }
+
   const questionCounterLabel =
     totalCount === 0
       ? '等待提问'
@@ -381,13 +393,23 @@ export function FloatingOverlayView({
 
           <button
             type="button"
-            disabled={!session || !isActive}
-            onClick={() => void onScreenshotQa(session?.id)}
-            title={`截屏提问（${settings.shortcuts.screenshotQa || '未设置快捷键'}）`}
+            disabled={
+              !session || !isActive || !llmReady || Boolean(activeStreaming) || capturingScreenshot
+            }
+            onClick={() => void handleScreenshotQa()}
+            title={
+              !llmReady
+                ? '请先在设置中配置大模型'
+                : `截屏提问（${settings.shortcuts.screenshotQa || '未设置快捷键'}）`
+            }
             aria-label="截屏提问"
             className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
           >
-            <Camera className="h-3.5 w-3.5" />
+            {capturingScreenshot ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Camera className="h-3.5 w-3.5" />
+            )}
           </button>
 
           <button

@@ -133,4 +133,81 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     expect(result.ok).toBe(true)
     expect(typeof result.latencyMs).toBe('number')
   })
+
+  it('sends OpenAI multimodal image_url content parts in /chat/completions', async () => {
+    const { baseUrl, requests } = await startMockServer((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      })
+      res.write(
+        `data: ${JSON.stringify({ choices: [{ delta: { content: '### 核心要点\n- 这是一道二叉树层序遍历题。' } }] })}\n\n`
+      )
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+
+    const client = new OpenAiLlmClient()
+    const full = await client.streamChat(
+      {
+        baseUrl,
+        apiKey: 'sk-vision',
+        model: 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: 'sys' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: '请解答截图中的算法题' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+            ]
+          }
+        ]
+      },
+      () => {}
+    )
+
+    expect(full).toContain('二叉树层序遍历')
+    expect(requests).toHaveLength(1)
+    const sentMessages = requests[0].body.messages as Array<{ role: string; content: unknown }>
+    expect(sentMessages[1].content).toEqual([
+      { type: 'text', text: '请解答截图中的算法题' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }
+    ])
+  })
+
+  it('maps unsupported vision model errors into a clear Chinese message', async () => {
+    const { baseUrl } = await startMockServer((_req, res) => {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'Invalid content type: image_url is not supported by this model'
+          }
+        })
+      )
+    })
+
+    const client = new OpenAiLlmClient()
+    await expect(
+      client.streamChat(
+        {
+          baseUrl,
+          apiKey: 'sk-text-only',
+          model: 'deepseek-chat',
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: '请看图解答' },
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+              ]
+            }
+          ]
+        },
+        () => {}
+      )
+    ).rejects.toThrow(/不支持图片/)
+  })
 })

@@ -1,4 +1,5 @@
-import { BrowserWindow, dialog, globalShortcut, safeStorage, screen } from 'electron'
+import { writeFile } from 'node:fs/promises'
+import { BrowserWindow, desktopCapturer, dialog, globalShortcut, safeStorage, screen } from 'electron'
 import {
   DEFAULT_FLOATING_BOUNDS,
   DEFAULT_FLOATING_OPACITY,
@@ -10,7 +11,11 @@ import {
   type ShortcutAction,
   type WindowMode
 } from '@shared/domain'
-import type { DesktopHostPort, ShortcutRegistrationResult } from '../core/ports'
+import type {
+  CapturedScreenImage,
+  DesktopHostPort,
+  ShortcutRegistrationResult
+} from '../core/ports'
 
 const SHORTCUT_ACTIONS: readonly ShortcutAction[] = ShortcutActionSchema.options
 
@@ -346,6 +351,16 @@ export class ElectronDesktopHost implements DesktopHostPort {
     return safeStorage.decryptString(cipherBuffer)
   }
 
+  private getActiveWindow(): BrowserWindow | null {
+    if (this.windowMode === 'floating' && this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      return this.floatingWindow
+    }
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      return this.mainWindow
+    }
+    return null
+  }
+
   async pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]> {
     const properties: Array<'openFile' | 'multiSelections'> = ['openFile']
     if (options?.multi) {
@@ -356,17 +371,77 @@ export class ElectronDesktopHost implements DesktopHostPort {
       properties,
       filters: [{ name: 'PDF / Markdown 文件', extensions: ['pdf', 'md'] }]
     }
-    const targetWindow =
-      this.windowMode === 'floating' && this.floatingWindow && !this.floatingWindow.isDestroyed()
-        ? this.floatingWindow
-        : this.mainWindow && !this.mainWindow.isDestroyed()
-          ? this.mainWindow
-          : null
+    const targetWindow = this.getActiveWindow()
 
     const result = targetWindow
       ? await dialog.showOpenDialog(targetWindow, dialogOptions)
       : await dialog.showOpenDialog(dialogOptions)
 
     return result.canceled ? [] : result.filePaths
+  }
+
+  async captureScreen(): Promise<CapturedScreenImage> {
+    // Allow DWM a brief moment to finish hiding the window before grabbing screen frame
+    await new Promise((resolve) => setTimeout(resolve, 140))
+
+    const referenceWindow = this.getActiveWindow()
+
+    const targetDisplay = referenceWindow
+      ? screen.getDisplayMatching(referenceWindow.getBounds())
+      : screen.getPrimaryDisplay()
+
+    const rawWidth = Math.round(targetDisplay.size.width * targetDisplay.scaleFactor)
+    const rawHeight = Math.round(targetDisplay.size.height * targetDisplay.scaleFactor)
+    const maxEdge = 1920
+    const scale = Math.min(1, maxEdge / Math.max(rawWidth, rawHeight, 1))
+    const thumbnailSize = {
+      width: Math.max(640, Math.round(rawWidth * scale)),
+      height: Math.max(360, Math.round(rawHeight * scale))
+    }
+
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize
+    })
+    if (sources.length === 0) {
+      throw new Error('未能获取到屏幕画面，请检查系统屏幕录制权限')
+    }
+
+    const matched =
+      sources.find((s) => s.display_id && String(s.display_id) === String(targetDisplay.id)) ??
+      sources[0]
+
+    const pngBuffer = matched.thumbnail.toPNG()
+    if (pngBuffer.length === 0) {
+      throw new Error('截屏图像为空，请重试')
+    }
+
+    return {
+      dataUrl: `data:image/png;base64,${pngBuffer.toString('base64')}`,
+      mimeType: 'image/png'
+    }
+  }
+
+  async saveMarkdownFile(options: {
+    defaultFileName: string
+    content: string
+  }): Promise<{ canceled: boolean; filePath?: string }> {
+    const dialogOptions = {
+      title: '导出面试复盘 Markdown',
+      defaultPath: options.defaultFileName,
+      filters: [{ name: 'Markdown 文件', extensions: ['md'] }]
+    }
+    const targetWindow = this.getActiveWindow()
+
+    const result = targetWindow
+      ? await dialog.showSaveDialog(targetWindow, dialogOptions)
+      : await dialog.showSaveDialog(dialogOptions)
+
+    if (result.canceled || !result.filePath) {
+      return { canceled: true }
+    }
+
+    await writeFile(result.filePath, options.content, 'utf-8')
+    return { canceled: false, filePath: result.filePath }
   }
 }

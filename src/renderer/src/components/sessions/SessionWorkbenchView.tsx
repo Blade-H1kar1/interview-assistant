@@ -1,12 +1,14 @@
 import * as React from 'react'
 import {
   ArrowLeft,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Edit3,
   Headphones,
+  Image as ImageIcon,
   Info,
   List,
   Loader2,
@@ -20,18 +22,23 @@ import {
   Settings,
   SlidersHorizontal,
   Square,
+  X,
   Zap
 } from 'lucide-react'
 import {
+  formatTimestampMs,
   isAsrConfigReady,
   isLlmConfigReady,
   isMicTranscriptionRequired,
+  SPEAKER_LABEL,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
   type AudioCaptureStatus,
   type AudioChannel,
   type CaptureMode,
+  type ExportSessionMarkdownInput,
+  type ExportSessionMarkdownResult,
   type InterviewSessionDetail,
   type KnowledgeBase,
   type LlmConfigSummary,
@@ -48,6 +55,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui
 import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
+import { MarkdownExportPopover } from './MarkdownExportPopover'
 import { SessionFormDialog } from './SessionFormDialog'
 
 interface SessionWorkbenchViewProps {
@@ -69,28 +77,19 @@ interface SessionWorkbenchViewProps {
   onResumeSession: (id: string) => Promise<void>
   onAskQuestion: (input: AskQuestionInput) => Promise<void>
   onQuickAnswer: (sessionId: string) => Promise<void>
+  onTriggerScreenshotQa: (sessionId?: string) => Promise<void>
+  onExportSessionMarkdown: (
+    input: ExportSessionMarkdownInput
+  ) => Promise<ExportSessionMarkdownResult | null>
   onEnterFloatingMode: (sessionId: string) => Promise<void>
   onStartAudioCapture: (sessionId: string) => Promise<void>
   onStopAudioCapture: () => Promise<void>
-}
-
-const SPEAKER_LABEL: Record<Speaker, string> = {
-  interviewer: '面试官',
-  me: '我',
-  unknown: '未区分'
 }
 
 const SPEAKER_BADGE_CLASS: Record<Speaker, string> = {
   interviewer: 'bg-[var(--accent-soft)] text-[var(--accent)]',
   me: 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]',
   unknown: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
-}
-
-function formatTimestampMs(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000))
-  const minutes = Math.floor(totalSec / 60)
-  const seconds = totalSec % 60
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
 export function SessionWorkbenchView({
@@ -112,6 +111,8 @@ export function SessionWorkbenchView({
   onResumeSession,
   onAskQuestion,
   onQuickAnswer,
+  onTriggerScreenshotQa,
+  onExportSessionMarkdown,
   onEnterFloatingMode,
   onStartAudioCapture,
   onStopAudioCapture
@@ -120,6 +121,9 @@ export function SessionWorkbenchView({
   const [editOpen, setEditOpen] = React.useState(false)
   const [prefsOpen, setPrefsOpen] = React.useState(false)
   const [questionInput, setQuestionInput] = React.useState('')
+  const [pastedImageDataUrl, setPastedImageDataUrl] = React.useState<string | null>(null)
+  const [capturingScreenshot, setCapturingScreenshot] = React.useState(false)
+  const [currentRecordImageUrl, setCurrentRecordImageUrl] = React.useState<string | null>(null)
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [directoryOpen, setDirectoryOpen] = React.useState(false)
   const [togglingCapture, setTogglingCapture] = React.useState(false)
@@ -186,17 +190,53 @@ export function SessionWorkbenchView({
 
   async function handleSendQuestion(): Promise<void> {
     const trimmed = questionInput.trim()
-    if (!trimmed || activeStreaming || !isActive) return
+    const attachedImage = pastedImageDataUrl
+    if ((!trimmed && !attachedImage) || activeStreaming || !isActive) return
     stickToBottomRef.current = true
     setQuestionInput('')
+    setPastedImageDataUrl(null)
     try {
       await onAskQuestion({
         sessionId: session.id,
         questionText: trimmed,
-        triggerType: 'text'
+        imageDataUrl: attachedImage ?? undefined,
+        triggerType: attachedImage ? 'screenshot' : 'text'
       })
     } catch {
       setQuestionInput(trimmed)
+      setPastedImageDataUrl(attachedImage)
+    }
+  }
+
+  function handleInputPaste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
+    if (!isActive || Boolean(activeStreaming)) return
+    const items = event.clipboardData?.items
+    if (!items) return
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const blob = item.getAsFile()
+        if (!blob) continue
+        event.preventDefault()
+        const reader = new FileReader()
+        reader.onload = () => {
+          if (typeof reader.result === 'string') {
+            setPastedImageDataUrl(reader.result)
+          }
+        }
+        reader.readAsDataURL(blob)
+        return
+      }
+    }
+  }
+
+  async function handleScreenshotQaClick(): Promise<void> {
+    if (!isActive || !llmReady || activeStreaming || capturingScreenshot) return
+    stickToBottomRef.current = true
+    setCapturingScreenshot(true)
+    try {
+      await onTriggerScreenshotQa(session.id)
+    } finally {
+      setCapturingScreenshot(false)
     }
   }
 
@@ -252,6 +292,23 @@ export function SessionWorkbenchView({
   const showingStreaming = Boolean(activeStreaming)
   const currentRecord = !showingStreaming && qaRecords.length > 0 ? qaRecords[selectedIndex] : null
   const displayQa = activeStreaming ?? currentRecord
+
+  React.useEffect(() => {
+    const imagePath = currentRecord?.imagePath ?? null
+    if (!imagePath || !window.interviewAssist?.readQaImageDataUrl) {
+      setCurrentRecordImageUrl(null)
+      return
+    }
+    let cancelled = false
+    void window.interviewAssist.readQaImageDataUrl(imagePath).then((url) => {
+      if (!cancelled) {
+        setCurrentRecordImageUrl(url)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [currentRecord?.id, currentRecord?.imagePath])
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -343,15 +400,23 @@ export function SessionWorkbenchView({
               <span>结束面试</span>
             </Button>
           ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={busy}
-              onClick={() => void onResumeSession(session.id)}
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>继续面试</span>
-            </Button>
+            <>
+              <MarkdownExportPopover
+                sessionId={session.id}
+                disabled={busy}
+                onExport={onExportSessionMarkdown}
+              />
+
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void onResumeSession(session.id)}
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>继续面试</span>
+              </Button>
+            </>
           )}
         </div>
       </header>
@@ -390,20 +455,41 @@ export function SessionWorkbenchView({
             )}
           </div>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={
-              !llmReady ||
-              Boolean(activeStreaming) ||
-              (transcriptSegments.length === 0 && activeInterims.length === 0)
-            }
-            title="抓取最新未答转写片段立即发起解答"
-            onClick={() => void handleManualQuickAnswer()}
-          >
-            <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>手动快答</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={!llmReady || Boolean(activeStreaming) || capturingScreenshot}
+              title={
+                !llmReady
+                  ? '请先在设置中配置大模型'
+                  : `瞬时隐藏本窗口并截取屏幕发送给大模型解答（${settings.shortcuts.screenshotQa || '未设置快捷键'}）`
+              }
+              onClick={() => void handleScreenshotQaClick()}
+            >
+              {capturingScreenshot ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+              ) : (
+                <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
+              )}
+              <span>截屏提问</span>
+            </Button>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={
+                !llmReady ||
+                Boolean(activeStreaming) ||
+                (transcriptSegments.length === 0 && activeInterims.length === 0)
+              }
+              title="抓取最新未答转写片段立即发起解答"
+              onClick={() => void handleManualQuickAnswer()}
+            >
+              <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>手动快答</span>
+            </Button>
+          </div>
         </div>
       )}
 
@@ -574,27 +660,61 @@ export function SessionWorkbenchView({
               </div>
             ) : (
               <div className="space-y-2">
+                {pastedImageDataUrl && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img
+                        src={pastedImageDataUrl}
+                        alt="待发送的粘贴截图"
+                        className="h-12 w-16 shrink-0 rounded border border-[var(--border-subtle)] object-cover"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 text-xs font-medium text-[var(--text-primary)]">
+                          <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                          <span>已粘贴图片</span>
+                        </div>
+                        <p className="truncate text-[11px] text-[var(--text-muted)]">
+                          可直接发送或补充文字说明
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="移除粘贴图片"
+                      onClick={() => setPastedImageDataUrl(null)}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                )}
+
                 <Textarea
                   rows={2}
                   disabled={!isActive || Boolean(activeStreaming)}
                   value={questionInput}
                   onChange={(e) => setQuestionInput(e.target.value)}
                   onKeyDown={handleInputKeyDown}
+                  onPaste={handleInputPaste}
                   placeholder={
                     isActive
-                      ? '输入面试官的问题，按 Enter 发送（Shift+Enter 换行）…'
+                      ? '输入问题或 Ctrl+V 粘贴截图，Enter 发送（Shift+Enter 换行）…'
                       : '复盘态下已暂停提问，点击右上角「继续面试」恢复'
                   }
                   className="min-h-[60px] resize-none bg-[var(--bg-surface)] text-xs"
                 />
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    {activeStreaming ? '正在流式生成回答…' : '自动携带岗位上下文与最近追问记忆'}
+                    {activeStreaming ? '正在流式生成回答…' : '支持粘贴图片，自动携带岗位上下文'}
                   </span>
                   <Button
                     variant="primary"
                     size="sm"
-                    disabled={!isActive || Boolean(activeStreaming) || !questionInput.trim()}
+                    disabled={
+                      !isActive ||
+                      Boolean(activeStreaming) ||
+                      (!questionInput.trim() && !pastedImageDataUrl)
+                    }
                     onClick={() => void handleSendQuestion()}
                   >
                     {activeStreaming ? (
@@ -738,6 +858,16 @@ export function SessionWorkbenchView({
                   <h2 className="mt-3 text-base font-semibold leading-snug text-[var(--text-primary)]">
                     {displayQa.questionText}
                   </h2>
+
+                  {!showingStreaming && currentRecordImageUrl && (
+                    <div className="mt-3 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                      <img
+                        src={currentRecordImageUrl}
+                        alt="提问截图"
+                        className="max-h-64 w-auto rounded object-contain"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {displayQa.briefAnswer ? (

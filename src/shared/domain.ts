@@ -12,6 +12,19 @@ export type CaptureMode = z.infer<typeof CaptureModeSchema>
 export const SpeakerSchema = z.enum(['interviewer', 'me', 'unknown'])
 export type Speaker = z.infer<typeof SpeakerSchema>
 
+export const SPEAKER_LABEL: Record<Speaker, string> = {
+  interviewer: '面试官',
+  me: '我',
+  unknown: '未区分'
+}
+
+export function formatTimestampMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(totalSec / 60)
+  const seconds = totalSec % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
 export const InterviewSessionStatusSchema = z.enum(['active', 'ended'])
 export type InterviewSessionStatus = z.infer<typeof InterviewSessionStatusSchema>
 
@@ -365,14 +378,31 @@ export interface LlmConnectionTestResult {
   latencyMs?: number
 }
 
-export const AskQuestionInputSchema = z.object({
+export const AskQuestionInputSchema = z
+  .object({
+    sessionId: z.string().min(1),
+    questionText: z.string().optional(),
+    imageDataUrl: z.string().optional(),
+    triggerType: QaTriggerTypeSchema.optional(),
+    segmentId: z.string().min(1).optional()
+  })
+  .refine((data) => Boolean((data.questionText ?? '').trim() || (data.imageDataUrl ?? '').trim()), {
+    message: '请输入提问内容或附加图片'
+  })
+
+export type AskQuestionInput = z.input<typeof AskQuestionInputSchema>
+
+export const ExportSessionMarkdownInputSchema = z.object({
   sessionId: z.string().min(1),
-  questionText: z.string().trim().min(1),
-  triggerType: QaTriggerTypeSchema.optional(),
-  segmentId: z.string().min(1).optional()
+  includeTranscripts: z.boolean().optional().default(false)
 })
 
-export type AskQuestionInput = z.infer<typeof AskQuestionInputSchema>
+export type ExportSessionMarkdownInput = z.input<typeof ExportSessionMarkdownInputSchema>
+
+export interface ExportSessionMarkdownResult {
+  canceled: boolean
+  filePath?: string
+}
 
 export type QaStreamEvent =
   | {

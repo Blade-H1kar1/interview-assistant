@@ -50,6 +50,7 @@ export function App(): React.JSX.Element {
     endSession,
     resumeSession,
     deleteSession,
+    exportSessionMarkdown,
     askQuestion,
     quickAnswer,
     handleQaStreamEvent,
@@ -166,6 +167,8 @@ export function App(): React.JSX.Element {
             onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
             onQuickAnswer={quickAnswer}
+            onTriggerScreenshotQa={triggerScreenshotQa}
+            onExportSessionMarkdown={exportSessionMarkdown}
             onEnterFloatingMode={(sessionId) => setWindowMode('floating', sessionId)}
             onStartAudioCapture={startAudioCapture}
             onStopAudioCapture={stopAudioCapture}

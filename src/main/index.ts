@@ -8,6 +8,7 @@ import type {
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   DesktopEvent,
+  ExportSessionMarkdownInput,
   FloatingWindowBounds,
   QaStreamEvent,
   TranscriptStreamEvent,
@@ -92,9 +93,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     appCore.setActiveSession(sessionId)
   )
   ipcMain.handle(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN, () => appCore.toggleWindowHidden())
-  ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) => {
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) =>
     appCore.triggerScreenshotQa(sessionId)
-  })
+  )
   ipcMain.on(IPC_CHANNELS.DESKTOP_RESIZE_FLOATING_HEIGHT, (_event, height: number) => {
     desktopHost.setFloatingContentHeight(height)
   })
@@ -135,6 +136,10 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SESSIONS_END, (_event, id: string) => appCore.endSession(id))
   ipcMain.handle(IPC_CHANNELS.SESSIONS_RESUME, (_event, id: string) => appCore.resumeSession(id))
   ipcMain.handle(IPC_CHANNELS.SESSIONS_DELETE, (_event, id: string) => appCore.deleteSession(id))
+  ipcMain.handle(
+    IPC_CHANNELS.SESSIONS_EXPORT_MARKDOWN,
+    (_event, input: ExportSessionMarkdownInput) => appCore.exportSessionMarkdown(input)
+  )
   ipcMain.handle(IPC_CHANNELS.QA_ASK, (_event, input: AskQuestionInput) =>
     appCore.askQuestion(input)
   )
@@ -142,6 +147,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     appCore.quickAnswer(sessionId)
   )
   ipcMain.handle(IPC_CHANNELS.QA_GET_ACTIVE_STREAM, () => appCore.getActiveQaStream())
+  ipcMain.handle(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, (_event, imagePath: string) =>
+    appCore.readQaImageDataUrl(imagePath)
+  )
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES,
     (_event, options?: { title?: string; multi?: boolean }) =>

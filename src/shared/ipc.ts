@@ -11,6 +11,8 @@ import type {
   CreateResumeInput,
   DesktopEvent,
   DesktopWindowState,
+  ExportSessionMarkdownInput,
+  ExportSessionMarkdownResult,
   InterviewSession,
   InterviewSessionDetail,
   KnowledgeBase,
@@ -60,9 +62,11 @@ export const IPC_CHANNELS = {
   SESSIONS_END: 'sessions:end',
   SESSIONS_RESUME: 'sessions:resume',
   SESSIONS_DELETE: 'sessions:delete',
+  SESSIONS_EXPORT_MARKDOWN: 'sessions:exportMarkdown',
   QA_ASK: 'qa:ask',
   QA_QUICK_ANSWER: 'qa:quickAnswer',
   QA_GET_ACTIVE_STREAM: 'qa:getActiveStream',
+  QA_READ_IMAGE_DATA_URL: 'qa:readImageDataUrl',
   QA_STREAM_EVENT: 'qa:streamEvent',
   DIALOG_PICK_DOCUMENT_FILES: 'dialog:pickDocumentFiles',
   RESUMES_LIST: 'resumes:list',
@@ -88,7 +92,7 @@ export interface InterviewAssistApi {
   setWindowMode(mode: WindowMode, sessionId?: string): Promise<DesktopWindowState>
   setActiveSession(sessionId: string | null): Promise<DesktopWindowState>
   toggleWindowHidden(): Promise<DesktopWindowState>
-  triggerScreenshotQa(sessionId?: string): Promise<void>
+  triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
   resizeFloatingHeight(height: number): void
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): Promise<LlmConfigSummary>
@@ -109,9 +113,11 @@ export interface InterviewAssistApi {
   endSession(id: string): Promise<InterviewSession>
   resumeSession(id: string): Promise<InterviewSession>
   deleteSession(id: string): Promise<void>
+  exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
   getActiveQaStream(): Promise<StreamingQaSnapshot | null>
+  readQaImageDataUrl(imagePath: string): Promise<string | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]>
   listResumes(): Promise<Resume[]>

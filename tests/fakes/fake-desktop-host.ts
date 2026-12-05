@@ -5,21 +5,36 @@ import type {
   WindowMode
 } from '../../src/shared/domain'
 import type {
+  CapturedScreenImage,
   DesktopHostPort,
   ShortcutRegistrationResult,
   TimerHandle
 } from '../../src/main/core/ports'
+
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 export class FakeDesktopHost implements DesktopHostPort {
   public contentProtectionEnabled: boolean | null = null
   public alwaysOnTop: boolean | null = null
   public windowMode: WindowMode = 'main'
   public windowHidden = false
+  public visibilityLog: string[] = []
   public floatingOpacity: number | null = null
   public floatingBounds: FloatingWindowBounds | null = null
   public registeredShortcuts: Partial<Record<ShortcutAction, string>> = {}
   public unregisterCount = 0
   public failShortcuts = new Set<string>()
+  public nextScreenshot: CapturedScreenImage = {
+    dataUrl: TINY_PNG_DATA_URL,
+    mimeType: 'image/png'
+  }
+  public captureScreenError: Error | null = null
+  public savedMarkdownFiles: Array<{ defaultFileName: string; content: string }> = []
+  public nextSaveMarkdownResult: { canceled: boolean; filePath?: string } = {
+    canceled: false,
+    filePath: 'C:\\exports\\interview-review.md'
+  }
   private shortcutHandler: ((action: ShortcutAction) => void) | null = null
   private boundsListeners = new Set<(bounds: FloatingWindowBounds) => void>()
 
@@ -37,6 +52,23 @@ export class FakeDesktopHost implements DesktopHostPort {
 
   setWindowHidden(hidden: boolean): void {
     this.windowHidden = hidden
+    this.visibilityLog.push(hidden ? 'hide' : 'show')
+  }
+
+  async captureScreen(): Promise<CapturedScreenImage> {
+    this.visibilityLog.push(`capture(hidden=${String(this.windowHidden)})`)
+    if (this.captureScreenError) {
+      throw this.captureScreenError
+    }
+    return { ...this.nextScreenshot }
+  }
+
+  async saveMarkdownFile(options: {
+    defaultFileName: string
+    content: string
+  }): Promise<{ canceled: boolean; filePath?: string }> {
+    this.savedMarkdownFiles.push(options)
+    return { ...this.nextSaveMarkdownResult }
   }
 
   setFloatingOpacity(opacity: number): void {

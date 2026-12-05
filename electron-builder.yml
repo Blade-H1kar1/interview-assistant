@@ -1,5 +1,7 @@
 appId: com.local.interview-assist
 productName: Interview Assist
+npmRebuild: false
+electronDist: node_modules/electron/dist
 directories:
   buildResources: build
   output: release
@@ -10,9 +12,14 @@ files:
   - "!.scratch/*"
   - "!docs/*"
   - "!electron.vite.config.*"
+  - "!vitest.config.*"
   - "!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}"
+  - "!*.tsbuildinfo"
+  - "!interview-assist.db*"
+  - "!{AGENTS.md,CONTEXT.md,.gitignore}"
 asarUnpack:
   - "**/*.node"
 win:
+  signAndEditExecutable: false
   target:
     - dir

@@ -25,6 +25,11 @@ export interface ShortcutRegistrationResult {
   errors: Partial<Record<ShortcutAction, string>>
 }
 
+export interface CapturedScreenImage {
+  dataUrl: string
+  mimeType: string
+}
+
 export interface DesktopHostPort {
   setContentProtection(enabled: boolean): void
   setAlwaysOnTop(enabled: boolean): void
@@ -38,6 +43,11 @@ export interface DesktopHostPort {
     onTrigger: (action: ShortcutAction) => void
   ): ShortcutRegistrationResult
   unregisterAllShortcuts?(): void
+  captureScreen?(): Promise<CapturedScreenImage>
+  saveMarkdownFile?(options: {
+    defaultFileName: string
+    content: string
+  }): Promise<{ canceled: boolean; filePath?: string }>
   encryptSecret(plainText: string): Buffer
   decryptSecret(cipherBuffer: Buffer): string
   pickDocumentFiles?(options?: { title?: string; multi?: boolean }): Promise<string[]>
@@ -53,9 +63,13 @@ export interface DocumentParserPort {
   parseFile(filePath: string): Promise<ParsedDocument>
 }
 
+export type LlmMessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface LlmChatMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | LlmMessageContentPart[]
 }
 
 export interface LlmResolvedConfig {

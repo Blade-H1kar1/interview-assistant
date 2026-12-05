@@ -125,11 +125,18 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     expect(secondRecord.sequenceNo).toBe(2)
     const secondMessages = llmClient.streamRequests[1].messages
-    expect(secondMessages.some((m) => m.role === 'user' && m.content.includes('事件循环'))).toBe(
-      true
-    )
     expect(
-      secondMessages.some((m) => m.role === 'assistant' && m.content.includes('宏任务和微任务'))
+      secondMessages.some(
+        (m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('事件循环')
+      )
+    ).toBe(true)
+    expect(
+      secondMessages.some(
+        (m) =>
+          m.role === 'assistant' &&
+          typeof m.content === 'string' &&
+          m.content.includes('宏任务和微任务')
+      )
     ).toBe(true)
 
     unsubscribe()

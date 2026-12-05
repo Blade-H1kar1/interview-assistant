@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
 import {
   AppSettingsSchema,
   AskQuestionInputSchema,
@@ -12,6 +13,7 @@ import {
   DEFAULT_GLOBAL_SHORTCUTS,
   DEFAULT_LLM_BASE_URL,
   DEFAULT_TENCENT_ENGINE_MODEL,
+  ExportSessionMarkdownInputSchema,
   FloatingWindowBoundsSchema,
   WindowModeSchema,
   isLocalLlmBaseUrl,
@@ -39,6 +41,8 @@ import {
   type DesktopEvent,
   type DesktopWindowState,
   type DocumentSourceType,
+  type ExportSessionMarkdownInput,
+  type ExportSessionMarkdownResult,
   type FloatingWindowBounds,
   type GlobalShortcuts,
   type InterviewSession,
@@ -69,11 +73,18 @@ import {
 import { AsrSessionManager } from './asr-session-manager'
 import { openDatabase, type SqliteDb } from './db'
 import {
+  cleanupSessionAttachments,
+  parseImageDataUrl,
+  persistSessionImage,
+  readSessionImageDataUrl
+} from './image-attachments'
+import {
   deleteDocumentChunks,
   deleteKnowledgeBaseChunks,
   replaceDocumentChunks,
   retrieveKnowledgeContext
 } from './knowledge-retrieval'
+import { formatSessionMarkdown, sanitizeMarkdownFileName } from './markdown-exporter'
 import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
 import {
   buildQaMessages,
@@ -85,6 +96,7 @@ import { TriggerEngine } from './trigger-engine'
 
 export interface CreateApplicationCoreOptions {
   dbPath: string
+  attachmentsDir?: string
   ports: ExternalPorts
 }
 
@@ -95,7 +107,8 @@ export interface ApplicationCore {
   setWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState
   setActiveSession(sessionId: string | null): DesktopWindowState
   toggleWindowHidden(): DesktopWindowState
-  triggerScreenshotQa(sessionId?: string): void
+  triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
+  readQaImageDataUrl(imagePath: string): string | null
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): LlmConfigSummary
   updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
@@ -116,6 +129,7 @@ export interface ApplicationCore {
   endSession(id: string): InterviewSession
   resumeSession(id: string): InterviewSession
   deleteSession(id: string): void
+  exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
   getActiveQaStream(): StreamingQaSnapshot | null
@@ -144,6 +158,8 @@ const ASR_META_KEY = 'asr_meta'
 const ASR_TENCENT_SECRET_KEY = 'asr_tencent_secret_key_enc'
 const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
 const DEFAULT_SESSION_TITLE = '未命名面试会话'
+const DEFAULT_SCREENSHOT_QUESTION_TEXT = '请结合截图内容解答这道面试题'
+const DEFAULT_IMAGE_QUESTION_TEXT = '请结合图片内容解答这道面试题'
 
 const SYSTEM_CLOCK: Clock = {
   now: () => new Date()
@@ -452,12 +468,16 @@ function normalizeAndValidateShortcuts(shortcuts: GlobalShortcuts): GlobalShortc
 
 export function createApplicationCore(options: CreateApplicationCoreOptions): ApplicationCore {
   const db: SqliteDb = openDatabase(options.dbPath)
+  const attachmentsRootDir =
+    options.attachmentsDir ??
+    (options.dbPath !== ':memory:' ? join(dirname(options.dbPath), 'attachments') : null)
   const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
+  let screenshotCaptureInFlight = false
   let activeQaStream: StreamingQaSnapshot | null = null
   let windowMode: WindowMode = 'main'
   let windowHidden = false
@@ -947,6 +967,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   async function executeQaRequest(params: {
     sessionId: string
     questionText: string
+    imageDataUrl?: string
     triggerType: QaTriggerType
     enableSkipGate: boolean
   }): Promise<QaRecord | null> {
@@ -961,6 +982,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const config = resolveLlmConfig()
     if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
       throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
+    }
+
+    const normalizedImageDataUrl = params.imageDataUrl?.trim() || undefined
+    if (normalizedImageDataUrl) {
+      parseImageDataUrl(normalizedImageDataUrl)
     }
 
     const settings = readSettings()
@@ -989,6 +1015,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       recentQaRecords: existingRecords,
       settings,
       questionText: params.questionText,
+      imageDataUrl: normalizedImageDataUrl,
       resume: linkedResume,
       knowledgeBlocks: retrievedKnowledge.contextBlocks,
       enableSkipGate: params.enableSkipGate
@@ -1063,19 +1090,28 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const finalSections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
     const recordId = generateId()
     const nowIso = clock.now().toISOString()
+    const persistedImagePath = normalizedImageDataUrl
+      ? persistSessionImage({
+          attachmentsRootDir,
+          sessionId: session.id,
+          recordId,
+          dataUrl: normalizedImageDataUrl
+        })
+      : null
 
     db.prepare(
       `INSERT INTO qa_records (
          id, session_id, sequence_no, question_text, trigger_type,
          image_path, brief_answer, detailed_answer, raw_answer,
          source_badges_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       recordId,
       session.id,
       sequenceNo,
       params.questionText,
       params.triggerType,
+      persistedImagePath,
       finalSections.briefAnswer,
       finalSections.detailedAnswer,
       rawAnswer,
@@ -1091,7 +1127,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       sequenceNo,
       questionText: params.questionText,
       triggerType: params.triggerType,
-      imagePath: null,
+      imagePath: persistedImagePath,
       briefAnswer: finalSections.briefAnswer,
       detailedAnswer: finalSections.detailedAnswer,
       rawAnswer,
@@ -1205,14 +1241,61 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return record
   }
 
-  function emitScreenshotShortcut(sessionId?: string): void {
+  async function performScreenshotQa(
+    sessionId?: string,
+    options?: { fromShortcut?: boolean }
+  ): Promise<QaRecord | null> {
+    if (screenshotCaptureInFlight || qaInFlightCount > 0) {
+      return null
+    }
     const targetId = resolveTargetSessionId(sessionId)
-    emitDesktopEvent({
-      type: 'shortcutAction',
-      action: 'screenshotQa',
-      sessionId: targetId,
-      message: '截屏提问将在下一阶段接入，当前快捷键与入口已就绪'
-    })
+    if (!targetId) {
+      throw new Error('请先打开一场进行中的面试会话再发起截屏提问')
+    }
+    const targetSession = requireSessionById(targetId)
+    if (targetSession.status !== 'active') {
+      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起截屏提问')
+    }
+    if (!desktopHost.captureScreen) {
+      throw new Error('当前运行环境不支持截屏提问')
+    }
+
+    screenshotCaptureInFlight = true
+    const wasVisible = !windowHidden
+    let capturedDataUrl: string
+    if (wasVisible) {
+      desktopHost.setWindowHidden?.(true)
+    }
+    try {
+      const captured = await desktopHost.captureScreen()
+      capturedDataUrl = captured.dataUrl
+    } finally {
+      if (wasVisible) {
+        desktopHost.setWindowHidden?.(windowHidden)
+      }
+      screenshotCaptureInFlight = false
+    }
+
+    try {
+      const record = await executeQaRequest({
+        sessionId: targetId,
+        questionText: DEFAULT_SCREENSHOT_QUESTION_TEXT,
+        imageDataUrl: capturedDataUrl,
+        triggerType: 'screenshot',
+        enableSkipGate: false
+      })
+      if (record) {
+        triggerEngine.recordManualTrigger(targetId)
+      }
+      return record
+    } catch (err) {
+      // For global shortcuts, executeQaRequest already broadcast qa:streamEvent error;
+      // swallow here so the shortcut handler does not emit a duplicate notice banner.
+      if (options?.fromShortcut) {
+        return null
+      }
+      throw err
+    }
   }
 
   function handleGlobalShortcut(action: ShortcutAction): void {
@@ -1294,7 +1377,31 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     if (action === 'screenshotQa') {
-      emitScreenshotShortcut()
+      const targetId = resolveTargetSessionId()
+      if (!targetId) {
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'screenshotQa',
+          sessionId: null,
+          message: '当前没有活跃的面试会话，无法执行截屏提问'
+        })
+        return
+      }
+      emitDesktopEvent({
+        type: 'shortcutAction',
+        action: 'screenshotQa',
+        sessionId: targetId
+      })
+      if (qaInFlightCount === 0 && !screenshotCaptureInFlight) {
+        void performScreenshotQa(targetId, { fromShortcut: true }).catch((err) => {
+          emitDesktopEvent({
+            type: 'shortcutAction',
+            action: 'screenshotQa',
+            sessionId: targetId,
+            message: err instanceof Error ? err.message : '截屏提问失败'
+          })
+        })
+      }
     }
   }
 
@@ -1380,8 +1487,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return applyToggleHidden()
     },
 
-    triggerScreenshotQa(sessionId?: string): void {
-      emitScreenshotShortcut(sessionId)
+    async triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null> {
+      return performScreenshotQa(sessionId)
+    },
+
+    readQaImageDataUrl(imagePath: string): string | null {
+      return readSessionImageDataUrl(attachmentsRootDir, imagePath)
     },
 
     onDesktopEvent(listener: (event: DesktopEvent) => void): () => void {
@@ -1669,7 +1780,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
       }
+      const imagePaths = listQaRecords(id)
+        .map((r) => r.imagePath)
+        .filter((p): p is string => Boolean(p))
       db.prepare('DELETE FROM interview_sessions WHERE id = ?').run(id)
+      cleanupSessionAttachments({
+        attachmentsRootDir,
+        sessionId: id,
+        imagePaths
+      })
       if (activeSessionId === id) {
         activeSessionId = null
         if (windowMode === 'floating') {
@@ -1679,12 +1798,37 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
     },
 
+    async exportSessionMarkdown(
+      input: ExportSessionMarkdownInput
+    ): Promise<ExportSessionMarkdownResult> {
+      const parsed = ExportSessionMarkdownInputSchema.parse(input)
+      const session = requireSessionById(parsed.sessionId)
+      if (!desktopHost.saveMarkdownFile) {
+        throw new Error('当前运行环境不支持导出 Markdown 文件')
+      }
+      const detail: InterviewSessionDetail = {
+        session,
+        transcriptSegments: listTranscriptSegments(session.id),
+        qaRecords: listQaRecords(session.id)
+      }
+      const content = formatSessionMarkdown(detail, {
+        includeTranscripts: parsed.includeTranscripts
+      })
+      const defaultFileName = sanitizeMarkdownFileName(`${session.title}-复盘`)
+      return desktopHost.saveMarkdownFile({ defaultFileName, content })
+    },
+
     async askQuestion(input: AskQuestionInput): Promise<QaRecord> {
       const parsed = AskQuestionInputSchema.parse(input)
-      const triggerType: QaTriggerType = parsed.triggerType ?? 'text'
+      const hasImage = Boolean(parsed.imageDataUrl?.trim())
+      const questionText =
+        (parsed.questionText ?? '').trim() ||
+        (hasImage ? DEFAULT_IMAGE_QUESTION_TEXT : '')
+      const triggerType: QaTriggerType = parsed.triggerType ?? (hasImage ? 'screenshot' : 'text')
       const record = await executeQaRequest({
         sessionId: parsed.sessionId,
-        questionText: parsed.questionText,
+        questionText,
+        imageDataUrl: parsed.imageDataUrl,
         triggerType,
         enableSkipGate: false
       })

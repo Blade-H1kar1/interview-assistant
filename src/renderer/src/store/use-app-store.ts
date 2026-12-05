@@ -17,6 +17,8 @@ import {
   type CreateResumeInput,
   type DesktopEvent,
   type DesktopWindowState,
+  type ExportSessionMarkdownInput,
+  type ExportSessionMarkdownResult,
   type InterviewSession,
   type InterviewSessionDetail,
   type KnowledgeBase,
@@ -116,6 +118,9 @@ interface AppState {
   endSession: (id: string) => Promise<void>
   resumeSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
+  exportSessionMarkdown: (
+    input: ExportSessionMarkdownInput
+  ) => Promise<ExportSessionMarkdownResult | null>
   askQuestion: (input: AskQuestionInput) => Promise<void>
   quickAnswer: (sessionId: string) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
@@ -300,6 +305,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       await window.interviewAssist.triggerScreenshotQa(sessionId)
     } catch (err) {
       set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  exportSessionMarkdown: async (input) => {
+    try {
+      set({ error: null })
+      const result = await window.interviewAssist.exportSessionMarkdown(input)
+      if (!result.canceled && result.filePath) {
+        set({ shortcutNotice: `已导出复盘 Markdown：${result.filePath}` })
+      }
+      return result
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      return null
     }
   },
 

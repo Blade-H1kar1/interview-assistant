@@ -7,6 +7,7 @@ import type {
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   DesktopEvent,
+  ExportSessionMarkdownInput,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -79,9 +80,13 @@ const interviewAssistApi: InterviewAssistApi = {
   endSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_END, id),
   resumeSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_RESUME, id),
   deleteSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_DELETE, id),
+  exportSessionMarkdown: (input: ExportSessionMarkdownInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_EXPORT_MARKDOWN, input),
   askQuestion: (input: AskQuestionInput) => ipcRenderer.invoke(IPC_CHANNELS.QA_ASK, input),
   quickAnswer: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.QA_QUICK_ANSWER, sessionId),
   getActiveQaStream: () => ipcRenderer.invoke(IPC_CHANNELS.QA_GET_ACTIVE_STREAM),
+  readQaImageDataUrl: (imagePath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, imagePath),
   onQaStreamEvent: (listener: (event: QaStreamEvent) => void) => {
     const handler = (_ipcEvent: IpcRendererEvent, payload: QaStreamEvent): void => {
       listener(payload)
