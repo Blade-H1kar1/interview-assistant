@@ -189,22 +189,22 @@ function createFloatingWindow(options: {
   opacity: number
   contentProtectionEnabled: boolean
 }): BrowserWindow {
-  const theme = core?.getSettings().theme ?? 'light'
   const window = new BrowserWindow({
     x: options.bounds.x,
     y: options.bounds.y,
     width: options.bounds.width,
     height: options.bounds.height,
-    minWidth: 340,
+    minWidth: 440,
     minHeight: 280,
     frame: false,
+    transparent: true,
     resizable: true,
     alwaysOnTop: true,
     skipTaskbar: true,
     show: false,
-    hasShadow: true,
+    hasShadow: false,
     title: 'Interview Assist · 悬浮模式',
-    backgroundColor: theme === 'dark' ? '#12161d' : '#f8f7f4',
+    backgroundColor: '#00000000',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

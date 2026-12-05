@@ -90,7 +90,8 @@ export function App(): React.JSX.Element {
   React.useEffect(() => {
     const root = document.documentElement
     root.classList.toggle('dark', settings.theme === 'dark')
-  }, [settings.theme])
+    root.classList.toggle('floating-window', isFloating)
+  }, [settings.theme, isFloating])
 
   if (isFloating) {
     return (

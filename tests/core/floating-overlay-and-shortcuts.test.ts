@@ -157,9 +157,9 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     core.onDesktopEvent((e) => desktopEvents.push(e))
 
     expect(core.getSettings().contentProtectionEnabled).toBe(true)
-    expect(core.getSettings().floatingOpacity).toBe(0.92)
+    expect(core.getSettings().floatingOpacity).toBe(0.96)
     expect(desktopHost.contentProtectionEnabled).toBe(true)
-    expect(desktopHost.floatingOpacity).toBe(0.92)
+    expect(desktopHost.floatingOpacity).toBe(0.96)
 
     // Update opacity and toggle content protection off
     core.updateSettings({

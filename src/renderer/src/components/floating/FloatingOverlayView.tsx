@@ -1,16 +1,16 @@
 import * as React from 'react'
 import {
+  AppWindow,
   Camera,
   ChevronLeft,
   ChevronRight,
   Eye,
   EyeOff,
-  GripHorizontal,
+  FileText,
+  GripVertical,
   Loader2,
-  Maximize2,
-  Radio,
   SlidersHorizontal,
-  Square,
+  Volume2,
   Zap
 } from 'lucide-react'
 import {
@@ -28,116 +28,10 @@ import {
 } from '@shared/domain'
 import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
-import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Slider } from '@renderer/components/ui/slider'
 import { cn } from '@renderer/lib/cn'
-
-interface FloatingQaCardProps {
-  displayQa: StreamingQaState | QaRecord
-  showingStreaming: boolean
-  selectedIndex: number
-  totalRecords: number
-  fontSize: number
-  onPrev: () => void
-  onNext: () => void
-}
-
-function FloatingQaCard({
-  displayQa,
-  showingStreaming,
-  selectedIndex,
-  totalRecords,
-  fontSize,
-  onPrev,
-  onNext
-}: FloatingQaCardProps): React.JSX.Element {
-  const detailedContent = displayQa.detailedAnswer || (!displayQa.briefAnswer ? displayQa.rawAnswer : '')
-
-  return (
-    <article className="space-y-3">
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone="accent">第 {displayQa.sequenceNo} 题</Badge>
-            {showingStreaming && (
-              <Badge tone="active">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                <span>流式生成中</span>
-              </Badge>
-            )}
-          </div>
-
-          <div className="flex items-center gap-0.5">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              aria-label="上一题"
-              title="上一题"
-              disabled={showingStreaming || selectedIndex <= 0}
-              onClick={onPrev}
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6"
-              aria-label="下一题"
-              title="下一题"
-              disabled={showingStreaming || selectedIndex >= totalRecords - 1}
-              onClick={onNext}
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
-
-        {displayQa.sourceBadges.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {displayQa.sourceBadges.map((badge) => (
-              <Badge key={badge} tone="neutral">
-                {badge}
-              </Badge>
-            ))}
-          </div>
-        )}
-
-        <h2 className="mt-2 text-sm font-semibold leading-snug text-[var(--text-primary)]">
-          {displayQa.questionText}
-        </h2>
-      </div>
-
-      {displayQa.briefAnswer && (
-        <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-3.5">
-          <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)]">
-            核心要点
-          </div>
-          <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
-        </div>
-      )}
-
-      {detailedContent && (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
-          {displayQa.briefAnswer && (
-            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-              展开详述
-            </div>
-          )}
-          <MarkdownContent content={detailedContent} fontSize={fontSize} />
-        </div>
-      )}
-
-      {showingStreaming && !displayQa.rawAnswer && (
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs text-[var(--text-muted)]">
-          正在等待大模型首字返回…
-        </div>
-      )}
-    </article>
-  )
-}
 
 interface FloatingOverlayViewProps {
   detail: InterviewSessionDetail | null
@@ -159,6 +53,95 @@ interface FloatingOverlayViewProps {
   onStartAudioCapture: (sessionId: string) => Promise<void>
   onStopAudioCapture: () => Promise<void>
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
+}
+
+interface FloatingQaBodyProps {
+  displayQa: StreamingQaState | QaRecord
+  showingStreaming: boolean
+  fontSize: number
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  onScroll: () => void
+}
+
+function FloatingQaBody({
+  displayQa,
+  showingStreaming,
+  fontSize,
+  scrollRef,
+  onScroll
+}: FloatingQaBodyProps): React.JSX.Element {
+  const hasBrief = Boolean(displayQa.briefAnswer)
+  const detailedContent = displayQa.detailedAnswer || (!hasBrief ? displayQa.rawAnswer : '')
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Question Header */}
+      <div className="shrink-0 px-5 pt-4 pb-3">
+        <div className="flex items-center gap-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[#b45a3c] dark:text-[#e08d6d]">
+            <Volume2 className="h-3.5 w-3.5" />
+            <span>面试官 · 第 {displayQa.sequenceNo} 题</span>
+          </span>
+          {showingStreaming && (
+            <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>正在写答案</span>
+            </span>
+          )}
+        </div>
+
+        <h2 className="mt-1.5 text-[17px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+          {displayQa.questionText}
+        </h2>
+      </div>
+
+      {/* Inner Elevated Answer Card */}
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        className="floating-qa-markdown mx-4 mb-4 min-h-0 flex-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-5 py-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
+      >
+        {displayQa.sourceBadges.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-1.5">
+            {displayQa.sourceBadges.map((badge) => (
+              <span
+                key={badge}
+                className="inline-flex items-center gap-1 rounded-md bg-[#f9ede8] px-2 py-0.5 text-[11px] font-medium text-[#b45a3c] dark:bg-[#33221c] dark:text-[#e6a489]"
+              >
+                <FileText className="h-3 w-3 shrink-0" />
+                <span>{badge}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {hasBrief && (
+          <div>
+            <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
+          </div>
+        )}
+
+        {detailedContent && (
+          <div
+            className={cn(
+              hasBrief && 'mt-3.5 border-t border-[var(--border-subtle)]/80 pt-3.5'
+            )}
+          >
+            {hasBrief && (
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                展开详述
+              </div>
+            )}
+            <MarkdownContent content={detailedContent} fontSize={fontSize} />
+          </div>
+        )}
+
+        {showingStreaming && !displayQa.rawAnswer && (
+          <div className="text-xs text-[var(--text-muted)]">正在等待大模型首字返回…</div>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function FloatingOverlayView({
@@ -208,6 +191,9 @@ export function FloatingOverlayView({
   const showingStreaming = Boolean(activeStreaming)
   const currentRecord = !showingStreaming && qaRecords.length > 0 ? qaRecords[selectedIndex] : null
   const displayQa = activeStreaming ?? currentRecord
+  const canPrev = !showingStreaming && selectedIndex > 0
+  const canNext = !showingStreaming && selectedIndex < qaRecords.length - 1
+  const opacityPercent = Math.round(settings.floatingOpacity * 100)
 
   React.useEffect(() => {
     setSelectedIndex(Math.max(0, qaRecords.length - 1))
@@ -247,53 +233,61 @@ export function FloatingOverlayView({
     await onQuickAnswer(session.id)
   }
 
-  const opacityPercent = Math.round(settings.floatingOpacity * 100)
+  const questionCounterLabel =
+    totalCount === 0
+      ? '等待提问'
+      : `第 ${displayQa?.sequenceNo ?? selectedIndex + 1} 题`
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Frameless Draggable Top Bar */}
-      <header className="app-drag-region flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+    <div className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]">
+      {/* Centered Floating Pill Top Bar */}
+      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)]/95 px-3 py-1.5 shadow-[0_6px_24px_rgba(15,23,42,0.12)] backdrop-blur-md">
+        <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
 
-          <button
-            type="button"
-            disabled={!session || !isActive || togglingCapture || (!asrReady && !isCapturingThisSession)}
-            onClick={() => void handleToggleCapture()}
-            title={
-              isCapturingThisSession
-                ? '点击停止监听'
-                : asrReady
-                  ? '点击开始监听'
-                  : '请先在设置中配置语音识别密钥'
-            }
+        <button
+          type="button"
+          disabled={!session || !isActive || togglingCapture || (!asrReady && !isCapturingThisSession)}
+          onClick={() => void handleToggleCapture()}
+          title={
+            isCapturingThisSession
+              ? '点击停止监听'
+              : asrReady
+                ? '点击开始监听'
+                : '请先在设置中配置语音识别密钥'
+          }
+          className="app-no-drag inline-flex shrink-0 items-center gap-1.5 text-xs font-medium transition-opacity hover:opacity-80 disabled:opacity-50 cursor-pointer"
+        >
+          {togglingCapture ? (
+            <Loader2 className="h-3 w-3 animate-spin text-[var(--status-active-text)]" />
+          ) : (
+            <span
+              className={cn(
+                'h-2 w-2 rounded-full',
+                isCapturingThisSession
+                  ? 'bg-[#16a34a] animate-pulse'
+                  : 'bg-[var(--text-muted)]/60'
+              )}
+            />
+          )}
+          <span
             className={cn(
-              'app-no-drag inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50',
               isCapturingThisSession
-                ? 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
-                : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                ? 'text-[#15803d] dark:text-[#6cd6a0]'
+                : 'text-[var(--text-secondary)]'
             )}
           >
-            {togglingCapture ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : isCapturingThisSession ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
-            ) : (
-              <Radio className="h-3 w-3" />
-            )}
-            <span>{isCapturingThisSession ? '监听中' : '未监听'}</span>
-          </button>
-
-          <span className="truncate text-[11px] font-medium text-[var(--text-secondary)]">
-            {totalCount === 0
-              ? '0 / 0 题'
-              : showingStreaming
-                ? `第 ${displayQa?.sequenceNo ?? 0} / ${totalCount} 题`
-                : `第 ${selectedIndex + 1} / ${qaRecords.length} 题`}
+            {isCapturingThisSession ? '正在听面试官说话' : '点击开始监听'}
           </span>
-        </div>
+        </button>
 
-        <div className="app-no-drag flex shrink-0 items-center gap-1">
+        <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+        <span className="shrink-0 text-xs font-medium text-[var(--text-secondary)]">
+          {questionCounterLabel}
+        </span>
+
+        {/* Compact Utility Actions */}
+        <div className="app-no-drag flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             disabled={
@@ -305,10 +299,10 @@ export function FloatingOverlayView({
             }
             onClick={() => void handleQuickAnswer()}
             title={`快答（${settings.shortcuts.quickAnswer || '未设置快捷键'}）`}
-            className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            aria-label="快答"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-35 cursor-pointer"
           >
-            <Zap className="h-3 w-3" />
-            <span>快答</span>
+            <Zap className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -316,8 +310,8 @@ export function FloatingOverlayView({
             disabled={!session || !isActive}
             onClick={() => void onScreenshotQa(session?.id)}
             title={`截屏提问（${settings.shortcuts.screenshotQa || '未设置快捷键'}）`}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
             aria-label="截屏提问"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
           >
             <Camera className="h-3.5 w-3.5" />
           </button>
@@ -336,9 +330,9 @@ export function FloatingOverlayView({
             }
             aria-label="切换防共享屏幕隐身"
             className={cn(
-              'inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer',
+              'inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors cursor-pointer',
               settings.contentProtectionEnabled
-                ? 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
+                ? 'text-[var(--status-active-text)] hover:bg-[var(--status-active-bg)]'
                 : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
             )}
           >
@@ -355,7 +349,7 @@ export function FloatingOverlayView({
                 type="button"
                 title={`调节悬浮透明度（当前 ${opacityPercent}%）`}
                 aria-label="调节窗口透明度"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
               </button>
@@ -380,14 +374,17 @@ export function FloatingOverlayView({
               </div>
             </PopoverContent>
           </Popover>
+        </div>
 
+        {/* Return to Main Window & End Session Pills */}
+        <div className="app-no-drag flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => void onReturnToMain()}
             title={`回到主窗口（${settings.shortcuts.toggleFloating || '未设置快捷键'}）`}
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] cursor-pointer"
           >
-            <Maximize2 className="h-3 w-3" />
+            <AppWindow className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
             <span>回到主窗口</span>
           </button>
 
@@ -397,79 +394,101 @@ export function FloatingOverlayView({
               disabled={busy}
               onClick={() => void onEndSession(session.id)}
               title="结束面试并回到主窗口复盘"
-              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)] disabled:opacity-40 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1a1d24] px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-[#e8edf4] dark:text-[#12161d] cursor-pointer"
             >
-              <Square className="h-3 w-3" />
+              <span className="h-2 w-2 rounded-[2px] bg-current" />
               <span>结束</span>
             </button>
           )}
         </div>
       </header>
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-1.5 text-[11px] text-[var(--danger)]"
-        >
-          <span className="truncate">{error}</span>
+      {/* Main Floating Rounded Focus Card */}
+      <div className="relative flex min-h-0 flex-1">
+        {canPrev && (
           <button
             type="button"
-            onClick={onClearError}
-            className="shrink-0 font-medium underline cursor-pointer"
+            aria-label="上一题"
+            title="上一题"
+            onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
+            className="absolute left-0 top-1/2 z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] shadow-md transition-colors hover:text-[var(--text-primary)] cursor-pointer"
           >
-            关闭
+            <ChevronLeft className="h-4 w-4" />
           </button>
-        </div>
-      )}
-
-      {shortcutNotice && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3 py-1.5 text-[11px] text-[var(--accent)]">
-          <span className="truncate">{shortcutNotice}</span>
-          <button
-            type="button"
-            onClick={onClearShortcutNotice}
-            className="shrink-0 font-medium underline cursor-pointer"
-          >
-            知道了
-          </button>
-        </div>
-      )}
-
-      {/* Focus Q&A Card */}
-      <div
-        ref={answerScrollRef}
-        onScroll={handleAnswerScroll}
-        className="flex-1 overflow-y-auto p-3"
-      >
-        {!session ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
-            <p className="text-xs text-[var(--text-secondary)]">当前没有活跃的面试会话</p>
-            <Button variant="primary" size="sm" onClick={() => void onReturnToMain()}>
-              回到主窗口
-            </Button>
-          </div>
-        ) : !displayQa ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 text-center">
-            <div className="text-xs font-semibold text-[var(--text-primary)]">
-              {session.title} · 等待首个提问
-            </div>
-            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              {isCapturingThisSession
-                ? `正在实时监听，可按 ${settings.shortcuts.quickAnswer || 'Alt+Q'} 或点击顶部「快答」立即生成回答。`
-                : '点击顶部「未监听」开启实时转写，或按快捷快答发起解答。'}
-            </p>
-          </div>
-        ) : (
-          <FloatingQaCard
-            displayQa={displayQa}
-            showingStreaming={showingStreaming}
-            selectedIndex={selectedIndex}
-            totalRecords={qaRecords.length}
-            fontSize={settings.answerFontSize}
-            onPrev={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
-            onNext={() => setSelectedIndex((idx) => Math.min(qaRecords.length - 1, idx + 1))}
-          />
         )}
+
+        {canNext && (
+          <button
+            type="button"
+            aria-label="下一题"
+            title="下一题"
+            onClick={() => setSelectedIndex((idx) => Math.min(qaRecords.length - 1, idx + 1))}
+            className="absolute right-0 top-1/2 z-10 flex h-8 w-8 translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] shadow-md transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        )}
+
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/96 shadow-[0_12px_36px_rgba(15,23,42,0.14)] backdrop-blur-md">
+          {error && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-1.5 text-[11px] text-[var(--danger)]"
+            >
+              <span className="truncate">{error}</span>
+              <button
+                type="button"
+                onClick={onClearError}
+                className="shrink-0 font-medium underline cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+          )}
+
+          {shortcutNotice && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-4 py-1.5 text-[11px] text-[var(--accent)]">
+              <span className="truncate">{shortcutNotice}</span>
+              <button
+                type="button"
+                onClick={onClearShortcutNotice}
+                className="shrink-0 font-medium underline cursor-pointer"
+              >
+                知道了
+              </button>
+            </div>
+          )}
+
+          {!session ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+              <p className="text-xs text-[var(--text-secondary)]">当前没有活跃的面试会话</p>
+              <Button variant="primary" size="sm" onClick={() => void onReturnToMain()}>
+                回到主窗口
+              </Button>
+            </div>
+          ) : !displayQa ? (
+            <div className="flex flex-1 flex-col justify-center p-5">
+              <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  {session.title} · 等待首个提问
+                </div>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {isCapturingThisSession
+                    ? `正在实时监听，可按 ${settings.shortcuts.quickAnswer || 'Alt+Q'} 或点击顶部闪电按钮立即生成回答。`
+                    : '点击顶部「点击开始监听」开启实时转写，或按快捷快答发起解答。'}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <FloatingQaBody
+              displayQa={displayQa}
+              showingStreaming={showingStreaming}
+              fontSize={settings.answerFontSize}
+              scrollRef={answerScrollRef}
+              onScroll={handleAnswerScroll}
+            />
+          )}
+        </main>
       </div>
     </div>
   )

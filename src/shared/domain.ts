@@ -173,9 +173,9 @@ export type WindowMode = z.infer<typeof WindowModeSchema>
 
 export const MIN_FLOATING_OPACITY = 0.35
 export const MAX_FLOATING_OPACITY = 1
-export const DEFAULT_FLOATING_OPACITY = 0.92
-export const DEFAULT_FLOATING_WIDTH = 460
-export const DEFAULT_FLOATING_HEIGHT = 540
+export const DEFAULT_FLOATING_OPACITY = 0.96
+export const DEFAULT_FLOATING_WIDTH = 580
+export const DEFAULT_FLOATING_HEIGHT = 420
 
 export const FloatingWindowBoundsSchema = z.object({
   x: z.number().int().optional(),

@@ -77,6 +77,22 @@ body,
   -webkit-app-region: no-drag;
 }
 
+html.floating-window,
+html.floating-window body,
+html.floating-window #root {
+  background-color: transparent !important;
+}
+
+/* Refined editorial list marker accent inside floating overlay answer card */
+.floating-qa-markdown ol > li::marker {
+  color: #b45a3c;
+  font-weight: 600;
+}
+
+.dark .floating-qa-markdown ol > li::marker {
+  color: #e08d6d;
+}
+
 /* Reader-friendly Markdown & highlight.js styling */
 .qa-markdown {
   line-height: 1.7;
