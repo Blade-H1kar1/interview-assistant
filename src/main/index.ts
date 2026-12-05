@@ -1,21 +1,42 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain } from 'electron'
 import type {
+  AskQuestionInput,
   CreateInterviewSessionInput,
+  QaStreamEvent,
   UpdateAppSettingsInput,
-  UpdateInterviewSessionInput
+  UpdateInterviewSessionInput,
+  UpdateLlmConfigInput
 } from '@shared/domain'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
+import { OpenAiLlmClient } from './adapters/openai-llm-client'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
 
 let core: ApplicationCore | null = null
+let unsubscribeQaStream: (() => void) | null = null
 const desktopHost = new ElectronDesktopHost()
+const llmClient = new OpenAiLlmClient()
+
+function broadcastQaStreamEvent(event: QaStreamEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.QA_STREAM_EVENT, event)
+    }
+  }
+}
 
 function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, () => appCore.getSettings())
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_event, patch: UpdateAppSettingsInput) =>
     appCore.updateSettings(patch)
+  )
+  ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_GET, () => appCore.getLlmConfig())
+  ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_UPDATE, (_event, input: UpdateLlmConfigInput) =>
+    appCore.updateLlmConfig(input)
+  )
+  ipcMain.handle(IPC_CHANNELS.LLM_TEST_CONNECTION, (_event, override?: UpdateLlmConfigInput) =>
+    appCore.testLlmConnection(override)
   )
   ipcMain.handle(IPC_CHANNELS.SESSIONS_LIST, () => appCore.listSessions())
   ipcMain.handle(IPC_CHANNELS.SESSIONS_GET, (_event, id: string) => appCore.getSessionDetail(id))
@@ -29,6 +50,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SESSIONS_END, (_event, id: string) => appCore.endSession(id))
   ipcMain.handle(IPC_CHANNELS.SESSIONS_RESUME, (_event, id: string) => appCore.resumeSession(id))
   ipcMain.handle(IPC_CHANNELS.SESSIONS_DELETE, (_event, id: string) => appCore.deleteSession(id))
+  ipcMain.handle(IPC_CHANNELS.QA_ASK, (_event, input: AskQuestionInput) =>
+    appCore.askQuestion(input)
+  )
 }
 
 function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
@@ -73,10 +97,11 @@ app.whenReady().then(() => {
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
   core = createApplicationCore({
     dbPath,
-    ports: { desktopHost }
+    ports: { desktopHost, llmClient }
   })
 
   registerIpcHandlers(core)
+  unsubscribeQaStream = core.onQaStreamEvent(broadcastQaStreamEvent)
   createMainWindow(core.getSettings().theme)
 
   app.on('activate', () => {
@@ -93,6 +118,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  unsubscribeQaStream?.()
+  unsubscribeQaStream = null
   core?.close()
   core = null
 })

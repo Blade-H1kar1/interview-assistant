@@ -1,25 +1,35 @@
 import { randomUUID } from 'node:crypto'
 import {
   AppSettingsSchema,
+  AskQuestionInputSchema,
   CreateInterviewSessionInputSchema,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_LLM_BASE_URL,
+  isLocalLlmBaseUrl,
   UpdateAppSettingsInputSchema,
   UpdateInterviewSessionInputSchema,
+  UpdateLlmConfigInputSchema,
   type AppSettings,
+  type AskQuestionInput,
   type CaptureMode,
   type CreateInterviewSessionInput,
   type InterviewSession,
   type InterviewSessionDetail,
   type InterviewSessionStatus,
+  type LlmConfigSummary,
+  type LlmConnectionTestResult,
   type QaRecord,
+  type QaStreamEvent,
   type QaTriggerType,
   type Speaker,
   type TranscriptSegment,
   type UpdateAppSettingsInput,
-  type UpdateInterviewSessionInput
+  type UpdateInterviewSessionInput,
+  type UpdateLlmConfigInput
 } from '@shared/domain'
 import { openDatabase, type SqliteDb } from './db'
-import type { Clock, ExternalPorts } from './ports'
+import type { Clock, ExternalPorts, LlmResolvedConfig } from './ports'
+import { buildQaMessages, maskApiKey, splitTwoSectionAnswer } from './prompt-builder'
 
 export interface CreateApplicationCoreOptions {
   dbPath: string
@@ -29,6 +39,9 @@ export interface CreateApplicationCoreOptions {
 export interface ApplicationCore {
   getSettings(): AppSettings
   updateSettings(patch: UpdateAppSettingsInput): AppSettings
+  getLlmConfig(): LlmConfigSummary
+  updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
+  testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
   listSessions(): InterviewSession[]
   getSessionDetail(id: string): InterviewSessionDetail | null
   createSession(input?: CreateInterviewSessionInput): InterviewSession
@@ -36,14 +49,24 @@ export interface ApplicationCore {
   endSession(id: string): InterviewSession
   resumeSession(id: string): InterviewSession
   deleteSession(id: string): void
+  askQuestion(input: AskQuestionInput): Promise<QaRecord>
+  onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   close(): void
 }
 
 const APP_SETTINGS_KEY = 'app'
+const LLM_META_KEY = 'llm_meta'
+const LLM_SECRET_KEY = 'llm_api_key_enc'
 const DEFAULT_SESSION_TITLE = '未命名面试会话'
 
 const SYSTEM_CLOCK: Clock = {
   now: () => new Date()
+}
+
+interface StoredLlmMeta {
+  baseUrl: string
+  model: string
+  apiKeyMask: string
 }
 
 interface SessionRow {
@@ -153,21 +176,42 @@ function mapQaRecordRow(row: QaRecordRow): QaRecord {
 
 export function createApplicationCore(options: CreateApplicationCoreOptions): ApplicationCore {
   const db: SqliteDb = openDatabase(options.dbPath)
-  const { desktopHost } = options.ports
+  const { desktopHost, llmClient } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
+  const qaListeners = new Set<(event: QaStreamEvent) => void>()
 
-  function readSettings(): AppSettings {
+  function emitQaEvent(event: QaStreamEvent): void {
+    for (const listener of qaListeners) {
+      listener(event)
+    }
+  }
+
+  function readSettingRaw(key: string): string | null {
     const row = db
       .prepare('SELECT value_json FROM app_settings WHERE key = ?')
-      .get(APP_SETTINGS_KEY) as { value_json?: string } | undefined
+      .get(key) as { value_json?: string } | undefined
+    return row?.value_json ?? null
+  }
 
-    if (!row?.value_json) {
-      return { ...DEFAULT_APP_SETTINGS }
-    }
+  function writeSettingRaw(key: string, valueJson: string): void {
+    db.prepare(
+      `INSERT INTO app_settings (key, value_json)
+       VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+    ).run(key, valueJson)
+  }
+
+  function deleteSettingKey(key: string): void {
+    db.prepare('DELETE FROM app_settings WHERE key = ?').run(key)
+  }
+
+  function readSettings(): AppSettings {
+    const raw = readSettingRaw(APP_SETTINGS_KEY)
+    if (!raw) return { ...DEFAULT_APP_SETTINGS }
 
     try {
-      const parsed = JSON.parse(row.value_json)
+      const parsed = JSON.parse(raw)
       const result = AppSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, ...parsed })
       return result.success ? result.data : { ...DEFAULT_APP_SETTINGS }
     } catch {
@@ -175,17 +219,62 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
   }
 
-  function writeSettings(settings: AppSettings): void {
-    db.prepare(
-      `INSERT INTO app_settings (key, value_json)
-       VALUES (?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
-    ).run(APP_SETTINGS_KEY, JSON.stringify(settings))
-  }
-
   function syncDesktopHost(settings: AppSettings): void {
     desktopHost.setContentProtection(settings.contentProtectionEnabled)
     desktopHost.setAlwaysOnTop(settings.alwaysOnTop)
+  }
+
+  function readLlmMeta(): StoredLlmMeta {
+    const raw = readSettingRaw(LLM_META_KEY)
+    if (!raw) {
+      return { baseUrl: DEFAULT_LLM_BASE_URL, model: '', apiKeyMask: '' }
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredLlmMeta>
+      return {
+        baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl : DEFAULT_LLM_BASE_URL,
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : ''
+      }
+    } catch {
+      return { baseUrl: DEFAULT_LLM_BASE_URL, model: '', apiKeyMask: '' }
+    }
+  }
+
+  function readEncryptedApiKey(): string {
+    const encoded = readSettingRaw(LLM_SECRET_KEY)
+    if (!encoded) return ''
+    try {
+      const base64 = JSON.parse(encoded) as string
+      if (!base64) return ''
+      return desktopHost.decryptSecret(Buffer.from(base64, 'base64'))
+    } catch {
+      return ''
+    }
+  }
+
+  function getLlmSummary(): LlmConfigSummary {
+    const meta = readLlmMeta()
+    const hasApiKey = Boolean(readSettingRaw(LLM_SECRET_KEY))
+    return {
+      baseUrl: meta.baseUrl,
+      model: meta.model,
+      hasApiKey,
+      apiKeyMask: hasApiKey ? meta.apiKeyMask : ''
+    }
+  }
+
+  function resolveLlmConfig(override?: UpdateLlmConfigInput): LlmResolvedConfig {
+    const parsedOverride = override ? UpdateLlmConfigInputSchema.parse(override) : {}
+    const meta = readLlmMeta()
+    const baseUrl = (parsedOverride.baseUrl ?? meta.baseUrl).trim() || DEFAULT_LLM_BASE_URL
+    const model = (parsedOverride.model ?? meta.model).trim()
+    const apiKey =
+      parsedOverride.apiKey !== undefined && parsedOverride.apiKey.trim() !== ''
+        ? parsedOverride.apiKey.trim()
+        : readEncryptedApiKey()
+
+    return { baseUrl, model, apiKey }
   }
 
   function findSessionById(id: string): InterviewSession | null {
@@ -201,6 +290,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       throw new Error(`Interview session not found: ${id}`)
     }
     return session
+  }
+
+  function listQaRecords(sessionId: string): QaRecord[] {
+    const rows = db
+      .prepare('SELECT * FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
+      .all(sessionId) as unknown as QaRecordRow[]
+    return rows.map(mapQaRecordRow)
   }
 
   function setSessionStatus(id: string, status: InterviewSessionStatus): InterviewSession {
@@ -228,9 +324,61 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         ...readSettings(),
         ...validatedPatch
       }
-      writeSettings(nextSettings)
+      writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
       syncDesktopHost(nextSettings)
       return nextSettings
+    },
+
+    getLlmConfig(): LlmConfigSummary {
+      return getLlmSummary()
+    },
+
+    updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary {
+      const parsed = UpdateLlmConfigInputSchema.parse(input)
+      const currentMeta = readLlmMeta()
+      const nextBaseUrl =
+        parsed.baseUrl !== undefined
+          ? parsed.baseUrl.trim() || DEFAULT_LLM_BASE_URL
+          : currentMeta.baseUrl
+      const nextModel = parsed.model !== undefined ? parsed.model.trim() : currentMeta.model
+      let nextMask = currentMeta.apiKeyMask
+
+      if (parsed.apiKey !== undefined) {
+        const trimmedKey = parsed.apiKey.trim()
+        if (trimmedKey === '') {
+          deleteSettingKey(LLM_SECRET_KEY)
+          nextMask = ''
+        } else {
+          const encrypted = desktopHost.encryptSecret(trimmedKey)
+          writeSettingRaw(LLM_SECRET_KEY, JSON.stringify(encrypted.toString('base64')))
+          nextMask = maskApiKey(trimmedKey)
+        }
+      }
+
+      writeSettingRaw(
+        LLM_META_KEY,
+        JSON.stringify({
+          baseUrl: nextBaseUrl,
+          model: nextModel,
+          apiKeyMask: nextMask
+        } satisfies StoredLlmMeta)
+      )
+
+      return getLlmSummary()
+    },
+
+    async testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult> {
+      if (!llmClient) {
+        return { ok: false, message: '未初始化大模型客户端适配器' }
+      }
+      const config = resolveLlmConfig(override)
+      if (!config.model) {
+        return { ok: false, message: '请先填写 Model 名称' }
+      }
+      if (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl)) {
+        return { ok: false, message: '请先填写 API Key' }
+      }
+      return llmClient.testConnection(config)
     },
 
     listSessions(): InterviewSession[] {
@@ -248,14 +396,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         .prepare('SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY start_ms ASC, created_at ASC')
         .all(id) as unknown as TranscriptRow[]
 
-      const qaRows = db
-        .prepare('SELECT * FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
-        .all(id) as unknown as QaRecordRow[]
-
       return {
         session,
         transcriptSegments: transcriptRows.map(mapTranscriptRow),
-        qaRecords: qaRows.map(mapQaRecordRow)
+        qaRecords: listQaRecords(id)
       }
     },
 
@@ -317,6 +461,136 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     deleteSession(id: string): void {
       requireSessionById(id)
       db.prepare('DELETE FROM interview_sessions WHERE id = ?').run(id)
+    },
+
+    async askQuestion(input: AskQuestionInput): Promise<QaRecord> {
+      const parsed = AskQuestionInputSchema.parse(input)
+      const session = requireSessionById(parsed.sessionId)
+      if (session.status !== 'active') {
+        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
+      }
+      if (!llmClient) {
+        throw new Error('未初始化大模型客户端，请检查应用配置')
+      }
+
+      const config = resolveLlmConfig()
+      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
+        throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
+      }
+
+      const settings = readSettings()
+      const existingRecords = listQaRecords(session.id)
+      const sequenceNo =
+        existingRecords.length > 0
+          ? existingRecords[existingRecords.length - 1].sequenceNo + 1
+          : 1
+      const triggerType: QaTriggerType = parsed.triggerType ?? 'text'
+      const requestId = generateId()
+      const sourceBadges: string[] = []
+
+      const messages = buildQaMessages({
+        session,
+        recentQaRecords: existingRecords,
+        settings,
+        questionText: parsed.questionText
+      })
+
+      emitQaEvent({
+        type: 'start',
+        requestId,
+        sessionId: session.id,
+        sequenceNo,
+        questionText: parsed.questionText,
+        triggerType,
+        sourceBadges
+      })
+
+      let rawAnswer = ''
+      try {
+        rawAnswer = await llmClient.streamChat(
+          {
+            ...config,
+            messages
+          },
+          (delta) => {
+            rawAnswer += delta
+            const sections = splitTwoSectionAnswer(rawAnswer, settings.enableBriefAnswer)
+            emitQaEvent({
+              type: 'delta',
+              requestId,
+              sessionId: session.id,
+              delta,
+              rawAnswer,
+              briefAnswer: sections.briefAnswer,
+              detailedAnswer: sections.detailedAnswer
+            })
+          }
+        )
+      } catch (err) {
+        const message = err instanceof Error ? err.message : '大模型请求失败'
+        emitQaEvent({
+          type: 'error',
+          requestId,
+          sessionId: session.id,
+          message
+        })
+        throw err
+      }
+
+      const finalSections = splitTwoSectionAnswer(rawAnswer, settings.enableBriefAnswer)
+      const recordId = generateId()
+      const nowIso = clock.now().toISOString()
+
+      db.prepare(
+        `INSERT INTO qa_records (
+           id, session_id, sequence_no, question_text, trigger_type,
+           image_path, brief_answer, detailed_answer, raw_answer,
+           source_badges_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+      ).run(
+        recordId,
+        session.id,
+        sequenceNo,
+        parsed.questionText,
+        triggerType,
+        finalSections.briefAnswer,
+        finalSections.detailedAnswer,
+        rawAnswer,
+        JSON.stringify(sourceBadges),
+        nowIso
+      )
+
+      db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, session.id)
+
+      const record: QaRecord = {
+        id: recordId,
+        sessionId: session.id,
+        sequenceNo,
+        questionText: parsed.questionText,
+        triggerType,
+        imagePath: null,
+        briefAnswer: finalSections.briefAnswer,
+        detailedAnswer: finalSections.detailedAnswer,
+        rawAnswer,
+        sourceBadges,
+        createdAt: nowIso
+      }
+
+      emitQaEvent({
+        type: 'done',
+        requestId,
+        sessionId: session.id,
+        record
+      })
+
+      return record
+    },
+
+    onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void {
+      qaListeners.add(listener)
+      return () => {
+        qaListeners.delete(listener)
+      }
     },
 
     close(): void {

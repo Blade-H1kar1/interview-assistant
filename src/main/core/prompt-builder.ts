@@ -1,0 +1,107 @@
+import type { AppSettings, InterviewSession, QaRecord } from '@shared/domain'
+import type { LlmChatMessage } from './ports'
+
+const MAX_HISTORY_TURNS = 6
+
+export function maskApiKey(plainKey: string): string {
+  const trimmed = plainKey.trim()
+  if (!trimmed) return ''
+  if (trimmed.length <= 6) return '***'
+  const prefix = trimmed.slice(0, 3)
+  const suffix = trimmed.slice(-4)
+  return `${prefix}***${suffix}`
+}
+
+export function splitTwoSectionAnswer(
+  rawAnswer: string,
+  enableBriefAnswer: boolean
+): { briefAnswer: string; detailedAnswer: string } {
+  const trimmed = rawAnswer.trim()
+  if (!enableBriefAnswer || !trimmed) {
+    return { briefAnswer: '', detailedAnswer: trimmed }
+  }
+
+  const briefMarker = /(?:^|\n)\s*(?:#{1,4}\s*|\*\*)?核心要点(?:\*\*)?\s*[:：]?\s*/
+  const detailedMarker = /(?:^|\n)\s*(?:#{1,4}\s*|\*\*)?展开详述(?:\*\*)?\s*[:：]?\s*/
+
+  const detailedMatch = detailedMarker.exec(trimmed)
+  if (detailedMatch) {
+    const beforeDetailed = trimmed.slice(0, detailedMatch.index).replace(briefMarker, '').trim()
+    const afterDetailed = trimmed.slice(detailedMatch.index + detailedMatch[0].length).trim()
+    return {
+      briefAnswer: beforeDetailed,
+      detailedAnswer: afterDetailed
+    }
+  }
+
+  const briefMatch = briefMarker.exec(trimmed)
+  if (briefMatch) {
+    const afterBrief = trimmed.slice(briefMatch.index + briefMatch[0].length).trim()
+    return { briefAnswer: afterBrief, detailedAnswer: '' }
+  }
+
+  return { briefAnswer: '', detailedAnswer: trimmed }
+}
+
+function buildJobContextBlock(session: InterviewSession): string {
+  const lines = [
+    session.company && `- 目标公司：${session.company}`,
+    session.position && `- 目标职位：${session.position}`,
+    session.techStack && `- 技术栈/编程语言：${session.techStack}`,
+    session.jd && `- 职位描述（JD）：\n${session.jd}`
+  ].filter(Boolean) as string[]
+
+  if (lines.length === 0) return ''
+  return `【当前面试岗位上下文】\n${lines.join('\n')}`
+}
+
+function buildFormatInstruction(settings: AppSettings): string {
+  if (settings.enableBriefAnswer) {
+    return [
+      '【输出结构要求】',
+      `请严格按以下两段 Markdown 结构输出：`,
+      `### 核心要点`,
+      `用 2–4 条简洁要点给出可以直接脱口而出的核心结论（目标约 ${settings.briefLengthHint} 字）。`,
+      `### 展开详述`,
+      `按第一人称自然口语展开原理、细节、权衡或项目实践（目标约 ${settings.detailedLengthHint} 字）；涉及代码或对比时可使用代码块或表格。`
+    ].join('\n')
+  }
+
+  return [
+    '【输出结构要求】',
+    `请直接输出完整回答，不要分「核心要点」小节，目标篇幅约 ${settings.detailedLengthHint} 字；涉及代码或对比时可使用代码块或表格。`
+  ].join('\n')
+}
+
+export function buildQaMessages(params: {
+  session: InterviewSession
+  recentQaRecords: QaRecord[]
+  settings: AppSettings
+  questionText: string
+}): LlmChatMessage[] {
+  const { session, recentQaRecords, settings, questionText } = params
+
+  const systemParts = [
+    '你正在协助求职者参加真实技术/业务面试。请始终以求职者本人的第一人称（「我」）自然口语直接作答，切勿自称 AI、切勿输出「好的，我来帮你回答」等元话语。',
+    '提问可能来自语音转写或快速手打，请结合岗位上下文与专业技术术语，自动纠正其中的语音同音错别字并直接按正确意图作答，无需特意指出错别字。',
+    buildJobContextBlock(session),
+    buildFormatInstruction(settings),
+    settings.customStylePrompt.trim()
+      ? `【用户自定义回答风格】\n${settings.customStylePrompt.trim()}`
+      : ''
+  ].filter(Boolean)
+
+  const messages: LlmChatMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }]
+
+  const historySlice = recentQaRecords.slice(-MAX_HISTORY_TURNS)
+  for (const record of historySlice) {
+    messages.push({ role: 'user', content: record.questionText })
+    messages.push({
+      role: 'assistant',
+      content: record.rawAnswer || record.detailedAnswer || record.briefAnswer
+    })
+  }
+
+  messages.push({ role: 'user', content: questionText.trim() })
+  return messages
+}

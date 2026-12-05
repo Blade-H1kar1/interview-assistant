@@ -1,14 +1,33 @@
 import { create } from 'zustand'
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_LLM_CONFIG,
   type AppSettings,
+  type AskQuestionInput,
   type CreateInterviewSessionInput,
   type InterviewSession,
   type InterviewSessionDetail,
+  type LlmConfigSummary,
+  type LlmConnectionTestResult,
   type NavSection,
+  type QaStreamEvent,
+  type QaTriggerType,
   type UpdateAppSettingsInput,
-  type UpdateInterviewSessionInput
+  type UpdateInterviewSessionInput,
+  type UpdateLlmConfigInput
 } from '@shared/domain'
+
+export interface StreamingQaState {
+  requestId: string
+  sessionId: string
+  sequenceNo: number
+  questionText: string
+  triggerType: QaTriggerType
+  sourceBadges: string[]
+  rawAnswer: string
+  briefAnswer: string
+  detailedAnswer: string
+}
 
 interface AppState {
   initialized: boolean
@@ -16,12 +35,16 @@ interface AppState {
   error: string | null
   activeNav: NavSection
   settings: AppSettings
+  llmConfig: LlmConfigSummary
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
+  streamingQa: StreamingQaState | null
   bootstrap: () => Promise<void>
   setActiveNav: (nav: NavSection) => void
   clearError: () => void
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
+  updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
+  testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   openSession: (id: string) => Promise<void>
   closeSession: () => void
   createSession: (input?: CreateInterviewSessionInput) => Promise<InterviewSession>
@@ -29,6 +52,8 @@ interface AppState {
   endSession: (id: string) => Promise<void>
   resumeSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
+  askQuestion: (input: AskQuestionInput) => Promise<void>
+  handleQaStreamEvent: (event: QaStreamEvent) => void
 }
 
 function formatErrorMessage(err: unknown): string {
@@ -59,17 +84,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   error: null,
   activeNav: 'interviews',
   settings: DEFAULT_APP_SETTINGS,
+  llmConfig: DEFAULT_LLM_CONFIG,
   sessions: [],
   activeSessionDetail: null,
+  streamingQa: null,
 
   bootstrap: async () => {
     try {
       set({ busy: true, error: null })
-      const [settings, sessions] = await Promise.all([
+      const [settings, llmConfig, sessions] = await Promise.all([
         window.interviewAssist.getSettings(),
+        window.interviewAssist.getLlmConfig(),
         window.interviewAssist.listSessions()
       ])
-      set({ settings, sessions, initialized: true, busy: false })
+      set({ settings, llmConfig, sessions, initialized: true, busy: false })
     } catch (err) {
       set({ error: formatErrorMessage(err), initialized: true, busy: false })
     }
@@ -91,6 +119,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       set({ error: formatErrorMessage(err) })
     }
+  },
+
+  updateLlmConfig: async (input) => {
+    set({ error: null })
+    try {
+      const llmConfig = await window.interviewAssist.updateLlmConfig(input)
+      set({ llmConfig })
+      return llmConfig
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      throw err
+    }
+  },
+
+  testLlmConnection: async (override) => {
+    return window.interviewAssist.testLlmConnection(override)
   },
 
   openSession: async (id) => {
@@ -167,6 +211,77 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ sessions, activeSessionDetail, busy: false })
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
+    }
+  },
+
+  askQuestion: async (input) => {
+    set({ error: null })
+    try {
+      await window.interviewAssist.askQuestion(input)
+      const sessions = await window.interviewAssist.listSessions()
+      set({ sessions })
+    } catch (err) {
+      set({ error: formatErrorMessage(err), streamingQa: null })
+      throw err
+    }
+  },
+
+  handleQaStreamEvent: (event) => {
+    if (event.type === 'start') {
+      set({
+        streamingQa: {
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          sequenceNo: event.sequenceNo,
+          questionText: event.questionText,
+          triggerType: event.triggerType,
+          sourceBadges: event.sourceBadges,
+          rawAnswer: '',
+          briefAnswer: '',
+          detailedAnswer: ''
+        }
+      })
+      return
+    }
+
+    if (event.type === 'delta') {
+      const current = get().streamingQa
+      if (!current || current.requestId !== event.requestId) return
+      set({
+        streamingQa: {
+          ...current,
+          rawAnswer: event.rawAnswer,
+          briefAnswer: event.briefAnswer,
+          detailedAnswer: event.detailedAnswer
+        }
+      })
+      return
+    }
+
+    if (event.type === 'done') {
+      const detail = get().activeSessionDetail
+      const nextDetail =
+        detail && detail.session.id === event.sessionId
+          ? {
+              ...detail,
+              qaRecords: detail.qaRecords.some((r) => r.id === event.record.id)
+                ? detail.qaRecords
+                : [...detail.qaRecords, event.record]
+            }
+          : detail
+
+      set({
+        activeSessionDetail: nextDetail,
+        streamingQa: null
+      })
+      return
+    }
+
+    if (event.type === 'error') {
+      set({
+        streamingQa: null,
+        error: event.message
+      })
     }
   }
 }))

@@ -13,24 +13,34 @@ export function App(): React.JSX.Element {
     error,
     activeNav,
     settings,
+    llmConfig,
     sessions,
     activeSessionDetail,
+    streamingQa,
     bootstrap,
     setActiveNav,
     clearError,
     updateSettings,
+    updateLlmConfig,
+    testLlmConnection,
     openSession,
     closeSession,
     createSession,
     updateSession,
     endSession,
     resumeSession,
-    deleteSession
+    deleteSession,
+    askQuestion,
+    handleQaStreamEvent
   } = useAppStore()
 
   React.useEffect(() => {
     void bootstrap()
   }, [bootstrap])
+
+  React.useEffect(() => {
+    return window.interviewAssist.onQaStreamEvent(handleQaStreamEvent)
+  }, [handleQaStreamEvent])
 
   React.useEffect(() => {
     const root = document.documentElement
@@ -51,11 +61,16 @@ export function App(): React.JSX.Element {
         return (
           <SessionWorkbenchView
             detail={activeSessionDetail}
+            settings={settings}
+            llmConfig={llmConfig}
+            streamingQa={streamingQa}
             busy={busy}
             onBack={closeSession}
+            onOpenSettings={() => setActiveNav('settings')}
             onUpdateSession={updateSession}
             onEndSession={endSession}
             onResumeSession={resumeSession}
+            onAskQuestion={askQuestion}
           />
         )
       }
@@ -97,7 +112,15 @@ export function App(): React.JSX.Element {
       )
     }
 
-    return <SettingsView settings={settings} onUpdateSettings={updateSettings} />
+    return (
+      <SettingsView
+        settings={settings}
+        llmConfig={llmConfig}
+        onUpdateSettings={updateSettings}
+        onUpdateLlmConfig={updateLlmConfig}
+        onTestLlmConnection={testLlmConnection}
+      />
+    )
   }
 
   return (

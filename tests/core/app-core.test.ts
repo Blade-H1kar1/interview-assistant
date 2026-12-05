@@ -31,7 +31,7 @@ describe('ApplicationCore — Settings & Theme Persistence', () => {
       ports: { desktopHost, clock }
     })
 
-    expect(core.getSettings()).toEqual({
+    expect(core.getSettings()).toMatchObject({
       theme: 'light',
       contentProtectionEnabled: true,
       alwaysOnTop: false
@@ -45,7 +45,7 @@ describe('ApplicationCore — Settings & Theme Persistence', () => {
       alwaysOnTop: true
     })
 
-    expect(updated).toEqual({
+    expect(updated).toMatchObject({
       theme: 'dark',
       contentProtectionEnabled: false,
       alwaysOnTop: true
@@ -62,7 +62,7 @@ describe('ApplicationCore — Settings & Theme Persistence', () => {
       ports: { desktopHost: restartedHost, clock }
     })
 
-    expect(restartedCore.getSettings()).toEqual({
+    expect(restartedCore.getSettings()).toMatchObject({
       theme: 'dark',
       contentProtectionEnabled: false,
       alwaysOnTop: true
