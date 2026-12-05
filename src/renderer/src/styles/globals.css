@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #f8f7f4;
+  --bg-sidebar: #f1efe9;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f4f2ed;
+  --border-subtle: #e3e0d8;
+  --border-strong: #cfc9bc;
+  --text-primary: #1d2430;
+  --text-secondary: #586272;
+  --text-muted: #7f8896;
+  --accent: #2455a4;
+  --accent-hover: #1c4484;
+  --accent-soft: #eaf0fa;
+  --accent-foreground: #ffffff;
+  --status-active-bg: #e7f5ee;
+  --status-active-text: #1b6b45;
+  --status-ended-bg: #eceff3;
+  --status-ended-text: #4c5767;
+  --danger: #b9382c;
+  --danger-hover: #992d23;
+  --danger-soft: #fbeceb;
+}
+
+.dark {
+  --bg-canvas: #12161d;
+  --bg-sidebar: #161b24;
+  --bg-surface: #1b222d;
+  --bg-subtle: #202835;
+  --border-subtle: #2a3444;
+  --border-strong: #39465b;
+  --text-primary: #e8edf4;
+  --text-secondary: #a1aec0;
+  --text-muted: #78869a;
+  --accent: #5b8def;
+  --accent-hover: #73a0f5;
+  --accent-soft: #1e2d47;
+  --accent-foreground: #0d131d;
+  --status-active-bg: #173327;
+  --status-active-text: #6cd6a0;
+  --status-ended-bg: #252e3c;
+  --status-ended-text: #a5b2c4;
+  --danger: #e06154;
+  --danger-hover: #ec776b;
+  --danger-soft: #3a2020;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family:
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei UI',
+    system-ui,
+    -apple-system,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}

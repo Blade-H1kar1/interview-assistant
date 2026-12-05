@@ -1,0 +1,18 @@
+appId: com.local.interview-assist
+productName: Interview Assist
+directories:
+  buildResources: build
+  output: release
+files:
+  - "!**/.vscode/*"
+  - "!src/*"
+  - "!tests/*"
+  - "!.scratch/*"
+  - "!docs/*"
+  - "!electron.vite.config.*"
+  - "!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}"
+asarUnpack:
+  - "**/*.node"
+win:
+  target:
+    - dir

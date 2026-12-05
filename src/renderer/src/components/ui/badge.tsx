@@ -1,0 +1,28 @@
+import * as React from 'react'
+import { cn } from '@renderer/lib/cn'
+
+export type BadgeTone = 'neutral' | 'active' | 'ended' | 'accent'
+
+export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  tone?: BadgeTone
+}
+
+const TONE_CLASSES: Record<BadgeTone, string> = {
+  neutral: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
+  active: 'bg-[var(--status-active-bg)] text-[var(--status-active-text)] border-transparent',
+  ended: 'bg-[var(--status-ended-bg)] text-[var(--status-ended-text)] border-transparent',
+  accent: 'bg-[var(--accent-soft)] text-[var(--accent)] border-transparent'
+}
+
+export function Badge({ className, tone = 'neutral', ...props }: BadgeProps): React.JSX.Element {
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium',
+        TONE_CLASSES[tone],
+        className
+      )}
+      {...props}
+    />
+  )
+}
