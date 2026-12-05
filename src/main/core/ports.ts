@@ -1,4 +1,11 @@
-import type { DocumentSourceType, LlmConnectionTestResult } from '@shared/domain'
+import type {
+  AsrConnectionTestResult,
+  AsrProviderType,
+  AudioChannel,
+  DashscopeAsrModel,
+  DocumentSourceType,
+  LlmConnectionTestResult
+} from '@shared/domain'
 
 export interface Clock {
   now(): Date
@@ -43,9 +50,52 @@ export interface LlmClientPort {
   testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult>
 }
 
+export interface AsrResolvedConfig {
+  provider: AsrProviderType
+  tencent: {
+    appId: string
+    secretId: string
+    secretKey: string
+    engineModelType: string
+  }
+  dashscope: {
+    model: DashscopeAsrModel
+    apiKey: string
+    vocabularyId: string
+  }
+  hotwords: string[]
+}
+
+export interface AsrTranscriptCallbackEvent {
+  text: string
+  startMs: number
+  endMs: number
+  isFinal: boolean
+}
+
+export interface AsrStreamSession {
+  sendPcm(chunk: Buffer): void
+  stop(): Promise<void>
+}
+
+export interface AsrStreamCallbacks {
+  onTranscript: (event: AsrTranscriptCallbackEvent) => void
+  onError: (message: string) => void
+}
+
+export interface AsrProviderPort {
+  openStream(
+    config: AsrResolvedConfig,
+    channel: AudioChannel,
+    callbacks: AsrStreamCallbacks
+  ): Promise<AsrStreamSession>
+  testConnection(config: AsrResolvedConfig): Promise<AsrConnectionTestResult>
+}
+
 export interface ExternalPorts {
   desktopHost: DesktopHostPort
   llmClient?: LlmClientPort
+  asrProvider?: AsrProviderPort
   documentParser?: DocumentParserPort
   clock?: Clock
   idGenerator?: () => string

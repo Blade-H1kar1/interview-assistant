@@ -1,6 +1,10 @@
 import type {
   AppSettings,
   AskQuestionInput,
+  AsrConfigSummary,
+  AsrConnectionTestResult,
+  AudioCaptureStatus,
+  AudioChannel,
   CreateInterviewSessionInput,
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
@@ -14,7 +18,9 @@ import type {
   QaRecord,
   QaStreamEvent,
   Resume,
+  TranscriptStreamEvent,
   UpdateAppSettingsInput,
+  UpdateAsrConfigInput,
   UpdateInterviewSessionInput,
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
@@ -28,6 +34,14 @@ export const IPC_CHANNELS = {
   LLM_CONFIG_GET: 'llm:getConfig',
   LLM_CONFIG_UPDATE: 'llm:updateConfig',
   LLM_TEST_CONNECTION: 'llm:testConnection',
+  ASR_CONFIG_GET: 'asr:getConfig',
+  ASR_CONFIG_UPDATE: 'asr:updateConfig',
+  ASR_TEST_CONNECTION: 'asr:testConnection',
+  AUDIO_START_CAPTURE: 'audio:startCapture',
+  AUDIO_STOP_CAPTURE: 'audio:stopCapture',
+  AUDIO_GET_STATUS: 'audio:getStatus',
+  AUDIO_PUSH_PCM: 'audio:pushPcm',
+  TRANSCRIPT_STREAM_EVENT: 'transcript:streamEvent',
   SESSIONS_LIST: 'sessions:list',
   SESSIONS_GET: 'sessions:get',
   SESSIONS_CREATE: 'sessions:create',
@@ -60,6 +74,14 @@ export interface InterviewAssistApi {
   getLlmConfig(): Promise<LlmConfigSummary>
   updateLlmConfig(input: UpdateLlmConfigInput): Promise<LlmConfigSummary>
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  getAsrConfig(): Promise<AsrConfigSummary>
+  updateAsrConfig(input: UpdateAsrConfigInput): Promise<AsrConfigSummary>
+  testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult>
+  startAudioCapture(sessionId: string): Promise<AudioCaptureStatus>
+  stopAudioCapture(): Promise<AudioCaptureStatus>
+  getAudioCaptureStatus(): Promise<AudioCaptureStatus>
+  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array): void
+  onTranscriptStreamEvent(listener: (event: TranscriptStreamEvent) => void): () => void
   listSessions(): Promise<InterviewSession[]>
   getSessionDetail(id: string): Promise<InterviewSessionDetail | null>
   createSession(input?: CreateInterviewSessionInput): Promise<InterviewSession>

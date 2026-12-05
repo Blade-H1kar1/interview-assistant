@@ -2,11 +2,15 @@ import * as React from 'react'
 import { CheckCircle2, KeyRound, Loader2, Moon, Plug, Sun, XCircle } from 'lucide-react'
 import type {
   AppSettings,
+  AsrConfigSummary,
+  AsrConnectionTestResult,
   LlmConfigSummary,
   LlmConnectionTestResult,
   ThemeMode,
+  UpdateAsrConfigInput,
   UpdateLlmConfigInput
 } from '@shared/domain'
+import { AsrSettingsCard } from './AsrSettingsCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -16,17 +20,23 @@ import { cn } from '@renderer/lib/cn'
 interface SettingsViewProps {
   settings: AppSettings
   llmConfig: LlmConfigSummary
+  asrConfig: AsrConfigSummary
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   onTestLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
+  onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
 }
 
 export function SettingsView({
   settings,
   llmConfig,
+  asrConfig,
   onUpdateSettings,
   onUpdateLlmConfig,
-  onTestLlmConnection
+  onTestLlmConnection,
+  onUpdateAsrConfig,
+  onTestAsrConnection
 }: SettingsViewProps): React.JSX.Element {
   const [baseUrl, setBaseUrl] = React.useState(llmConfig.baseUrl)
   const [model, setModel] = React.useState(llmConfig.model)
@@ -229,6 +239,13 @@ export function SettingsView({
               )}
             </form>
           </section>
+
+          {/* Realtime ASR Configuration */}
+          <AsrSettingsCard
+            asrConfig={asrConfig}
+            onUpdateAsrConfig={onUpdateAsrConfig}
+            onTestAsrConnection={onTestAsrConnection}
+          />
 
           {/* Theme */}
           <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">

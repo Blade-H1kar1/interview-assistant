@@ -1,0 +1,317 @@
+import { createHmac, randomInt, randomUUID } from 'node:crypto'
+import WebSocket from 'ws'
+import {
+  DEFAULT_TENCENT_ENGINE_MODEL,
+  type AsrConnectionTestResult,
+  type AudioChannel
+} from '@shared/domain'
+import type {
+  AsrProviderPort,
+  AsrResolvedConfig,
+  AsrStreamCallbacks,
+  AsrStreamSession,
+  AsrTranscriptCallbackEvent
+} from '../core/ports'
+
+const DEFAULT_TENCENT_WS_BASE = 'wss://asr.cloud.tencent.com/asr/v2'
+const CONNECT_TIMEOUT_MS = 8_000
+
+export interface TencentUrlParams {
+  appId: string
+  secretId: string
+  secretKey: string
+  engineModelType?: string
+  hotwords?: string[]
+  voiceId?: string
+  timestamp?: number
+  nonce?: number
+  baseWsUrl?: string
+}
+
+export type ParsedTencentMessage =
+  | { kind: 'handshake' }
+  | { kind: 'transcript'; event: AsrTranscriptCallbackEvent }
+  | { kind: 'final' }
+  | { kind: 'error'; code: number; message: string }
+  | { kind: 'ignore' }
+
+export function formatTencentHotwordList(hotwords: string[]): string {
+  const entries: string[] = []
+  for (const raw of hotwords) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (trimmed.includes('|')) {
+      entries.push(trimmed)
+    } else {
+      entries.push(`${trimmed}|10`)
+    }
+  }
+  return entries.join(',')
+}
+
+export function buildTencentAsrUrl(params: TencentUrlParams): string {
+  const baseWsUrl = (params.baseWsUrl ?? DEFAULT_TENCENT_WS_BASE).replace(/\/+$/, '')
+  const appId = params.appId.trim()
+  const timestamp = params.timestamp ?? Math.floor(Date.now() / 1000)
+  const expired = timestamp + 86_400
+  const nonce = params.nonce ?? randomInt(100_000, 999_999_999)
+  const voiceId = params.voiceId ?? randomUUID().replace(/-/g, '')
+  const engineModelType = params.engineModelType?.trim() || DEFAULT_TENCENT_ENGINE_MODEL
+  const hotwordList = formatTencentHotwordList(params.hotwords ?? [])
+
+  const queryPairs: Record<string, string> = {
+    engine_model_type: engineModelType,
+    expired: String(expired),
+    needvad: '1',
+    nonce: String(nonce),
+    secretid: params.secretId.trim(),
+    timestamp: String(timestamp),
+    voice_format: '1',
+    voice_id: voiceId
+  }
+  if (hotwordList) {
+    queryPairs.hotword_list = hotwordList
+  }
+
+  const sortedKeys = Object.keys(queryPairs).sort()
+  const rawQuery = sortedKeys.map((key) => `${key}=${queryPairs[key]}`).join('&')
+
+  // Tencent ASR v2 signature uses host+path+rawQuery without protocol scheme
+  const urlWithoutScheme = `${baseWsUrl.replace(/^wss?:\/\//i, '')}/${appId}?${rawQuery}`
+  const signature = createHmac('sha1', params.secretKey)
+    .update(urlWithoutScheme)
+    .digest('base64')
+
+  const encodedQuery = sortedKeys
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(queryPairs[key])}`)
+    .join('&')
+
+  return `${baseWsUrl}/${encodeURIComponent(appId)}?${encodedQuery}&signature=${encodeURIComponent(signature)}`
+}
+
+interface RawTencentPayload {
+  code?: number
+  message?: string
+  final?: number
+  result?: {
+    slice_type?: number
+    start_time?: number
+    end_time?: number
+    voice_text_str?: string
+  }
+}
+
+export function parseTencentAsrMessage(rawData: string): ParsedTencentMessage {
+  let payload: RawTencentPayload
+  try {
+    payload = JSON.parse(rawData) as RawTencentPayload
+  } catch {
+    return { kind: 'ignore' }
+  }
+
+  if (typeof payload.code === 'number' && payload.code !== 0) {
+    return {
+      kind: 'error',
+      code: payload.code,
+      message: payload.message || `腾讯云语音识别错误（code=${payload.code}）`
+    }
+  }
+
+  if (payload.result && typeof payload.result.voice_text_str === 'string') {
+    const text = payload.result.voice_text_str.trim()
+    if (!text) {
+      return payload.final === 1 ? { kind: 'final' } : { kind: 'ignore' }
+    }
+    return {
+      kind: 'transcript',
+      event: {
+        text,
+        startMs: typeof payload.result.start_time === 'number' ? payload.result.start_time : 0,
+        endMs: typeof payload.result.end_time === 'number' ? payload.result.end_time : 0,
+        isFinal: payload.result.slice_type === 2
+      }
+    }
+  }
+
+  if (payload.final === 1) {
+    return { kind: 'final' }
+  }
+
+  if (payload.code === 0) {
+    return { kind: 'handshake' }
+  }
+
+  return { kind: 'ignore' }
+}
+
+export class TencentAsrAdapter implements AsrProviderPort {
+  private readonly baseWsUrl: string
+
+  constructor(options?: { baseWsUrl?: string }) {
+    this.baseWsUrl = options?.baseWsUrl ?? DEFAULT_TENCENT_WS_BASE
+  }
+
+  async openStream(
+    config: AsrResolvedConfig,
+    _channel: AudioChannel,
+    callbacks: AsrStreamCallbacks
+  ): Promise<AsrStreamSession> {
+    const { appId, secretId, secretKey, engineModelType } = config.tencent
+    if (!appId.trim() || !secretId.trim() || !secretKey.trim()) {
+      throw new Error('腾讯云实时语音识别缺少 AppID、SecretId 或 SecretKey')
+    }
+
+    const wsUrl = buildTencentAsrUrl({
+      appId,
+      secretId,
+      secretKey,
+      engineModelType,
+      hotwords: config.hotwords,
+      baseWsUrl: this.baseWsUrl
+    })
+
+    const ws = new WebSocket(wsUrl)
+    let closed = false
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        ws.terminate()
+        reject(new Error('腾讯云实时语音识别建连超时'))
+      }, CONNECT_TIMEOUT_MS)
+
+      ws.once('open', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+
+      ws.once('error', (err) => {
+        clearTimeout(timer)
+        reject(new Error(`腾讯云实时语音识别连接失败：${err.message}`))
+      })
+    })
+
+    ws.on('message', (data) => {
+      const parsed = parseTencentAsrMessage(data.toString())
+      if (parsed.kind === 'transcript') {
+        callbacks.onTranscript(parsed.event)
+      } else if (parsed.kind === 'error') {
+        callbacks.onError(`腾讯云 ASR 错误（${parsed.code}）：${parsed.message}`)
+      }
+    })
+
+    ws.on('error', (err) => {
+      if (!closed) {
+        callbacks.onError(`腾讯云 ASR 传输异常：${err.message}`)
+      }
+    })
+
+    ws.on('close', (code) => {
+      if (!closed) {
+        closed = true
+        callbacks.onError(`腾讯云 ASR 连接意外断开（code=${code}），请重新开始监听`)
+      }
+    })
+
+    return {
+      sendPcm(chunk: Buffer): void {
+        if (!closed && ws.readyState === WebSocket.OPEN && chunk.length > 0) {
+          ws.send(chunk)
+        }
+      },
+      async stop(): Promise<void> {
+        if (closed) return
+        closed = true
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'end' }))
+          } catch {
+            // ignore send failure on shutdown
+          }
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(() => {
+              ws.terminate()
+              resolve()
+            }, 800)
+            ws.once('close', () => {
+              clearTimeout(timer)
+              resolve()
+            })
+            ws.close()
+          })
+        } else if (ws.readyState === WebSocket.CONNECTING) {
+          ws.terminate()
+        }
+      }
+    }
+  }
+
+  async testConnection(config: AsrResolvedConfig): Promise<AsrConnectionTestResult> {
+    const { appId, secretId, secretKey, engineModelType } = config.tencent
+    if (!appId.trim() || !secretId.trim() || !secretKey.trim()) {
+      return { ok: false, message: '请填写完整的腾讯云 AppID、SecretId 和 SecretKey' }
+    }
+
+    const startedAt = Date.now()
+    const wsUrl = buildTencentAsrUrl({
+      appId,
+      secretId,
+      secretKey,
+      engineModelType,
+      hotwords: config.hotwords,
+      baseWsUrl: this.baseWsUrl
+    })
+
+    return new Promise<AsrConnectionTestResult>((resolve) => {
+      let settled = false
+      const ws = new WebSocket(wsUrl)
+
+      const finish = (result: AsrConnectionTestResult): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'end' }))
+            ws.close()
+          } else {
+            ws.terminate()
+          }
+        } catch {
+          // ignore cleanup errors
+        }
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        finish({ ok: false, message: '连接超时，请检查网络或腾讯云 ASR 配置' })
+      }, CONNECT_TIMEOUT_MS)
+
+      ws.on('message', (data) => {
+        const parsed = parseTencentAsrMessage(data.toString())
+        if (parsed.kind === 'handshake' || parsed.kind === 'transcript' || parsed.kind === 'final') {
+          const latencyMs = Date.now() - startedAt
+          finish({
+            ok: true,
+            message: `腾讯云实时语音识别连通正常（${latencyMs} ms）`,
+            latencyMs
+          })
+        } else if (parsed.kind === 'error') {
+          finish({
+            ok: false,
+            message: `鉴权或参数失败（${parsed.code}）：${parsed.message}`
+          })
+        }
+      })
+
+      ws.once('error', (err) => {
+        finish({ ok: false, message: `连接失败：${err.message}` })
+      })
+
+      ws.once('close', (code) => {
+        if (!settled) {
+          finish({ ok: false, message: `服务端提前关闭连接（code=${code}）` })
+        }
+      })
+    })
+  }
+}

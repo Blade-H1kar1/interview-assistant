@@ -4,20 +4,28 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  Headphones,
   List,
   Loader2,
   MessageSquareText,
   Mic,
+  MicOff,
   Play,
+  Radio,
   Send,
   Settings,
   SlidersHorizontal,
   Square
 } from 'lucide-react'
 import {
+  isAsrConfigReady,
   isLlmConfigReady,
   type AppSettings,
   type AskQuestionInput,
+  type AsrConfigSummary,
+  type AudioCaptureStatus,
+  type AudioChannel,
+  type CaptureMode,
   type InterviewSessionDetail,
   type KnowledgeBase,
   type LlmConfigSummary,
@@ -25,12 +33,13 @@ import {
   type Speaker,
   type UpdateInterviewSessionInput
 } from '@shared/domain'
-import type { StreamingQaState } from '@renderer/store/use-app-store'
+import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { AnswerPreferencesDialog } from '@renderer/components/qa/AnswerPreferencesDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
+import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
 import { SessionFormDialog } from './SessionFormDialog'
@@ -41,6 +50,9 @@ interface SessionWorkbenchViewProps {
   knowledgeBases: KnowledgeBase[]
   settings: AppSettings
   llmConfig: LlmConfigSummary
+  asrConfig: AsrConfigSummary
+  audioCaptureStatus: AudioCaptureStatus
+  interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
   busy: boolean
   onBack: () => void
@@ -50,6 +62,8 @@ interface SessionWorkbenchViewProps {
   onEndSession: (id: string) => Promise<void>
   onResumeSession: (id: string) => Promise<void>
   onAskQuestion: (input: AskQuestionInput) => Promise<void>
+  onStartAudioCapture: (sessionId: string) => Promise<void>
+  onStopAudioCapture: () => Promise<void>
 }
 
 const SPEAKER_LABEL: Record<Speaker, string> = {
@@ -58,12 +72,28 @@ const SPEAKER_LABEL: Record<Speaker, string> = {
   unknown: '未区分'
 }
 
+const SPEAKER_BADGE_CLASS: Record<Speaker, string> = {
+  interviewer: 'bg-[var(--accent-soft)] text-[var(--accent)]',
+  me: 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]',
+  unknown: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+}
+
+function formatTimestampMs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000))
+  const minutes = Math.floor(totalSec / 60)
+  const seconds = totalSec % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
 export function SessionWorkbenchView({
   detail,
   resumes,
   knowledgeBases,
   settings,
   llmConfig,
+  asrConfig,
+  audioCaptureStatus,
+  interimTranscripts,
   streamingQa,
   busy,
   onBack,
@@ -72,7 +102,9 @@ export function SessionWorkbenchView({
   onUpdateSession,
   onEndSession,
   onResumeSession,
-  onAskQuestion
+  onAskQuestion,
+  onStartAudioCapture,
+  onStopAudioCapture
 }: SessionWorkbenchViewProps): React.JSX.Element {
   const { session, transcriptSegments, qaRecords } = detail
   const [editOpen, setEditOpen] = React.useState(false)
@@ -80,13 +112,46 @@ export function SessionWorkbenchView({
   const [questionInput, setQuestionInput] = React.useState('')
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [directoryOpen, setDirectoryOpen] = React.useState(false)
+  const [togglingCapture, setTogglingCapture] = React.useState(false)
   const answerScrollRef = React.useRef<HTMLDivElement | null>(null)
+  const transcriptScrollRef = React.useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = React.useRef(true)
 
   const activeStreaming = streamingQa && streamingQa.sessionId === session.id ? streamingQa : null
   const isActive = session.status === 'active'
   const llmReady = isLlmConfigReady(llmConfig)
+  const asrReady = isAsrConfigReady(asrConfig)
+  const isCapturingThisSession =
+    audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
+  const activeInterims = Object.values(interimTranscripts).filter(
+    (item): item is InterimTranscriptState => Boolean(item && item.sessionId === session.id)
+  )
   const totalCount = qaRecords.length + (activeStreaming ? 1 : 0)
+
+  // Auto-scroll left transcript timeline on new final/interim items
+  React.useEffect(() => {
+    const el = transcriptScrollRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [transcriptSegments.length, activeInterims.map((i) => i.text).join('|')])
+
+  async function handleToggleCapture(): Promise<void> {
+    setTogglingCapture(true)
+    try {
+      if (isCapturingThisSession) {
+        await onStopAudioCapture()
+      } else {
+        await onStartAudioCapture(session.id)
+      }
+    } finally {
+      setTogglingCapture(false)
+    }
+  }
+
+  async function handleToggleCaptureMode(): Promise<void> {
+    const nextMode: CaptureMode = session.captureMode === 'dual' ? 'mic' : 'dual'
+    await onUpdateSession(session.id, { captureMode: nextMode })
+  }
 
   // Jump to newest Q&A record when a new record finishes or session changes
   React.useEffect(() => {
@@ -165,14 +230,44 @@ export function SessionWorkbenchView({
               <Badge tone={isActive ? 'active' : 'ended'}>
                 {isActive ? '实时辅助态' : '复盘态'}
               </Badge>
-              <Badge tone="neutral">
-                {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
-              </Badge>
+              <button
+                type="button"
+                disabled={!isActive || busy}
+                onClick={() => void handleToggleCaptureMode()}
+                title="点击一键切换双路模式 / 单麦模式"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50 cursor-pointer"
+              >
+                {session.captureMode === 'dual' ? (
+                  <Headphones className="h-3 w-3" />
+                ) : (
+                  <Mic className="h-3 w-3" />
+                )}
+                <span>{session.captureMode === 'dual' ? '双路模式' : '单麦模式'}</span>
+              </button>
             </div>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {isActive && (
+            <Button
+              variant={isCapturingThisSession ? 'secondary' : 'primary'}
+              size="sm"
+              disabled={togglingCapture || (!asrReady && !isCapturingThisSession)}
+              title={!asrReady ? '请先在设置中配置语音识别密钥' : undefined}
+              onClick={() => void handleToggleCapture()}
+            >
+              {togglingCapture ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isCapturingThisSession ? (
+                <MicOff className="h-3.5 w-3.5 text-[var(--danger)]" />
+              ) : (
+                <Radio className="h-3.5 w-3.5" />
+              )}
+              <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
+            </Button>
+          )}
+
           <Button variant="secondary" size="sm" onClick={() => setPrefsOpen(true)}>
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>
@@ -227,18 +322,43 @@ export function SessionWorkbenchView({
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
               <Mic className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>转写片段</span>
+              {isCapturingThisSession && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--status-active-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--status-active-text)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+                  监听中
+                </span>
+              )}
             </div>
             <span className="text-[11px] text-[var(--text-muted)]">
               共 {transcriptSegments.length} 条
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4">
-            {transcriptSegments.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
-                {isActive
-                  ? '实时语音转写片段将按时间轴持续追加在此处，并标注说话人（面试官 / 我 / 未区分）。现在也可以直接在下方手动输入问题获取参考解答。'
-                  : '当前面试会话暂无保存的转写片段。点击右上角「继续面试」可随时恢复实时辅助。'}
+          {isActive && session.captureMode === 'dual' && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2 text-[11px] text-[var(--text-secondary)]">
+              <span>同时转写我的发言（关闭可省一半识别费用）</span>
+              <Switch
+                aria-label="同时转写我的发言"
+                checked={settings.transcribeMyVoice}
+                onCheckedChange={(checked) => void onUpdateSettings({ transcribeMyVoice: checked })}
+              />
+            </div>
+          )}
+
+          <div ref={transcriptScrollRef} className="flex-1 overflow-y-auto p-4">
+            {transcriptSegments.length === 0 && activeInterims.length === 0 ? (
+              <div className="space-y-3 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <p>
+                  {isActive
+                    ? '点击顶部「开始监听」启动实时语音转写，片段将按时间轴持续追加并标注说话人（面试官 / 我 / 未区分）。原始音频仅驻留内存，绝不落盘。'
+                    : '当前面试会话暂无保存的转写片段。点击右上角「继续面试」可随时恢复实时辅助。'}
+                </p>
+                {isActive && !asrReady && (
+                  <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+                    <Settings className="h-3.5 w-3.5" />
+                    <span>前往配置语音识别</span>
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="space-y-2.5">
@@ -248,13 +368,40 @@ export function SessionWorkbenchView({
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
                   >
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <span className="font-medium text-[var(--text-secondary)]">
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                          SPEAKER_BADGE_CLASS[segment.speaker]
+                        )}
+                      >
                         {SPEAKER_LABEL[segment.speaker]}
                       </span>
-                      <span>{Math.floor(segment.startMs / 1000)}s</span>
+                      <span>{formatTimestampMs(segment.startMs)}</span>
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-[var(--text-primary)]">
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-primary)]">
                       {segment.text}
+                    </p>
+                  </div>
+                ))}
+
+                {activeInterims.map((interim) => (
+                  <div
+                    key={`interim-${interim.channel}`}
+                    className="rounded-lg border border-dashed border-[var(--accent)]/50 bg-[var(--accent-soft)]/40 p-3"
+                  >
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                          SPEAKER_BADGE_CLASS[interim.speaker]
+                        )}
+                      >
+                        {SPEAKER_LABEL[interim.speaker]} · 识别中
+                      </span>
+                      <span>{formatTimestampMs(interim.startMs)}</span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)] italic">
+                      {interim.text}
                     </p>
                   </div>
                 ))}

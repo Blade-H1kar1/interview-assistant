@@ -1,12 +1,15 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   AskQuestionInput,
+  AudioChannel,
   CreateInterviewSessionInput,
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   QaStreamEvent,
+  TranscriptStreamEvent,
   UpdateAppSettingsInput,
+  UpdateAsrConfigInput,
   UpdateInterviewSessionInput,
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
@@ -24,6 +27,27 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_UPDATE, input),
   testLlmConnection: (override?: UpdateLlmConfigInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_CONNECTION, override),
+  getAsrConfig: () => ipcRenderer.invoke(IPC_CHANNELS.ASR_CONFIG_GET),
+  updateAsrConfig: (input: UpdateAsrConfigInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ASR_CONFIG_UPDATE, input),
+  testAsrConnection: (override?: UpdateAsrConfigInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.ASR_TEST_CONNECTION, override),
+  startAudioCapture: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUDIO_START_CAPTURE, sessionId),
+  stopAudioCapture: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_STOP_CAPTURE),
+  getAudioCaptureStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_GET_STATUS),
+  pushAudioPcm: (channel: AudioChannel, pcmData: Uint8Array) => {
+    ipcRenderer.send(IPC_CHANNELS.AUDIO_PUSH_PCM, channel, pcmData)
+  },
+  onTranscriptStreamEvent: (listener: (event: TranscriptStreamEvent) => void) => {
+    const handler = (_ipcEvent: IpcRendererEvent, payload: TranscriptStreamEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(IPC_CHANNELS.TRANSCRIPT_STREAM_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.TRANSCRIPT_STREAM_EVENT, handler)
+    }
+  },
   listSessions: () => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_LIST),
   getSessionDetail: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_GET, id),
   createSession: (input?: CreateInterviewSessionInput) =>

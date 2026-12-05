@@ -7,9 +7,12 @@ import {
   CreateKnowledgeDocumentInputSchema,
   CreateResumeInputSchema,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_DASHSCOPE_ASR_MODEL,
   DEFAULT_LLM_BASE_URL,
+  DEFAULT_TENCENT_ENGINE_MODEL,
   isLocalLlmBaseUrl,
   UpdateAppSettingsInputSchema,
+  UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
   UpdateKnowledgeBaseInputSchema,
   UpdateKnowledgeDocumentInputSchema,
@@ -17,11 +20,17 @@ import {
   UpdateResumeInputSchema,
   type AppSettings,
   type AskQuestionInput,
+  type AsrConfigSummary,
+  type AsrConnectionTestResult,
+  type AsrProviderType,
+  type AudioCaptureStatus,
+  type AudioChannel,
   type CaptureMode,
   type CreateInterviewSessionInput,
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
+  type DashscopeAsrModel,
   type DocumentSourceType,
   type InterviewSession,
   type InterviewSessionDetail,
@@ -36,13 +45,16 @@ import {
   type Resume,
   type Speaker,
   type TranscriptSegment,
+  type TranscriptStreamEvent,
   type UpdateAppSettingsInput,
+  type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput
 } from '@shared/domain'
+import { AsrSessionManager } from './asr-session-manager'
 import { openDatabase, type SqliteDb } from './db'
 import {
   deleteDocumentChunks,
@@ -50,7 +62,7 @@ import {
   replaceDocumentChunks,
   retrieveKnowledgeContext
 } from './knowledge-retrieval'
-import type { Clock, ExternalPorts, LlmResolvedConfig } from './ports'
+import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
 import { buildQaMessages, maskApiKey, splitTwoSectionAnswer } from './prompt-builder'
 
 export interface CreateApplicationCoreOptions {
@@ -64,6 +76,15 @@ export interface ApplicationCore {
   getLlmConfig(): LlmConfigSummary
   updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  getAsrConfig(): AsrConfigSummary
+  updateAsrConfig(input: UpdateAsrConfigInput): AsrConfigSummary
+  testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult>
+  startAudioCapture(sessionId: string): Promise<AudioCaptureStatus>
+  stopAudioCapture(): Promise<AudioCaptureStatus>
+  getAudioCaptureStatus(): AudioCaptureStatus
+  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void
+  sliceMicPcmBuffer(startMs: number, endMs: number): Buffer
+  onTranscriptStreamEvent(listener: (event: TranscriptStreamEvent) => void): () => void
   listSessions(): InterviewSession[]
   getSessionDetail(id: string): InterviewSessionDetail | null
   createSession(input?: CreateInterviewSessionInput): InterviewSession
@@ -93,6 +114,9 @@ export interface ApplicationCore {
 const APP_SETTINGS_KEY = 'app'
 const LLM_META_KEY = 'llm_meta'
 const LLM_SECRET_KEY = 'llm_api_key_enc'
+const ASR_META_KEY = 'asr_meta'
+const ASR_TENCENT_SECRET_KEY = 'asr_tencent_secret_key_enc'
+const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
 const DEFAULT_SESSION_TITLE = '未命名面试会话'
 
 const SYSTEM_CLOCK: Clock = {
@@ -103,6 +127,22 @@ interface StoredLlmMeta {
   baseUrl: string
   model: string
   apiKeyMask: string
+}
+
+interface StoredAsrMeta {
+  provider: AsrProviderType
+  tencent: {
+    appId: string
+    secretId: string
+    secretKeyMask: string
+    engineModelType: string
+  }
+  dashscope: {
+    model: DashscopeAsrModel
+    apiKeyMask: string
+    vocabularyId: string
+  }
+  hotwords: string[]
 }
 
 interface SessionRow {
@@ -283,7 +323,7 @@ function normalizeIdList(ids: string[] | undefined): string[] {
 
 export function createApplicationCore(options: CreateApplicationCoreOptions): ApplicationCore {
   const db: SqliteDb = openDatabase(options.dbPath)
-  const { desktopHost, llmClient, documentParser } = options.ports
+  const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
@@ -348,8 +388,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
   }
 
-  function readEncryptedApiKey(): string {
-    const encoded = readSettingRaw(LLM_SECRET_KEY)
+  function readEncryptedSecret(key: string): string {
+    const encoded = readSettingRaw(key)
     if (!encoded) return ''
     try {
       const base64 = JSON.parse(encoded) as string
@@ -359,6 +399,167 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return ''
     }
   }
+
+  function writeEncryptedSecret(key: string, plainText: string): string {
+    const trimmed = plainText.trim()
+    if (!trimmed) {
+      deleteSettingKey(key)
+      return ''
+    }
+    const encrypted = desktopHost.encryptSecret(trimmed)
+    writeSettingRaw(key, JSON.stringify(encrypted.toString('base64')))
+    return maskApiKey(trimmed)
+  }
+
+  function readEncryptedApiKey(): string {
+    return readEncryptedSecret(LLM_SECRET_KEY)
+  }
+
+  function normalizeHotwords(list: string[] | undefined): string[] {
+    if (!list) return []
+    return Array.from(new Set(list.map((w) => w.trim()).filter(Boolean)))
+  }
+
+  function readAsrMeta(): StoredAsrMeta {
+    const fallback: StoredAsrMeta = {
+      provider: 'tencent',
+      tencent: {
+        appId: '',
+        secretId: '',
+        secretKeyMask: '',
+        engineModelType: DEFAULT_TENCENT_ENGINE_MODEL
+      },
+      dashscope: {
+        model: DEFAULT_DASHSCOPE_ASR_MODEL,
+        apiKeyMask: '',
+        vocabularyId: ''
+      },
+      hotwords: []
+    }
+    const raw = readSettingRaw(ASR_META_KEY)
+    if (!raw) return fallback
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredAsrMeta>
+      return {
+        provider: parsed.provider === 'dashscope' ? 'dashscope' : 'tencent',
+        tencent: {
+          appId: typeof parsed.tencent?.appId === 'string' ? parsed.tencent.appId : '',
+          secretId: typeof parsed.tencent?.secretId === 'string' ? parsed.tencent.secretId : '',
+          secretKeyMask:
+            typeof parsed.tencent?.secretKeyMask === 'string' ? parsed.tencent.secretKeyMask : '',
+          engineModelType:
+            typeof parsed.tencent?.engineModelType === 'string' &&
+            parsed.tencent.engineModelType.trim()
+              ? parsed.tencent.engineModelType
+              : DEFAULT_TENCENT_ENGINE_MODEL
+        },
+        dashscope: {
+          model:
+            parsed.dashscope?.model === 'fun-asr-realtime'
+              ? 'fun-asr-realtime'
+              : DEFAULT_DASHSCOPE_ASR_MODEL,
+          apiKeyMask:
+            typeof parsed.dashscope?.apiKeyMask === 'string' ? parsed.dashscope.apiKeyMask : '',
+          vocabularyId:
+            typeof parsed.dashscope?.vocabularyId === 'string' ? parsed.dashscope.vocabularyId : ''
+        },
+        hotwords: normalizeHotwords(Array.isArray(parsed.hotwords) ? parsed.hotwords : [])
+      }
+    } catch {
+      return fallback
+    }
+  }
+
+  function getAsrSummary(): AsrConfigSummary {
+    const meta = readAsrMeta()
+    const hasTencentSecret = Boolean(readSettingRaw(ASR_TENCENT_SECRET_KEY))
+    const hasDashscopeKey = Boolean(readSettingRaw(ASR_DASHSCOPE_SECRET_KEY))
+    return {
+      provider: meta.provider,
+      tencent: {
+        appId: meta.tencent.appId,
+        secretId: meta.tencent.secretId,
+        hasSecretKey: hasTencentSecret,
+        secretKeyMask: hasTencentSecret ? meta.tencent.secretKeyMask : '',
+        engineModelType: meta.tencent.engineModelType
+      },
+      dashscope: {
+        model: meta.dashscope.model,
+        hasApiKey: hasDashscopeKey,
+        apiKeyMask: hasDashscopeKey ? meta.dashscope.apiKeyMask : '',
+        vocabularyId: meta.dashscope.vocabularyId
+      },
+      hotwords: meta.hotwords
+    }
+  }
+
+  function resolveAsrConfig(override?: UpdateAsrConfigInput): AsrResolvedConfig {
+    const parsed = override ? UpdateAsrConfigInputSchema.parse(override) : {}
+    const meta = readAsrMeta()
+
+    const tencentSecretKey =
+      parsed.tencent?.secretKey !== undefined && parsed.tencent.secretKey.trim() !== ''
+        ? parsed.tencent.secretKey.trim()
+        : readEncryptedSecret(ASR_TENCENT_SECRET_KEY)
+
+    const dashscopeApiKey =
+      parsed.dashscope?.apiKey !== undefined && parsed.dashscope.apiKey.trim() !== ''
+        ? parsed.dashscope.apiKey.trim()
+        : readEncryptedSecret(ASR_DASHSCOPE_SECRET_KEY)
+
+    return {
+      provider: parsed.provider ?? meta.provider,
+      tencent: {
+        appId: (parsed.tencent?.appId ?? meta.tencent.appId).trim(),
+        secretId: (parsed.tencent?.secretId ?? meta.tencent.secretId).trim(),
+        secretKey: tencentSecretKey,
+        engineModelType:
+          (parsed.tencent?.engineModelType ?? meta.tencent.engineModelType).trim() ||
+          DEFAULT_TENCENT_ENGINE_MODEL
+      },
+      dashscope: {
+        model: parsed.dashscope?.model ?? meta.dashscope.model,
+        apiKey: dashscopeApiKey,
+        vocabularyId: (parsed.dashscope?.vocabularyId ?? meta.dashscope.vocabularyId).trim()
+      },
+      hotwords:
+        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : meta.hotwords
+    }
+  }
+
+  function insertTranscriptSegment(input: {
+    sessionId: string
+    speaker: Speaker
+    text: string
+    startMs: number
+    endMs: number
+  }): TranscriptSegment {
+    const id = generateId()
+    const createdAt = clock.now().toISOString()
+    db.prepare(
+      `INSERT INTO transcript_segments (
+         id, session_id, speaker, text, start_ms, end_ms, is_final, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+    ).run(id, input.sessionId, input.speaker, input.text, input.startMs, input.endMs, createdAt)
+
+    return {
+      id,
+      sessionId: input.sessionId,
+      speaker: input.speaker,
+      text: input.text,
+      startMs: input.startMs,
+      endMs: input.endMs,
+      isFinal: true,
+      createdAt
+    }
+  }
+
+  const asrSessionManager = new AsrSessionManager({
+    getAsrProvider: () => asrProvider,
+    resolveAsrConfig: () => resolveAsrConfig(),
+    persistFinalSegment: insertTranscriptSegment,
+    clock
+  })
 
   function getLlmSummary(): LlmConfigSummary {
     const meta = readLlmMeta()
@@ -519,6 +720,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return requireSessionById(id)
   }
 
+  function reconcileActiveCaptureIfNeeded(transcribeMyVoice: boolean): void {
+    const activeSessionId = asrSessionManager.getActiveSessionId()
+    if (!activeSessionId) return
+    const activeSession = findSessionById(activeSessionId)
+    if (!activeSession) return
+    void asrSessionManager.reconcile(activeSession.captureMode, transcribeMyVoice)
+  }
+
   const initialSettings = readSettings()
   syncDesktopHost(initialSettings)
 
@@ -535,6 +744,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
       syncDesktopHost(nextSettings)
+      if (validatedPatch.transcribeMyVoice !== undefined) {
+        reconcileActiveCaptureIfNeeded(nextSettings.transcribeMyVoice)
+      }
       return nextSettings
     },
 
@@ -590,6 +802,94 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return llmClient.testConnection(config)
     },
 
+    getAsrConfig(): AsrConfigSummary {
+      return getAsrSummary()
+    },
+
+    updateAsrConfig(input: UpdateAsrConfigInput): AsrConfigSummary {
+      const parsed = UpdateAsrConfigInputSchema.parse(input)
+      const current = readAsrMeta()
+
+      let nextTencentMask = current.tencent.secretKeyMask
+      if (parsed.tencent?.secretKey !== undefined) {
+        nextTencentMask = writeEncryptedSecret(ASR_TENCENT_SECRET_KEY, parsed.tencent.secretKey)
+      }
+
+      let nextDashscopeMask = current.dashscope.apiKeyMask
+      if (parsed.dashscope?.apiKey !== undefined) {
+        nextDashscopeMask = writeEncryptedSecret(ASR_DASHSCOPE_SECRET_KEY, parsed.dashscope.apiKey)
+      }
+
+      const nextMeta: StoredAsrMeta = {
+        provider: parsed.provider ?? current.provider,
+        tencent: {
+          appId:
+            parsed.tencent?.appId !== undefined
+              ? parsed.tencent.appId.trim()
+              : current.tencent.appId,
+          secretId:
+            parsed.tencent?.secretId !== undefined
+              ? parsed.tencent.secretId.trim()
+              : current.tencent.secretId,
+          secretKeyMask: nextTencentMask,
+          engineModelType:
+            parsed.tencent?.engineModelType !== undefined
+              ? parsed.tencent.engineModelType.trim() || DEFAULT_TENCENT_ENGINE_MODEL
+              : current.tencent.engineModelType
+        },
+        dashscope: {
+          model: parsed.dashscope?.model ?? current.dashscope.model,
+          apiKeyMask: nextDashscopeMask,
+          vocabularyId:
+            parsed.dashscope?.vocabularyId !== undefined
+              ? parsed.dashscope.vocabularyId.trim()
+              : current.dashscope.vocabularyId
+        },
+        hotwords:
+          parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : current.hotwords
+      }
+
+      writeSettingRaw(ASR_META_KEY, JSON.stringify(nextMeta))
+      return getAsrSummary()
+    },
+
+    async testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult> {
+      if (!asrProvider) {
+        return { ok: false, message: '未初始化实时语音识别客户端' }
+      }
+      const config = resolveAsrConfig(override)
+      return asrProvider.testConnection(config)
+    },
+
+    async startAudioCapture(sessionId: string): Promise<AudioCaptureStatus> {
+      const session = requireSessionById(sessionId)
+      if (session.status !== 'active') {
+        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再开始语音转写')
+      }
+      const settings = readSettings()
+      return asrSessionManager.start(session.id, session.captureMode, settings.transcribeMyVoice)
+    },
+
+    async stopAudioCapture(): Promise<AudioCaptureStatus> {
+      return asrSessionManager.stop()
+    },
+
+    getAudioCaptureStatus(): AudioCaptureStatus {
+      return asrSessionManager.getStatus()
+    },
+
+    pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void {
+      asrSessionManager.pushPcm(channel, pcmData)
+    },
+
+    sliceMicPcmBuffer(startMs: number, endMs: number): Buffer {
+      return asrSessionManager.sliceMicPcmBuffer(startMs, endMs)
+    },
+
+    onTranscriptStreamEvent(listener: (event: TranscriptStreamEvent) => void): () => void {
+      return asrSessionManager.onEvent(listener)
+    },
+
     listSessions(): InterviewSession[] {
       const rows = db
         .prepare('SELECT * FROM interview_sessions ORDER BY updated_at DESC, created_at DESC')
@@ -602,7 +902,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (!session) return null
 
       const transcriptRows = db
-        .prepare('SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY start_ms ASC, created_at ASC')
+        .prepare('SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY created_at ASC, start_ms ASC')
         .all(id) as unknown as TranscriptRow[]
 
       return {
@@ -691,10 +991,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         id
       )
 
-      return requireSessionById(id)
+      const updated = requireSessionById(id)
+      if (
+        parsed.captureMode !== undefined &&
+        asrSessionManager.getActiveSessionId() === id
+      ) {
+        void asrSessionManager.reconcile(updated.captureMode, readSettings().transcribeMyVoice)
+      }
+      return updated
     },
 
     endSession(id: string): InterviewSession {
+      if (asrSessionManager.getActiveSessionId() === id) {
+        void asrSessionManager.stop()
+      }
       return setSessionStatus(id, 'ended')
     },
 
@@ -704,6 +1014,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     deleteSession(id: string): void {
       requireSessionById(id)
+      if (asrSessionManager.getActiveSessionId() === id) {
+        void asrSessionManager.stop()
+      }
       db.prepare('DELETE FROM interview_sessions WHERE id = ?').run(id)
     },
 
@@ -1030,6 +1343,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     close(): void {
+      void asrSessionManager.stop()
       db.close()
     }
   }

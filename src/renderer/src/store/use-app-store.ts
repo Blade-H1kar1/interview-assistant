@@ -1,9 +1,15 @@
 import { create } from 'zustand'
 import {
   DEFAULT_APP_SETTINGS,
+  DEFAULT_ASR_CONFIG,
+  DEFAULT_AUDIO_CAPTURE_STATUS,
   DEFAULT_LLM_CONFIG,
   type AppSettings,
   type AskQuestionInput,
+  type AsrConfigSummary,
+  type AsrConnectionTestResult,
+  type AudioCaptureStatus,
+  type AudioChannel,
   type CreateInterviewSessionInput,
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
@@ -18,13 +24,26 @@ import {
   type QaStreamEvent,
   type QaTriggerType,
   type Resume,
+  type Speaker,
+  type TranscriptStreamEvent,
   type UpdateAppSettingsInput,
+  type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput
 } from '@shared/domain'
+import { rendererAudioCapture } from '@renderer/lib/audio-capture'
+
+export interface InterimTranscriptState {
+  sessionId: string
+  channel: AudioChannel
+  speaker: Speaker
+  text: string
+  startMs: number
+  endMs: number
+}
 
 export interface StreamingQaState {
   requestId: string
@@ -45,6 +64,9 @@ interface AppState {
   activeNav: NavSection
   settings: AppSettings
   llmConfig: LlmConfigSummary
+  asrConfig: AsrConfigSummary
+  audioCaptureStatus: AudioCaptureStatus
+  interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
   streamingQa: StreamingQaState | null
@@ -57,6 +79,11 @@ interface AppState {
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
+  testAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
+  startAudioCapture: (sessionId: string) => Promise<void>
+  stopAudioCapture: () => Promise<void>
+  handleTranscriptStreamEvent: (event: TranscriptStreamEvent) => void
   openSession: (id: string) => Promise<void>
   closeSession: () => void
   createSession: (input?: CreateInterviewSessionInput) => Promise<InterviewSession>
@@ -130,6 +157,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeNav: 'interviews',
   settings: DEFAULT_APP_SETTINGS,
   llmConfig: DEFAULT_LLM_CONFIG,
+  asrConfig: DEFAULT_ASR_CONFIG,
+  audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+  interimTranscripts: {},
   sessions: [],
   activeSessionDetail: null,
   streamingQa: null,
@@ -140,16 +170,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   bootstrap: async () => {
     try {
       set({ busy: true, error: null })
-      const [settings, llmConfig, sessions, resumes, knowledgeBases] = await Promise.all([
-        window.interviewAssist.getSettings(),
-        window.interviewAssist.getLlmConfig(),
-        window.interviewAssist.listSessions(),
-        window.interviewAssist.listResumes(),
-        window.interviewAssist.listKnowledgeBases()
-      ])
+      const [settings, llmConfig, asrConfig, audioCaptureStatus, sessions, resumes, knowledgeBases] =
+        await Promise.all([
+          window.interviewAssist.getSettings(),
+          window.interviewAssist.getLlmConfig(),
+          window.interviewAssist.getAsrConfig(),
+          window.interviewAssist.getAudioCaptureStatus(),
+          window.interviewAssist.listSessions(),
+          window.interviewAssist.listResumes(),
+          window.interviewAssist.listKnowledgeBases()
+        ])
       set({
         settings,
         llmConfig,
+        asrConfig,
+        audioCaptureStatus,
         sessions,
         resumes,
         knowledgeBases,
@@ -193,6 +228,123 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   testLlmConnection: async (override) => {
     return window.interviewAssist.testLlmConnection(override)
+  },
+
+  updateAsrConfig: async (input) => {
+    set({ error: null })
+    try {
+      const asrConfig = await window.interviewAssist.updateAsrConfig(input)
+      set({ asrConfig })
+      return asrConfig
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      throw err
+    }
+  },
+
+  testAsrConnection: async (override) => {
+    return window.interviewAssist.testAsrConnection(override)
+  },
+
+  startAudioCapture: async (sessionId) => {
+    set({ error: null })
+    try {
+      const status = await window.interviewAssist.startAudioCapture(sessionId)
+      set({ audioCaptureStatus: status, interimTranscripts: {} })
+      await rendererAudioCapture.sync(
+        status.active,
+        status.captureMode,
+        status.transcribeMyVoice,
+        (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes)
+      )
+    } catch (err) {
+      rendererAudioCapture.stopAll()
+      await window.interviewAssist.stopAudioCapture().catch(() => {})
+      set({
+        audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+        interimTranscripts: {},
+        error: formatErrorMessage(err)
+      })
+    }
+  },
+
+  stopAudioCapture: async () => {
+    rendererAudioCapture.stopAll()
+    try {
+      const status = await window.interviewAssist.stopAudioCapture()
+      set({ audioCaptureStatus: status, interimTranscripts: {} })
+    } catch (err) {
+      set({
+        audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+        interimTranscripts: {},
+        error: formatErrorMessage(err)
+      })
+    }
+  },
+
+  handleTranscriptStreamEvent: (event) => {
+    if (event.type === 'status') {
+      set({
+        audioCaptureStatus: event.status,
+        ...(event.status.active ? {} : { interimTranscripts: {} })
+      })
+      void rendererAudioCapture
+        .sync(
+          event.status.active,
+          event.status.captureMode,
+          event.status.transcribeMyVoice,
+          (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes)
+        )
+        .catch((err) => {
+          set({ error: formatErrorMessage(err) })
+        })
+      return
+    }
+
+    if (event.type === 'interim') {
+      set((state) => ({
+        interimTranscripts: {
+          ...state.interimTranscripts,
+          [event.channel]: {
+            sessionId: event.sessionId,
+            channel: event.channel,
+            speaker: event.speaker,
+            text: event.text,
+            startMs: event.startMs,
+            endMs: event.endMs
+          }
+        }
+      }))
+      return
+    }
+
+    if (event.type === 'final') {
+      set((state) => {
+        const nextInterims = { ...state.interimTranscripts }
+        delete nextInterims[event.channel]
+
+        const detail = state.activeSessionDetail
+        const nextDetail =
+          detail && detail.session.id === event.sessionId
+            ? {
+                ...detail,
+                transcriptSegments: detail.transcriptSegments.some((s) => s.id === event.segment.id)
+                  ? detail.transcriptSegments
+                  : [...detail.transcriptSegments, event.segment]
+              }
+            : detail
+
+        return {
+          interimTranscripts: nextInterims,
+          activeSessionDetail: nextDetail
+        }
+      })
+      return
+    }
+
+    if (event.type === 'error') {
+      set({ error: event.message })
+    }
   },
 
   openSession: async (id) => {

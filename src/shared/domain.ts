@@ -167,7 +167,8 @@ export const AppSettingsSchema = z.object({
   alwaysOnTop: z.boolean(),
   answerMode: AnswerModeSchema,
   customStylePrompt: z.string(),
-  answerFontSize: z.number().int().min(12).max(24)
+  answerFontSize: z.number().int().min(12).max(24),
+  transcribeMyVoice: z.boolean()
 })
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>
@@ -181,7 +182,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   alwaysOnTop: false,
   answerMode: 'standard',
   customStylePrompt: '',
-  answerFontSize: 15
+  answerFontSize: 15,
+  transcribeMyVoice: false
 }
 
 export interface LlmConfigSummary {
@@ -264,5 +266,148 @@ export type QaStreamEvent =
       type: 'error'
       requestId: string
       sessionId: string
+      message: string
+    }
+
+export const AsrProviderTypeSchema = z.enum(['tencent', 'dashscope'])
+export type AsrProviderType = z.infer<typeof AsrProviderTypeSchema>
+
+export const DashscopeAsrModelSchema = z.enum(['paraformer-realtime-v2', 'fun-asr-realtime'])
+export type DashscopeAsrModel = z.infer<typeof DashscopeAsrModelSchema>
+
+export const AudioChannelSchema = z.enum(['system', 'mic'])
+export type AudioChannel = z.infer<typeof AudioChannelSchema>
+
+export const DEFAULT_TENCENT_ENGINE_MODEL = '16k_zh'
+export const DEFAULT_DASHSCOPE_ASR_MODEL: DashscopeAsrModel = 'paraformer-realtime-v2'
+
+export interface TencentAsrConfigSummary {
+  appId: string
+  secretId: string
+  hasSecretKey: boolean
+  secretKeyMask: string
+  engineModelType: string
+}
+
+export interface DashscopeAsrConfigSummary {
+  model: DashscopeAsrModel
+  hasApiKey: boolean
+  apiKeyMask: string
+  vocabularyId: string
+}
+
+export interface AsrConfigSummary {
+  provider: AsrProviderType
+  tencent: TencentAsrConfigSummary
+  dashscope: DashscopeAsrConfigSummary
+  hotwords: string[]
+}
+
+export const DEFAULT_ASR_CONFIG: AsrConfigSummary = {
+  provider: 'tencent',
+  tencent: {
+    appId: '',
+    secretId: '',
+    hasSecretKey: false,
+    secretKeyMask: '',
+    engineModelType: DEFAULT_TENCENT_ENGINE_MODEL
+  },
+  dashscope: {
+    model: DEFAULT_DASHSCOPE_ASR_MODEL,
+    hasApiKey: false,
+    apiKeyMask: '',
+    vocabularyId: ''
+  },
+  hotwords: []
+}
+
+export function isAsrConfigReady(config: AsrConfigSummary): boolean {
+  if (config.provider === 'tencent') {
+    return Boolean(
+      config.tencent.appId.trim() &&
+        config.tencent.secretId.trim() &&
+        config.tencent.hasSecretKey
+    )
+  }
+  return Boolean(config.dashscope.model.trim() && config.dashscope.hasApiKey)
+}
+
+export const UpdateAsrConfigInputSchema = z.object({
+  provider: AsrProviderTypeSchema.optional(),
+  tencent: z
+    .object({
+      appId: z.string().optional(),
+      secretId: z.string().optional(),
+      secretKey: z.string().optional(),
+      engineModelType: z.string().optional()
+    })
+    .optional(),
+  dashscope: z
+    .object({
+      model: DashscopeAsrModelSchema.optional(),
+      apiKey: z.string().optional(),
+      vocabularyId: z.string().optional()
+    })
+    .optional(),
+  hotwords: z.array(z.string()).optional()
+})
+export type UpdateAsrConfigInput = z.infer<typeof UpdateAsrConfigInputSchema>
+
+export interface AsrConnectionTestResult {
+  ok: boolean
+  message: string
+  latencyMs?: number
+}
+
+export interface AudioCaptureStatus {
+  sessionId: string | null
+  active: boolean
+  captureMode: CaptureMode
+  transcribeMyVoice: boolean
+  connectedChannels: AudioChannel[]
+}
+
+export const DEFAULT_AUDIO_CAPTURE_STATUS: AudioCaptureStatus = {
+  sessionId: null,
+  active: false,
+  captureMode: 'dual',
+  transcribeMyVoice: false,
+  connectedChannels: []
+}
+
+export function resolveDesiredAudioChannels(
+  captureMode: CaptureMode,
+  transcribeMyVoice: boolean
+): AudioChannel[] {
+  if (captureMode === 'mic') {
+    return ['mic']
+  }
+  return transcribeMyVoice ? ['system', 'mic'] : ['system']
+}
+
+export type TranscriptStreamEvent =
+  | {
+      type: 'interim'
+      sessionId: string
+      channel: AudioChannel
+      speaker: Speaker
+      text: string
+      startMs: number
+      endMs: number
+    }
+  | {
+      type: 'final'
+      sessionId: string
+      channel: AudioChannel
+      segment: TranscriptSegment
+    }
+  | {
+      type: 'status'
+      status: AudioCaptureStatus
+    }
+  | {
+      type: 'error'
+      sessionId: string | null
+      channel?: AudioChannel
       message: string
     }

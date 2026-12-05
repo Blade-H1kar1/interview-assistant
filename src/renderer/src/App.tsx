@@ -15,6 +15,9 @@ export function App(): React.JSX.Element {
     activeNav,
     settings,
     llmConfig,
+    asrConfig,
+    audioCaptureStatus,
+    interimTranscripts,
     sessions,
     activeSessionDetail,
     streamingQa,
@@ -27,6 +30,11 @@ export function App(): React.JSX.Element {
     updateSettings,
     updateLlmConfig,
     testLlmConnection,
+    updateAsrConfig,
+    testAsrConnection,
+    startAudioCapture,
+    stopAudioCapture,
+    handleTranscriptStreamEvent,
     openSession,
     closeSession,
     createSession,
@@ -59,6 +67,11 @@ export function App(): React.JSX.Element {
     if (!window.interviewAssist) return
     return window.interviewAssist.onQaStreamEvent(handleQaStreamEvent)
   }, [handleQaStreamEvent])
+
+  React.useEffect(() => {
+    if (!window.interviewAssist) return
+    return window.interviewAssist.onTranscriptStreamEvent(handleTranscriptStreamEvent)
+  }, [handleTranscriptStreamEvent])
 
   React.useEffect(() => {
     const root = document.documentElement
@@ -99,6 +112,9 @@ export function App(): React.JSX.Element {
             knowledgeBases={knowledgeBases}
             settings={settings}
             llmConfig={llmConfig}
+            asrConfig={asrConfig}
+            audioCaptureStatus={audioCaptureStatus}
+            interimTranscripts={interimTranscripts}
             streamingQa={streamingQa}
             busy={busy}
             onBack={closeSession}
@@ -108,6 +124,8 @@ export function App(): React.JSX.Element {
             onEndSession={endSession}
             onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
+            onStartAudioCapture={startAudioCapture}
+            onStopAudioCapture={stopAudioCapture}
           />
         )
       }
@@ -166,9 +184,12 @@ export function App(): React.JSX.Element {
       <SettingsView
         settings={settings}
         llmConfig={llmConfig}
+        asrConfig={asrConfig}
         onUpdateSettings={updateSettings}
         onUpdateLlmConfig={updateLlmConfig}
         onTestLlmConnection={testLlmConnection}
+        onUpdateAsrConfig={updateAsrConfig}
+        onTestAsrConnection={testAsrConnection}
       />
     )
   }

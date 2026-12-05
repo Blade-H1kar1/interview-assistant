@@ -1,0 +1,202 @@
+import {
+  resolveDesiredAudioChannels,
+  type AudioChannel,
+  type CaptureMode
+} from '@shared/domain'
+
+const WORKLET_PROCESSOR_NAME = 'pcm16k-resampler'
+
+const WORKLET_CODE = `
+class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.targetRate = 16000
+    this.chunkSamples = 1600 // 100ms @ 16kHz
+    this.ratio = sampleRate / this.targetRate
+    this.phase = 0
+    this.outBuffer = new Int16Array(this.chunkSamples)
+    this.outIndex = 0
+  }
+
+  process(inputs) {
+    const input = inputs[0]
+    if (!input || !input[0] || input[0].length === 0) {
+      return true
+    }
+
+    const mono = input[0]
+    const len = mono.length
+
+    while (this.phase < len) {
+      const idx = Math.floor(this.phase)
+      const frac = this.phase - idx
+      const s0 = mono[idx]
+      const s1 = idx + 1 < len ? mono[idx + 1] : s0
+      const interpolated = s0 + (s1 - s0) * frac
+      const clamped = Math.max(-1, Math.min(1, interpolated))
+      this.outBuffer[this.outIndex++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff
+
+      if (this.outIndex >= this.chunkSamples) {
+        const copy = new Int16Array(this.outBuffer)
+        this.port.postMessage(copy.buffer, [copy.buffer])
+        this.outIndex = 0
+      }
+
+      this.phase += this.ratio
+    }
+
+    this.phase -= len
+    return true
+  }
+}
+registerProcessor('${WORKLET_PROCESSOR_NAME}', Pcm16kResamplerProcessor)
+`
+
+interface ActiveChannelPipeline {
+  stream: MediaStream
+  context: AudioContext
+  source: MediaStreamAudioSourceNode
+  workletNode: AudioWorkletNode
+  muteGain: GainNode
+}
+
+async function startChannelPipeline(
+  channel: AudioChannel,
+  onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+): Promise<ActiveChannelPipeline> {
+  const stream =
+    channel === 'system'
+      ? await captureSystemLoopbackStream()
+      : await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1
+          },
+          video: false
+        })
+
+  const context = new AudioContext()
+  const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' })
+  const moduleUrl = URL.createObjectURL(blob)
+  try {
+    await context.audioWorklet.addModule(moduleUrl)
+  } finally {
+    URL.revokeObjectURL(moduleUrl)
+  }
+
+  const source = context.createMediaStreamSource(stream)
+  const workletNode = new AudioWorkletNode(context, WORKLET_PROCESSOR_NAME, {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    channelCount: 1
+  })
+  const muteGain = context.createGain()
+  muteGain.gain.value = 0
+
+  workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+    if (event.data && event.data.byteLength > 0) {
+      onPcm(channel, new Uint8Array(event.data))
+    }
+  }
+
+  source.connect(workletNode)
+  workletNode.connect(muteGain)
+  muteGain.connect(context.destination)
+
+  if (context.state === 'suspended') {
+    await context.resume()
+  }
+
+  return { stream, context, source, workletNode, muteGain }
+}
+
+async function captureSystemLoopbackStream(): Promise<MediaStream> {
+  const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    video: true,
+    audio: true
+  })
+
+  // Discard video tracks immediately; we only need Windows system loopback audio
+  for (const videoTrack of displayStream.getVideoTracks()) {
+    videoTrack.stop()
+    displayStream.removeTrack(videoTrack)
+  }
+
+  if (displayStream.getAudioTracks().length === 0) {
+    throw new Error('未能捕获系统音频环回，请检查 Windows 音频输出设备')
+  }
+
+  return displayStream
+}
+
+function stopChannelPipeline(pipeline: ActiveChannelPipeline): void {
+  pipeline.workletNode.port.onmessage = null
+  try {
+    pipeline.source.disconnect()
+    pipeline.workletNode.disconnect()
+    pipeline.muteGain.disconnect()
+  } catch {
+    // ignore disconnect errors
+  }
+  for (const track of pipeline.stream.getTracks()) {
+    track.stop()
+  }
+  void pipeline.context.close().catch(() => {})
+}
+
+export class RendererAudioCaptureController {
+  private readonly pipelines = new Map<AudioChannel, ActiveChannelPipeline>()
+  private syncQueue: Promise<void> = Promise.resolve()
+
+  sync(
+    active: boolean,
+    captureMode: CaptureMode,
+    transcribeMyVoice: boolean,
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+  ): Promise<void> {
+    const task = this.syncQueue.then(() =>
+      this.applySync(active, captureMode, transcribeMyVoice, onPcm)
+    )
+    this.syncQueue = task.catch(() => {})
+    return task
+  }
+
+  private async applySync(
+    active: boolean,
+    captureMode: CaptureMode,
+    transcribeMyVoice: boolean,
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+  ): Promise<void> {
+    if (!active) {
+      this.stopAll()
+      return
+    }
+
+    const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
+
+    for (const [channel, pipeline] of Array.from(this.pipelines.entries())) {
+      if (!desired.has(channel)) {
+        this.pipelines.delete(channel)
+        stopChannelPipeline(pipeline)
+      }
+    }
+
+    for (const channel of desired) {
+      if (!this.pipelines.has(channel)) {
+        const pipeline = await startChannelPipeline(channel, onPcm)
+        this.pipelines.set(channel, pipeline)
+      }
+    }
+  }
+
+  stopAll(): void {
+    for (const pipeline of this.pipelines.values()) {
+      stopChannelPipeline(pipeline)
+    }
+    this.pipelines.clear()
+  }
+}
+
+export const rendererAudioCapture = new RendererAudioCaptureController()

@@ -1,13 +1,16 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, ipcMain } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron'
 import type {
   AskQuestionInput,
+  AudioChannel,
   CreateInterviewSessionInput,
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   QaStreamEvent,
+  TranscriptStreamEvent,
   UpdateAppSettingsInput,
+  UpdateAsrConfigInput,
   UpdateInterviewSessionInput,
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
@@ -18,12 +21,15 @@ import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
 import { LocalDocumentParser } from './adapters/local-document-parser'
 import { OpenAiLlmClient } from './adapters/openai-llm-client'
+import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
 
 let core: ApplicationCore | null = null
 let unsubscribeQaStream: (() => void) | null = null
+let unsubscribeTranscriptStream: (() => void) | null = null
 const desktopHost = new ElectronDesktopHost()
 const llmClient = new OpenAiLlmClient()
+const asrProvider = new RealtimeAsrProvider()
 const documentParser = new LocalDocumentParser()
 
 function broadcastQaStreamEvent(event: QaStreamEvent): void {
@@ -32,6 +38,31 @@ function broadcastQaStreamEvent(event: QaStreamEvent): void {
       win.webContents.send(IPC_CHANNELS.QA_STREAM_EVENT, event)
     }
   }
+}
+
+function broadcastTranscriptStreamEvent(event: TranscriptStreamEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.TRANSCRIPT_STREAM_EVENT, event)
+    }
+  }
+}
+
+function configureSystemAudioLoopback(): void {
+  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    desktopCapturer
+      .getSources({ types: ['screen'] })
+      .then((sources) => {
+        if (sources.length > 0) {
+          callback({ video: sources[0], audio: 'loopback' })
+        } else {
+          callback({})
+        }
+      })
+      .catch(() => {
+        callback({})
+      })
+  })
 }
 
 function registerIpcHandlers(appCore: ApplicationCore): void {
@@ -45,6 +76,24 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   )
   ipcMain.handle(IPC_CHANNELS.LLM_TEST_CONNECTION, (_event, override?: UpdateLlmConfigInput) =>
     appCore.testLlmConnection(override)
+  )
+  ipcMain.handle(IPC_CHANNELS.ASR_CONFIG_GET, () => appCore.getAsrConfig())
+  ipcMain.handle(IPC_CHANNELS.ASR_CONFIG_UPDATE, (_event, input: UpdateAsrConfigInput) =>
+    appCore.updateAsrConfig(input)
+  )
+  ipcMain.handle(IPC_CHANNELS.ASR_TEST_CONNECTION, (_event, override?: UpdateAsrConfigInput) =>
+    appCore.testAsrConnection(override)
+  )
+  ipcMain.handle(IPC_CHANNELS.AUDIO_START_CAPTURE, (_event, sessionId: string) =>
+    appCore.startAudioCapture(sessionId)
+  )
+  ipcMain.handle(IPC_CHANNELS.AUDIO_STOP_CAPTURE, () => appCore.stopAudioCapture())
+  ipcMain.handle(IPC_CHANNELS.AUDIO_GET_STATUS, () => appCore.getAudioCaptureStatus())
+  ipcMain.on(
+    IPC_CHANNELS.AUDIO_PUSH_PCM,
+    (_event, channel: AudioChannel, pcmData: Uint8Array) => {
+      appCore.pushAudioPcm(channel, pcmData)
+    }
   )
   ipcMain.handle(IPC_CHANNELS.SESSIONS_LIST, () => appCore.listSessions())
   ipcMain.handle(IPC_CHANNELS.SESSIONS_GET, (_event, id: string) => appCore.getSessionDetail(id))
@@ -146,14 +195,17 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  configureSystemAudioLoopback()
+
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
   core = createApplicationCore({
     dbPath,
-    ports: { desktopHost, llmClient, documentParser }
+    ports: { desktopHost, llmClient, asrProvider, documentParser }
   })
 
   registerIpcHandlers(core)
   unsubscribeQaStream = core.onQaStreamEvent(broadcastQaStreamEvent)
+  unsubscribeTranscriptStream = core.onTranscriptStreamEvent(broadcastTranscriptStreamEvent)
   createMainWindow(core.getSettings().theme)
 
   app.on('activate', () => {
@@ -172,6 +224,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   unsubscribeQaStream?.()
   unsubscribeQaStream = null
+  unsubscribeTranscriptStream?.()
+  unsubscribeTranscriptStream = null
   core?.close()
   core = null
 })
