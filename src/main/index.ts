@@ -77,6 +77,7 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
 
   window.on('ready-to-show', () => {
     window.show()
+    window.focus()
   })
 
   window.on('closed', () => {

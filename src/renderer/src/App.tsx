@@ -35,10 +35,12 @@ export function App(): React.JSX.Element {
   } = useAppStore()
 
   React.useEffect(() => {
+    if (!window.interviewAssist) return
     void bootstrap()
   }, [bootstrap])
 
   React.useEffect(() => {
+    if (!window.interviewAssist) return
     return window.interviewAssist.onQaStreamEvent(handleQaStreamEvent)
   }, [handleQaStreamEvent])
 
@@ -48,6 +50,22 @@ export function App(): React.JSX.Element {
   }, [settings.theme])
 
   function renderMainContent(): React.JSX.Element {
+    if (!window.interviewAssist) {
+      return (
+        <div className="flex h-full items-center justify-center p-8 text-center">
+          <div className="max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+            <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              请在 Electron 桌面窗口中使用
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+              未检测到桌面端 Preload IPC 桥接（window.interviewAssist）。请查看任务栏中已启动的
+              Interview Assist 桌面客户端窗口，而不是在普通浏览器中直接打开 localhost 页面。
+            </p>
+          </div>
+        </div>
+      )
+    }
+
     if (!initialized) {
       return (
         <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
