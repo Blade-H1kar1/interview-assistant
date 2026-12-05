@@ -161,6 +161,21 @@ export interface InterviewSessionDetail {
 export const AnswerModeSchema = z.enum(['fast', 'standard'])
 export type AnswerMode = z.infer<typeof AnswerModeSchema>
 
+export const MIN_SILENCE_TIMEOUT_MS = 1200
+export const MAX_SILENCE_TIMEOUT_MS = 3000
+export const DEFAULT_SILENCE_TIMEOUT_MS = 1500
+export const MIN_TRIGGER_CHAR_COUNT = 2
+export const MAX_TRIGGER_CHAR_COUNT = 20
+export const DEFAULT_MIN_TRIGGER_CHAR_COUNT = 6
+
+export const DEFAULT_TRIGGER_PHRASES: string[] = [
+  '我想想',
+  '我思考一下',
+  '让我想一下',
+  'Let me think',
+  'Good question'
+]
+
 export const AppSettingsSchema = z.object({
   theme: ThemeModeSchema,
   contentProtectionEnabled: z.boolean(),
@@ -169,7 +184,12 @@ export const AppSettingsSchema = z.object({
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
   transcribeMyVoice: z.boolean(),
-  micDeviceId: z.string()
+  micDeviceId: z.string(),
+  keywordTriggerEnabled: z.boolean(),
+  silenceTriggerEnabled: z.boolean(),
+  triggerPhrases: z.array(z.string()),
+  silenceTimeoutMs: z.number().int().min(MIN_SILENCE_TIMEOUT_MS).max(MAX_SILENCE_TIMEOUT_MS),
+  minTriggerCharCount: z.number().int().min(MIN_TRIGGER_CHAR_COUNT).max(MAX_TRIGGER_CHAR_COUNT)
 })
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>
@@ -185,7 +205,18 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   customStylePrompt: '',
   answerFontSize: 15,
   transcribeMyVoice: false,
-  micDeviceId: ''
+  micDeviceId: '',
+  keywordTriggerEnabled: false,
+  silenceTriggerEnabled: false,
+  triggerPhrases: [...DEFAULT_TRIGGER_PHRASES],
+  silenceTimeoutMs: DEFAULT_SILENCE_TIMEOUT_MS,
+  minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT
+}
+
+export function isMicTranscriptionRequired(
+  settings: Pick<AppSettings, 'transcribeMyVoice' | 'keywordTriggerEnabled'>
+): boolean {
+  return settings.transcribeMyVoice || settings.keywordTriggerEnabled
 }
 
 export interface LlmConfigSummary {
@@ -234,7 +265,8 @@ export interface LlmConnectionTestResult {
 export const AskQuestionInputSchema = z.object({
   sessionId: z.string().min(1),
   questionText: z.string().trim().min(1),
-  triggerType: QaTriggerTypeSchema.optional()
+  triggerType: QaTriggerTypeSchema.optional(),
+  segmentId: z.string().min(1).optional()
 })
 
 export type AskQuestionInput = z.infer<typeof AskQuestionInputSchema>

@@ -43,6 +43,7 @@ export function App(): React.JSX.Element {
     resumeSession,
     deleteSession,
     askQuestion,
+    quickAnswer,
     handleQaStreamEvent,
     createResume,
     importResumeFromDialog,
@@ -124,6 +125,7 @@ export function App(): React.JSX.Element {
             onEndSession={endSession}
             onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
+            onQuickAnswer={quickAnswer}
             onStartAudioCapture={startAudioCapture}
             onStopAudioCapture={stopAudioCapture}
           />

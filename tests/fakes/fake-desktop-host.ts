@@ -1,4 +1,4 @@
-import type { DesktopHostPort } from '../../src/main/core/ports'
+import type { DesktopHostPort, TimerHandle } from '../../src/main/core/ports'
 
 export class FakeDesktopHost implements DesktopHostPort {
   public contentProtectionEnabled: boolean | null = null
@@ -25,8 +25,17 @@ export class FakeDesktopHost implements DesktopHostPort {
   }
 }
 
+interface ScheduledTask {
+  id: number
+  runAtMs: number
+  callback: () => void
+  cancelled: boolean
+}
+
 export class FakeClock {
   private currentMs: number
+  private nextTaskId = 1
+  private tasks: ScheduledTask[] = []
 
   constructor(initialIso = '2026-12-05T10:00:00.000Z') {
     this.currentMs = new Date(initialIso).getTime()
@@ -36,7 +45,37 @@ export class FakeClock {
     return new Date(this.currentMs)
   }
 
+  setTimeout(callback: () => void, delayMs: number): TimerHandle {
+    const task: ScheduledTask = {
+      id: this.nextTaskId++,
+      runAtMs: this.currentMs + Math.max(0, delayMs),
+      callback,
+      cancelled: false
+    }
+    this.tasks.push(task)
+    return {
+      cancel: () => {
+        task.cancelled = true
+      }
+    }
+  }
+
   advanceMs(ms: number): void {
-    this.currentMs += ms
+    const targetMs = this.currentMs + ms
+    while (true) {
+      const next = this.tasks
+        .filter((task) => !task.cancelled && task.runAtMs <= targetMs)
+        .sort((a, b) => a.runAtMs - b.runAtMs || a.id - b.id)[0]
+
+      if (!next) {
+        break
+      }
+
+      next.cancelled = true
+      this.currentMs = next.runAtMs
+      next.callback()
+    }
+    this.currentMs = targetMs
+    this.tasks = this.tasks.filter((task) => !task.cancelled)
   }
 }

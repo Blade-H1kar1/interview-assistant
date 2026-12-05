@@ -110,6 +110,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.QA_ASK, (_event, input: AskQuestionInput) =>
     appCore.askQuestion(input)
   )
+  ipcMain.handle(IPC_CHANNELS.QA_QUICK_ANSWER, (_event, sessionId: string) =>
+    appCore.quickAnswer(sessionId)
+  )
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES,
     (_event, options?: { title?: string; multi?: boolean }) =>

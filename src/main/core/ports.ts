@@ -7,8 +7,13 @@ import type {
   LlmConnectionTestResult
 } from '@shared/domain'
 
+export interface TimerHandle {
+  cancel(): void
+}
+
 export interface Clock {
   now(): Date
+  setTimeout?(callback: () => void, delayMs: number): TimerHandle
 }
 
 export interface DesktopHostPort {

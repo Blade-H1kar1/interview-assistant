@@ -1,10 +1,13 @@
 import * as React from 'react'
 import {
   ArrowLeft,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Edit3,
   Headphones,
+  Info,
   List,
   Loader2,
   MessageSquareText,
@@ -15,11 +18,13 @@ import {
   Send,
   Settings,
   SlidersHorizontal,
-  Square
+  Square,
+  Zap
 } from 'lucide-react'
 import {
   isAsrConfigReady,
   isLlmConfigReady,
+  isMicTranscriptionRequired,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -62,6 +67,7 @@ interface SessionWorkbenchViewProps {
   onEndSession: (id: string) => Promise<void>
   onResumeSession: (id: string) => Promise<void>
   onAskQuestion: (input: AskQuestionInput) => Promise<void>
+  onQuickAnswer: (sessionId: string) => Promise<void>
   onStartAudioCapture: (sessionId: string) => Promise<void>
   onStopAudioCapture: () => Promise<void>
 }
@@ -103,6 +109,7 @@ export function SessionWorkbenchView({
   onEndSession,
   onResumeSession,
   onAskQuestion,
+  onQuickAnswer,
   onStartAudioCapture,
   onStopAudioCapture
 }: SessionWorkbenchViewProps): React.JSX.Element {
@@ -113,6 +120,7 @@ export function SessionWorkbenchView({
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [directoryOpen, setDirectoryOpen] = React.useState(false)
   const [togglingCapture, setTogglingCapture] = React.useState(false)
+  const [copiedSegmentId, setCopiedSegmentId] = React.useState<string | null>(null)
   const answerScrollRef = React.useRef<HTMLDivElement | null>(null)
   const transcriptScrollRef = React.useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = React.useRef(true)
@@ -193,6 +201,35 @@ export function SessionWorkbenchView({
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       void handleSendQuestion()
+    }
+  }
+
+  async function handleQuickAnswerSegment(segmentId: string, text: string): Promise<void> {
+    if (!isActive || !llmReady || activeStreaming || !text.trim()) return
+    stickToBottomRef.current = true
+    await onAskQuestion({
+      sessionId: session.id,
+      questionText: text.trim(),
+      triggerType: 'manual',
+      segmentId
+    })
+  }
+
+  async function handleManualQuickAnswer(): Promise<void> {
+    if (!isActive || !llmReady || activeStreaming) return
+    stickToBottomRef.current = true
+    await onQuickAnswer(session.id)
+  }
+
+  async function handleCopySegment(segmentId: string, text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedSegmentId(segmentId)
+      window.setTimeout(() => {
+        setCopiedSegmentId((current) => (current === segmentId ? null : current))
+      }, 1500)
+    } catch {
+      // Clipboard API may be unavailable in restricted contexts
     }
   }
 
@@ -304,6 +341,66 @@ export function SessionWorkbenchView({
         </div>
       </header>
 
+      {isActive && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-medium text-[var(--text-muted)]">触发策略</span>
+
+            <label className="inline-flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer">
+              <Switch
+                aria-label="触发词触发"
+                checked={settings.keywordTriggerEnabled}
+                onCheckedChange={(checked) =>
+                  void onUpdateSettings({ keywordTriggerEnabled: checked })
+                }
+              />
+              <span>触发词触发</span>
+            </label>
+
+            <label className="inline-flex items-center gap-2 text-[var(--text-secondary)] cursor-pointer">
+              <Switch
+                aria-label="停顿自动触发"
+                checked={settings.silenceTriggerEnabled}
+                onCheckedChange={(checked) =>
+                  void onUpdateSettings({ silenceTriggerEnabled: checked })
+                }
+              />
+              <span>
+                停顿自动触发（{(settings.silenceTimeoutMs / 1000).toFixed(1)}s）
+              </span>
+            </label>
+
+            {!settings.keywordTriggerEnabled && !settings.silenceTriggerEnabled && (
+              <span className="text-[11px] text-[var(--text-muted)]">当前：纯手动模式</span>
+            )}
+          </div>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={
+              !llmReady ||
+              Boolean(activeStreaming) ||
+              (transcriptSegments.length === 0 && activeInterims.length === 0)
+            }
+            title="抓取最新未答转写片段立即发起解答"
+            onClick={() => void handleManualQuickAnswer()}
+          >
+            <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+            <span>手动快答</span>
+          </Button>
+        </div>
+      )}
+
+      {isActive && session.captureMode === 'mic' && settings.silenceTriggerEnabled && (
+        <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--accent-soft)]/50 px-5 py-1.5 text-[11px] text-[var(--text-secondary)]">
+          <Info className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <span>
+            单麦混音模式已开启本地提问特征过滤与大模型 [SKIP] 静默门控：判定无新提问时静默跳过，不会覆盖当前答案。
+          </span>
+        </div>
+      )}
+
       {contextItems.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-2 text-xs text-[var(--text-secondary)]">
           {contextItems.map((item) => (
@@ -336,10 +433,15 @@ export function SessionWorkbenchView({
 
           {isActive && session.captureMode === 'dual' && (
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2 text-[11px] text-[var(--text-secondary)]">
-              <span>同时转写我的发言（关闭可省一半识别费用）</span>
+              <span>
+                {settings.keywordTriggerEnabled
+                  ? '同时转写我的发言（触发词触发已自动启用）'
+                  : '同时转写我的发言（关闭可省一半识别费用）'}
+              </span>
               <Switch
                 aria-label="同时转写我的发言"
-                checked={settings.transcribeMyVoice}
+                checked={isMicTranscriptionRequired(settings)}
+                disabled={settings.keywordTriggerEnabled}
                 onCheckedChange={(checked) => void onUpdateSettings({ transcribeMyVoice: checked })}
               />
             </div>
@@ -365,18 +467,54 @@ export function SessionWorkbenchView({
                 {transcriptSegments.map((segment) => (
                   <div
                     key={segment.id}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
+                    className="group rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
                   >
-                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <span
-                        className={cn(
-                          'rounded px-1.5 py-0.5 text-[10px] font-medium',
-                          SPEAKER_BADGE_CLASS[segment.speaker]
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                            SPEAKER_BADGE_CLASS[segment.speaker]
+                          )}
+                        >
+                          {SPEAKER_LABEL[segment.speaker]}
+                        </span>
+                        <span>{formatTimestampMs(segment.startMs)}</span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopySegment(segment.id, segment.text)}
+                          title="复制转写片段"
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {copiedSegmentId === segment.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-[var(--status-active-text)]" />
+                              <span className="text-[var(--status-active-text)]">已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>复制</span>
+                            </>
+                          )}
+                        </button>
+
+                        {isActive && (
+                          <button
+                            type="button"
+                            disabled={!llmReady || Boolean(activeStreaming)}
+                            onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
+                            title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即作答'}
+                            className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>快答</span>
+                          </button>
                         )}
-                      >
-                        {SPEAKER_LABEL[segment.speaker]}
-                      </span>
-                      <span>{formatTimestampMs(segment.startMs)}</span>
+                      </div>
                     </div>
                     <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-primary)]">
                       {segment.text}

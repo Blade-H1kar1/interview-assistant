@@ -58,6 +58,7 @@ const interviewAssistApi: InterviewAssistApi = {
   resumeSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_RESUME, id),
   deleteSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_DELETE, id),
   askQuestion: (input: AskQuestionInput) => ipcRenderer.invoke(IPC_CHANNELS.QA_ASK, input),
+  quickAnswer: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.QA_QUICK_ANSWER, sessionId),
   onQaStreamEvent: (listener: (event: QaStreamEvent) => void) => {
     const handler = (_ipcEvent: IpcRendererEvent, payload: QaStreamEvent): void => {
       listener(payload)

@@ -23,6 +23,9 @@ export class FakeLlmClient implements LlmClientPort {
 
     let full = ''
     for (const chunk of this.nextChunks) {
+      if (request.signal?.aborted) {
+        break
+      }
       full += chunk
       onDelta(chunk)
     }

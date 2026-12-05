@@ -73,6 +73,15 @@ function buildFormatInstruction(settings: AppSettings): string {
   ].join('\n')
 }
 
+export const SKIP_GATE_TOKEN = '[SKIP]'
+
+function buildSkipGateInstruction(): string {
+  return [
+    '【单麦混音防误触门控】',
+    `当前提问文本来自单麦混音转写，可能混入了求职者自己的回答、过渡语或寒暄。如果这段内容不是面试官提出的新问题或追问（例如只是求职者在继续阐述答案、重复确认或无意义寒暄），请严格只输出 ${SKIP_GATE_TOKEN}，不要附加任何解释或标点。若是面试官的新提问或追问，请正常按上述格式作答。`
+  ].join('\n')
+}
+
 export function buildQaMessages(params: {
   session: InterviewSession
   recentQaRecords: QaRecord[]
@@ -80,8 +89,17 @@ export function buildQaMessages(params: {
   questionText: string
   resume?: { title: string; content: string } | null
   knowledgeBlocks?: string[]
+  enableSkipGate?: boolean
 }): LlmChatMessage[] {
-  const { session, recentQaRecords, settings, questionText, resume, knowledgeBlocks = [] } = params
+  const {
+    session,
+    recentQaRecords,
+    settings,
+    questionText,
+    resume,
+    knowledgeBlocks = [],
+    enableSkipGate = false
+  } = params
 
   const resumeBlock =
     resume && resume.content.trim()
@@ -100,6 +118,7 @@ export function buildQaMessages(params: {
     resumeBlock,
     knowledgeBlock,
     buildFormatInstruction(settings),
+    enableSkipGate ? buildSkipGateInstruction() : '',
     settings.customStylePrompt.trim()
       ? `【用户自定义回答风格】\n${settings.customStylePrompt.trim()}`
       : ''

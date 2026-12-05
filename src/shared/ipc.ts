@@ -50,6 +50,7 @@ export const IPC_CHANNELS = {
   SESSIONS_RESUME: 'sessions:resume',
   SESSIONS_DELETE: 'sessions:delete',
   QA_ASK: 'qa:ask',
+  QA_QUICK_ANSWER: 'qa:quickAnswer',
   QA_STREAM_EVENT: 'qa:streamEvent',
   DIALOG_PICK_DOCUMENT_FILES: 'dialog:pickDocumentFiles',
   RESUMES_LIST: 'resumes:list',
@@ -90,6 +91,7 @@ export interface InterviewAssistApi {
   resumeSession(id: string): Promise<InterviewSession>
   deleteSession(id: string): Promise<void>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
+  quickAnswer(sessionId: string): Promise<QaRecord | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]>
   listResumes(): Promise<Resume[]>

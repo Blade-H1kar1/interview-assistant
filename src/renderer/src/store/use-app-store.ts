@@ -92,6 +92,7 @@ interface AppState {
   resumeSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
   askQuestion: (input: AskQuestionInput) => Promise<void>
+  quickAnswer: (sessionId: string) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
   createResume: (input: CreateResumeInput) => Promise<Resume>
   importResumeFromDialog: () => Promise<Resume | null>
@@ -444,6 +445,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       await window.interviewAssist.askQuestion(input)
       const sessions = await window.interviewAssist.listSessions()
       set({ sessions })
+    } catch (err) {
+      set({ error: formatErrorMessage(err), streamingQa: null })
+      throw err
+    }
+  },
+
+  quickAnswer: async (sessionId) => {
+    set({ error: null })
+    try {
+      const record = await window.interviewAssist.quickAnswer(sessionId)
+      if (record) {
+        const sessions = await window.interviewAssist.listSessions()
+        set({ sessions })
+      }
     } catch (err) {
       set({ error: formatErrorMessage(err), streamingQa: null })
       throw err

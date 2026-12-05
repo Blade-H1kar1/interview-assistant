@@ -12,6 +12,7 @@ import type {
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
+import { TriggerPolicySettingsCard } from './TriggerPolicySettingsCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -246,6 +247,12 @@ export function SettingsView({
             asrConfig={asrConfig}
             onUpdateAsrConfig={onUpdateAsrConfig}
             onTestAsrConnection={onTestAsrConnection}
+          />
+
+          {/* Trigger Policy */}
+          <TriggerPolicySettingsCard
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
           />
 
           {/* Microphone Device Selection */}

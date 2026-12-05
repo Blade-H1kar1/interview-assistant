@@ -11,6 +11,7 @@ import {
   DEFAULT_LLM_BASE_URL,
   DEFAULT_TENCENT_ENGINE_MODEL,
   isLocalLlmBaseUrl,
+  isMicTranscriptionRequired,
   UpdateAppSettingsInputSchema,
   UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
@@ -63,7 +64,13 @@ import {
   retrieveKnowledgeContext
 } from './knowledge-retrieval'
 import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
-import { buildQaMessages, maskApiKey, splitTwoSectionAnswer } from './prompt-builder'
+import {
+  buildQaMessages,
+  maskApiKey,
+  SKIP_GATE_TOKEN,
+  splitTwoSectionAnswer
+} from './prompt-builder'
+import { TriggerEngine } from './trigger-engine'
 
 export interface CreateApplicationCoreOptions {
   dbPath: string
@@ -93,6 +100,7 @@ export interface ApplicationCore {
   resumeSession(id: string): InterviewSession
   deleteSession(id: string): void
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
+  quickAnswer(sessionId: string): Promise<QaRecord | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   listResumes(): Resume[]
   createResume(input: CreateResumeInput): Resume
@@ -316,6 +324,90 @@ function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
   }
 }
 
+interface SkipGateStreamController {
+  readonly skipped: boolean
+  pushDelta(delta: string): void
+  finalize(streamedResult: string): string | null
+}
+
+function createSkipGateStreamController(params: {
+  enableSkipGate: boolean
+  abortController: AbortController
+  onStart: () => void
+  onDelta: (delta: string, rawAnswer: string) => void
+}): SkipGateStreamController {
+  let state: 'buffering' | 'passing' | 'skipped' = params.enableSkipGate ? 'buffering' : 'passing'
+  let buffer = ''
+  let rawAnswer = ''
+
+  if (state === 'passing') {
+    params.onStart()
+  }
+
+  return {
+    get skipped(): boolean {
+      return state === 'skipped'
+    },
+
+    pushDelta(delta: string): void {
+      if (state === 'skipped') return
+
+      if (state === 'buffering') {
+        buffer += delta
+        const upper = buffer.trimStart().toUpperCase()
+        if (upper.startsWith(SKIP_GATE_TOKEN)) {
+          state = 'skipped'
+          params.abortController.abort()
+          return
+        }
+        if (upper.length < SKIP_GATE_TOKEN.length && SKIP_GATE_TOKEN.startsWith(upper)) {
+          return
+        }
+        state = 'passing'
+        rawAnswer = buffer
+        params.onStart()
+        params.onDelta(buffer, rawAnswer)
+        return
+      }
+
+      rawAnswer += delta
+      params.onDelta(delta, rawAnswer)
+    },
+
+    finalize(streamedResult: string): string | null {
+      if (state === 'skipped') return null
+
+      if (state === 'buffering') {
+        const candidate = (buffer || streamedResult).trim()
+        if (!candidate || candidate.toUpperCase().startsWith(SKIP_GATE_TOKEN)) {
+          state = 'skipped'
+          return null
+        }
+        rawAnswer = buffer || streamedResult
+        params.onStart()
+        params.onDelta(rawAnswer, rawAnswer)
+        return rawAnswer
+      }
+
+      return rawAnswer || streamedResult
+    }
+  }
+}
+
+function normalizeTriggerPhrases(phrases: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of phrases) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
 function normalizeIdList(ids: string[] | undefined): string[] {
   if (!ids) return []
   return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)))
@@ -327,6 +419,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
+  let qaInFlightCount = 0
 
   function emitQaEvent(event: QaStreamEvent): void {
     for (const listener of qaListeners) {
@@ -600,6 +693,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return session
   }
 
+  function listTranscriptSegments(sessionId: string): TranscriptSegment[] {
+    const rows = db
+      .prepare(
+        'SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY created_at ASC, start_ms ASC'
+      )
+      .all(sessionId) as unknown as TranscriptRow[]
+    return rows.map(mapTranscriptRow)
+  }
+
   function listQaRecords(sessionId: string): QaRecord[] {
     const rows = db
       .prepare('SELECT * FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
@@ -728,6 +830,201 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     void asrSessionManager.reconcile(activeSession.captureMode, transcribeMyVoice)
   }
 
+  async function executeQaRequest(params: {
+    sessionId: string
+    questionText: string
+    triggerType: QaTriggerType
+    enableSkipGate: boolean
+  }): Promise<QaRecord | null> {
+    const session = requireSessionById(params.sessionId)
+    if (session.status !== 'active') {
+      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
+    }
+    if (!llmClient) {
+      throw new Error('未初始化大模型客户端，请检查应用配置')
+    }
+
+    const config = resolveLlmConfig()
+    if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
+      throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
+    }
+
+    const settings = readSettings()
+    const existingRecords = listQaRecords(session.id)
+    const sequenceNo =
+      existingRecords.length > 0
+        ? existingRecords[existingRecords.length - 1].sequenceNo + 1
+        : 1
+    const requestId = generateId()
+    const sourceBadges: string[] = []
+
+    const linkedResume = session.resumeId ? findResumeById(session.resumeId) : null
+    if (linkedResume && linkedResume.content.trim()) {
+      sourceBadges.push(`简历：${linkedResume.title}`)
+    }
+
+    const retrievedKnowledge = retrieveKnowledgeContext(
+      db,
+      session.mountedKbIds,
+      params.questionText
+    )
+    sourceBadges.push(...retrievedKnowledge.sourceBadges)
+
+    const messages = buildQaMessages({
+      session,
+      recentQaRecords: existingRecords,
+      settings,
+      questionText: params.questionText,
+      resume: linkedResume,
+      knowledgeBlocks: retrievedKnowledge.contextBlocks,
+      enableSkipGate: params.enableSkipGate
+    })
+
+    const emitStart = (): void => {
+      emitQaEvent({
+        type: 'start',
+        requestId,
+        sessionId: session.id,
+        sequenceNo,
+        questionText: params.questionText,
+        triggerType: params.triggerType,
+        sourceBadges
+      })
+    }
+
+    const emitDelta = (delta: string, fullText: string): void => {
+      const sections = splitTwoSectionAnswer(fullText, settings.answerMode)
+      emitQaEvent({
+        type: 'delta',
+        requestId,
+        sessionId: session.id,
+        delta,
+        rawAnswer: fullText,
+        briefAnswer: sections.briefAnswer,
+        detailedAnswer: sections.detailedAnswer
+      })
+    }
+
+    const abortController = new AbortController()
+    const streamController = createSkipGateStreamController({
+      enableSkipGate: params.enableSkipGate,
+      abortController,
+      onStart: emitStart,
+      onDelta: emitDelta
+    })
+
+    let rawAnswer = ''
+    qaInFlightCount += 1
+    try {
+      const streamedResult = await llmClient.streamChat(
+        {
+          ...config,
+          messages,
+          signal: abortController.signal
+        },
+        (delta) => streamController.pushDelta(delta)
+      )
+
+      const finalized = streamController.finalize(streamedResult)
+      if (finalized === null) {
+        return null
+      }
+      rawAnswer = finalized
+    } catch (err) {
+      if (streamController.skipped) {
+        return null
+      }
+      const message = err instanceof Error ? err.message : '大模型请求失败'
+      emitQaEvent({
+        type: 'error',
+        requestId,
+        sessionId: session.id,
+        message
+      })
+      throw err
+    } finally {
+      qaInFlightCount -= 1
+    }
+
+    const finalSections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
+    const recordId = generateId()
+    const nowIso = clock.now().toISOString()
+
+    db.prepare(
+      `INSERT INTO qa_records (
+         id, session_id, sequence_no, question_text, trigger_type,
+         image_path, brief_answer, detailed_answer, raw_answer,
+         source_badges_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+    ).run(
+      recordId,
+      session.id,
+      sequenceNo,
+      params.questionText,
+      params.triggerType,
+      finalSections.briefAnswer,
+      finalSections.detailedAnswer,
+      rawAnswer,
+      JSON.stringify(sourceBadges),
+      nowIso
+    )
+
+    db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, session.id)
+
+    const record: QaRecord = {
+      id: recordId,
+      sessionId: session.id,
+      sequenceNo,
+      questionText: params.questionText,
+      triggerType: params.triggerType,
+      imagePath: null,
+      briefAnswer: finalSections.briefAnswer,
+      detailedAnswer: finalSections.detailedAnswer,
+      rawAnswer,
+      sourceBadges,
+      createdAt: nowIso
+    }
+
+    emitQaEvent({
+      type: 'done',
+      requestId,
+      sessionId: session.id,
+      record
+    })
+
+    return record
+  }
+
+  const triggerEngine = new TriggerEngine({
+    getPolicy: () => {
+      const s = readSettings()
+      return {
+        keywordTriggerEnabled: s.keywordTriggerEnabled,
+        silenceTriggerEnabled: s.silenceTriggerEnabled,
+        triggerPhrases: s.triggerPhrases,
+        silenceTimeoutMs: s.silenceTimeoutMs,
+        minTriggerCharCount: s.minTriggerCharCount
+      }
+    },
+    getCaptureMode: () => asrSessionManager.getStatus().captureMode,
+    getSessionSegments: listTranscriptSegments,
+    onTrigger: async (request) => {
+      const record = await executeQaRequest({
+        sessionId: request.sessionId,
+        questionText: request.questionText,
+        triggerType: request.triggerType,
+        enableSkipGate: request.enableSkipGate
+      })
+      return record !== null
+    },
+    isQaInFlight: () => qaInFlightCount > 0,
+    clock
+  })
+
+  const unsubscribeTriggerEngine = asrSessionManager.onEvent((event) => {
+    triggerEngine.handleTranscriptEvent(event)
+  })
+
   const initialSettings = readSettings()
   syncDesktopHost(initialSettings)
 
@@ -738,14 +1035,23 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     updateSettings(patch: UpdateAppSettingsInput): AppSettings {
       const validatedPatch = UpdateAppSettingsInputSchema.parse(patch)
+      const normalizedPatch: UpdateAppSettingsInput = {
+        ...validatedPatch,
+        ...(validatedPatch.triggerPhrases !== undefined
+          ? { triggerPhrases: normalizeTriggerPhrases(validatedPatch.triggerPhrases) }
+          : {})
+      }
       const nextSettings: AppSettings = {
         ...readSettings(),
-        ...validatedPatch
+        ...normalizedPatch
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
       syncDesktopHost(nextSettings)
-      if (validatedPatch.transcribeMyVoice !== undefined) {
-        reconcileActiveCaptureIfNeeded(nextSettings.transcribeMyVoice)
+      if (
+        normalizedPatch.transcribeMyVoice !== undefined ||
+        normalizedPatch.keywordTriggerEnabled !== undefined
+      ) {
+        reconcileActiveCaptureIfNeeded(isMicTranscriptionRequired(nextSettings))
       }
       return nextSettings
     },
@@ -867,7 +1173,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再开始语音转写')
       }
       const settings = readSettings()
-      return asrSessionManager.start(session.id, session.captureMode, settings.transcribeMyVoice)
+      return asrSessionManager.start(
+        session.id,
+        session.captureMode,
+        isMicTranscriptionRequired(settings)
+      )
     },
 
     async stopAudioCapture(): Promise<AudioCaptureStatus> {
@@ -901,13 +1211,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const session = findSessionById(id)
       if (!session) return null
 
-      const transcriptRows = db
-        .prepare('SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY created_at ASC, start_ms ASC')
-        .all(id) as unknown as TranscriptRow[]
-
       return {
         session,
-        transcriptSegments: transcriptRows.map(mapTranscriptRow),
+        transcriptSegments: listTranscriptSegments(id),
         qaRecords: listQaRecords(id)
       }
     },
@@ -996,7 +1302,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         parsed.captureMode !== undefined &&
         asrSessionManager.getActiveSessionId() === id
       ) {
-        void asrSessionManager.reconcile(updated.captureMode, readSettings().transcribeMyVoice)
+        void asrSessionManager.reconcile(
+          updated.captureMode,
+          isMicTranscriptionRequired(readSettings())
+        )
       }
       return updated
     },
@@ -1022,138 +1331,46 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     async askQuestion(input: AskQuestionInput): Promise<QaRecord> {
       const parsed = AskQuestionInputSchema.parse(input)
-      const session = requireSessionById(parsed.sessionId)
+      const triggerType: QaTriggerType = parsed.triggerType ?? 'text'
+      const record = await executeQaRequest({
+        sessionId: parsed.sessionId,
+        questionText: parsed.questionText,
+        triggerType,
+        enableSkipGate: false
+      })
+      if (!record) {
+        throw new Error('未能生成问答记录')
+      }
+      if (triggerType === 'manual' || triggerType === 'text' || triggerType === 'screenshot') {
+        triggerEngine.recordManualTrigger(parsed.sessionId, parsed.segmentId)
+      }
+      return record
+    },
+
+    async quickAnswer(sessionId: string): Promise<QaRecord | null> {
+      const session = requireSessionById(sessionId)
       if (session.status !== 'active') {
         throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
       }
-      if (!llmClient) {
-        throw new Error('未初始化大模型客户端，请检查应用配置')
-      }
-
-      const config = resolveLlmConfig()
-      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
-        throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
-      }
-
-      const settings = readSettings()
-      const existingRecords = listQaRecords(session.id)
-      const sequenceNo =
-        existingRecords.length > 0
-          ? existingRecords[existingRecords.length - 1].sequenceNo + 1
-          : 1
-      const triggerType: QaTriggerType = parsed.triggerType ?? 'text'
-      const requestId = generateId()
-      const sourceBadges: string[] = []
-
-      const linkedResume = session.resumeId ? findResumeById(session.resumeId) : null
-      if (linkedResume && linkedResume.content.trim()) {
-        sourceBadges.push(`简历：${linkedResume.title}`)
-      }
-
-      const retrievedKnowledge = retrieveKnowledgeContext(
-        db,
-        session.mountedKbIds,
-        parsed.questionText
-      )
-      sourceBadges.push(...retrievedKnowledge.sourceBadges)
-
-      const messages = buildQaMessages({
-        session,
-        recentQaRecords: existingRecords,
-        settings,
-        questionText: parsed.questionText,
-        resume: linkedResume,
-        knowledgeBlocks: retrievedKnowledge.contextBlocks
-      })
-
-      emitQaEvent({
-        type: 'start',
-        requestId,
-        sessionId: session.id,
-        sequenceNo,
-        questionText: parsed.questionText,
-        triggerType,
-        sourceBadges
-      })
-
-      let rawAnswer = ''
-      try {
-        rawAnswer = await llmClient.streamChat(
-          {
-            ...config,
-            messages
-          },
-          (delta) => {
-            rawAnswer += delta
-            const sections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
-            emitQaEvent({
-              type: 'delta',
-              requestId,
-              sessionId: session.id,
-              delta,
-              rawAnswer,
-              briefAnswer: sections.briefAnswer,
-              detailedAnswer: sections.detailedAnswer
-            })
-          }
-        )
-      } catch (err) {
-        const message = err instanceof Error ? err.message : '大模型请求失败'
-        emitQaEvent({
-          type: 'error',
-          requestId,
-          sessionId: session.id,
-          message
-        })
-        throw err
-      }
-
-      const finalSections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
-      const recordId = generateId()
-      const nowIso = clock.now().toISOString()
-
-      db.prepare(
-        `INSERT INTO qa_records (
-           id, session_id, sequence_no, question_text, trigger_type,
-           image_path, brief_answer, detailed_answer, raw_answer,
-           source_badges_json, created_at
-         ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
-      ).run(
-        recordId,
+      const extracted = triggerEngine.extractManualQuickAnswerQuestion(
         session.id,
-        sequenceNo,
-        parsed.questionText,
-        triggerType,
-        finalSections.briefAnswer,
-        finalSections.detailedAnswer,
-        rawAnswer,
-        JSON.stringify(sourceBadges),
-        nowIso
+        session.captureMode
       )
-
-      db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, session.id)
-
-      const record: QaRecord = {
-        id: recordId,
-        sessionId: session.id,
-        sequenceNo,
-        questionText: parsed.questionText,
-        triggerType,
-        imagePath: null,
-        briefAnswer: finalSections.briefAnswer,
-        detailedAnswer: finalSections.detailedAnswer,
-        rawAnswer,
-        sourceBadges,
-        createdAt: nowIso
+      if (!extracted) {
+        return null
       }
-
-      emitQaEvent({
-        type: 'done',
-        requestId,
+      const record = await executeQaRequest({
         sessionId: session.id,
-        record
+        questionText: extracted.questionText,
+        triggerType: 'manual',
+        enableSkipGate: false
       })
-
+      if (record) {
+        triggerEngine.recordManualTrigger(
+          session.id,
+          extracted.segmentIds[extracted.segmentIds.length - 1]
+        )
+      }
       return record
     },
 
@@ -1343,6 +1560,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     close(): void {
+      unsubscribeTriggerEngine()
+      triggerEngine.reset()
       void asrSessionManager.stop()
       db.close()
     }

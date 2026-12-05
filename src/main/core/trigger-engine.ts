@@ -1,0 +1,623 @@
+import type {
+  AudioChannel,
+  CaptureMode,
+  Speaker,
+  TranscriptSegment,
+  TranscriptStreamEvent
+} from '@shared/domain'
+import type { Clock, TimerHandle } from './ports'
+
+export interface TriggerPolicyConfig {
+  keywordTriggerEnabled: boolean
+  silenceTriggerEnabled: boolean
+  triggerPhrases: string[]
+  silenceTimeoutMs: number
+  minTriggerCharCount: number
+}
+
+export interface TriggerQaRequest {
+  sessionId: string
+  questionText: string
+  triggerType: 'keyword' | 'silence'
+  enableSkipGate: boolean
+}
+
+export interface TriggerEngineDeps {
+  getPolicy: () => TriggerPolicyConfig
+  getCaptureMode: () => CaptureMode
+  getSessionSegments: (sessionId: string) => TranscriptSegment[]
+  onTrigger: (request: TriggerQaRequest) => Promise<boolean>
+  isQaInFlight: () => boolean
+  clock: Clock
+  cooldownMs?: number
+}
+
+interface InterimSnapshot {
+  channel: AudioChannel
+  speaker: Speaker
+  text: string
+  startMs: number
+  endMs: number
+}
+
+const DEFAULT_COOLDOWN_MS = 2500
+
+const SMALL_TALK_PHRASES = new Set([
+  '嗯',
+  '嗯嗯',
+  '哦',
+  '哦哦',
+  '啊',
+  '好',
+  '好的',
+  '好的好的',
+  '行',
+  '行行',
+  '可以',
+  '没问题',
+  '明白',
+  '明白了',
+  '了解',
+  '了解了',
+  '知道',
+  '知道了',
+  '收到',
+  '继续',
+  '请继续',
+  '请讲',
+  '请说',
+  '你说',
+  '开始吧',
+  '你好',
+  '您好',
+  '哈喽',
+  '谢谢',
+  '感谢',
+  '辛苦了',
+  '听得见吗',
+  '能听到吗',
+  '听得到吗',
+  '声音可以吗',
+  'ok',
+  'okay',
+  'yes',
+  'yeah',
+  'yep',
+  'sure',
+  'right',
+  'gotit',
+  'thanks',
+  'thankyou',
+  'hello',
+  'hi',
+  'goahead',
+  'continue',
+  'uhhuh',
+  'mmhmm'
+])
+
+const SMALL_TALK_TOKENS = [
+  '好的',
+  '明白',
+  '了解',
+  '没问题',
+  '请继续说',
+  '请继续',
+  '继续说',
+  '继续',
+  '请讲',
+  '请说',
+  '说吧',
+  '讲吧',
+  '谢谢',
+  '你好',
+  '您好',
+  '可以',
+  '收到',
+  '嗯',
+  '哦',
+  '啊',
+  '吧',
+  '好',
+  '行',
+  'ok',
+  'okay',
+  'yes',
+  'yeah',
+  'sure',
+  'thanks',
+  'hello',
+  'hi',
+  'continue',
+  'go ahead'
+]
+
+const CHINESE_QUESTION_CUES = [
+  '吗',
+  '呢',
+  '什么',
+  '怎么',
+  '如何',
+  '为什么',
+  '为何',
+  '哪些',
+  '哪个',
+  '哪种',
+  '多少',
+  '区别',
+  '差异',
+  '对比',
+  '原理',
+  '机制',
+  '讲一下',
+  '讲讲',
+  '说说',
+  '介绍一下',
+  '介绍下',
+  '谈谈',
+  '解释一下',
+  '解释下',
+  '聊聊',
+  '能不能',
+  '可以不',
+  '有没有',
+  '是否',
+  '手写',
+  '写一个',
+  '实现一个',
+  '设计一个',
+  '怎么看',
+  '怎么解决',
+  '怎么优化',
+  '怎么设计',
+  '怎么实现',
+  '如何解决',
+  '如何优化',
+  '如何设计',
+  '如何实现',
+  '遇到过',
+  '请问',
+  '问一下',
+  '问个'
+]
+
+const ENGLISH_QUESTION_REGEX =
+  /\b(what|how|why|when|where|which|who|can you|could you|would you|do you|did you|have you|explain|describe|compare|difference|tell me|walk me through|design|implement)\b/i
+
+function normalizeForFilter(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim()
+}
+
+export function countEffectiveChars(text: string): number {
+  return normalizeForFilter(text).length
+}
+
+export function isPureSmallTalk(text: string): boolean {
+  const normalized = normalizeForFilter(text)
+  if (!normalized) return true
+  if (SMALL_TALK_PHRASES.has(normalized)) return true
+
+  let remainder = text.toLowerCase().replace(/[\p{P}\p{S}]+/gu, ' ')
+  for (const token of SMALL_TALK_TOKENS) {
+    remainder = remainder.split(token).join(' ')
+  }
+  return remainder.replace(/\s+/g, '').length === 0
+}
+
+export function hasQuestionFeature(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (/[?？]/.test(trimmed)) return true
+  if (CHINESE_QUESTION_CUES.some((cue) => trimmed.includes(cue))) return true
+  return ENGLISH_QUESTION_REGEX.test(trimmed)
+}
+
+function findMatchedTriggerPhrase(
+  text: string,
+  phrases: string[]
+): { phrase: string; index: number } | null {
+  const lowerText = text.toLowerCase()
+  let best: { phrase: string; index: number } | null = null
+
+  for (const rawPhrase of phrases) {
+    const phrase = rawPhrase.trim()
+    if (!phrase) continue
+    const idx = lowerText.indexOf(phrase.toLowerCase())
+    if (idx === -1) continue
+    if (!best || idx < best.index || (idx === best.index && phrase.length > best.phrase.length)) {
+      best = { phrase, index: idx }
+    }
+  }
+
+  return best
+}
+
+function stripTriggerPrefix(text: string, matchIndex: number): string {
+  return text
+    .slice(0, matchIndex)
+    .replace(/[\s，,。\.、！!；;：:~～-]+$/u, '')
+    .trim()
+}
+
+function scheduleWithClock(clock: Clock, callback: () => void, delayMs: number): TimerHandle {
+  if (clock.setTimeout) {
+    return clock.setTimeout(callback, delayMs)
+  }
+  const timer = setTimeout(callback, delayMs)
+  return {
+    cancel: () => clearTimeout(timer)
+  }
+}
+
+export class TriggerEngine {
+  private readonly deps: TriggerEngineDeps
+  private readonly cooldownMs: number
+
+  private activeSessionId: string | null = null
+  private consumedSegmentIds = new Set<string>()
+  private silenceSkippedSegmentIds = new Set<string>()
+  private latestInterims: Partial<Record<AudioChannel, InterimSnapshot>> = {}
+  private silenceTimer: TimerHandle | null = null
+  private lastTriggerAtMs: number | null = null
+  private suppressMicKeywordFinalUntilMs: number | null = null
+  private consumedSystemInterimStartMs: number | null = null
+
+  constructor(deps: TriggerEngineDeps) {
+    this.deps = deps
+    this.cooldownMs = deps.cooldownMs ?? DEFAULT_COOLDOWN_MS
+  }
+
+  handleTranscriptEvent(event: TranscriptStreamEvent): void {
+    if (event.type === 'status') {
+      if (!event.status.active || event.status.sessionId !== this.activeSessionId) {
+        this.clearTransientState()
+        this.activeSessionId = event.status.active ? event.status.sessionId : null
+      }
+      return
+    }
+
+    if (event.type === 'error') {
+      return
+    }
+
+    this.activeSessionId = event.sessionId
+
+    if (event.type === 'interim') {
+      this.handleInterim(event)
+      return
+    }
+
+    this.handleFinal(event)
+  }
+
+  recordManualTrigger(sessionId: string, consumedUpToSegmentId?: string): void {
+    this.cancelSilenceTimer()
+    this.lastTriggerAtMs = this.deps.clock.now().getTime()
+
+    const segments = this.deps.getSessionSegments(sessionId)
+    if (consumedUpToSegmentId) {
+      for (const seg of segments) {
+        this.consumedSegmentIds.add(seg.id)
+        if (seg.id === consumedUpToSegmentId) break
+      }
+      return
+    }
+
+    for (const seg of segments) {
+      this.consumedSegmentIds.add(seg.id)
+    }
+  }
+
+  extractManualQuickAnswerQuestion(
+    sessionId: string,
+    captureMode: CaptureMode
+  ): { questionText: string; segmentIds: string[] } | null {
+    const segments = this.deps.getSessionSegments(sessionId)
+    const eligible =
+      captureMode === 'dual'
+        ? segments.filter((s) => s.speaker === 'interviewer')
+        : segments
+
+    const unconsumed = eligible.filter(
+      (s) => !this.consumedSegmentIds.has(s.id) && !this.silenceSkippedSegmentIds.has(s.id)
+    )
+    if (unconsumed.length > 0) {
+      return {
+        questionText: unconsumed.map((s) => s.text.trim()).filter(Boolean).join(' '),
+        segmentIds: unconsumed.map((s) => s.id)
+      }
+    }
+
+    const interimChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
+    const interim = this.latestInterims[interimChannel]
+    if (interim && interim.text.trim()) {
+      return { questionText: interim.text.trim(), segmentIds: [] }
+    }
+
+    const lastSegment = eligible[eligible.length - 1]
+    if (lastSegment && lastSegment.text.trim()) {
+      return { questionText: lastSegment.text.trim(), segmentIds: [lastSegment.id] }
+    }
+
+    return null
+  }
+
+  reset(): void {
+    this.clearTransientState()
+    this.activeSessionId = null
+    this.consumedSegmentIds.clear()
+    this.silenceSkippedSegmentIds.clear()
+    this.lastTriggerAtMs = null
+  }
+
+  private clearTransientState(): void {
+    this.cancelSilenceTimer()
+    this.latestInterims = {}
+    this.suppressMicKeywordFinalUntilMs = null
+    this.consumedSystemInterimStartMs = null
+  }
+
+  private cancelSilenceTimer(): void {
+    if (this.silenceTimer) {
+      this.silenceTimer.cancel()
+      this.silenceTimer = null
+    }
+  }
+
+  private isInCooldown(): boolean {
+    if (this.lastTriggerAtMs === null) return false
+    return this.deps.clock.now().getTime() - this.lastTriggerAtMs < this.cooldownMs
+  }
+
+  private handleInterim(event: Extract<TranscriptStreamEvent, { type: 'interim' }>): void {
+    this.latestInterims[event.channel] = {
+      channel: event.channel,
+      speaker: event.speaker,
+      text: event.text,
+      startMs: event.startMs,
+      endMs: event.endMs
+    }
+
+    const policy = this.deps.getPolicy()
+    const captureMode = this.deps.getCaptureMode()
+
+    if (policy.keywordTriggerEnabled && event.channel === 'mic') {
+      const triggered = this.tryKeywordTrigger({
+        sessionId: event.sessionId,
+        captureMode,
+        text: event.text,
+        currentSegmentId: null,
+        triggerPhrases: policy.triggerPhrases
+      })
+      if (triggered) {
+        this.suppressMicKeywordFinalUntilMs = this.deps.clock.now().getTime() + this.cooldownMs
+        return
+      }
+    }
+
+    if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
+      this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+    }
+  }
+
+  private handleFinal(event: Extract<TranscriptStreamEvent, { type: 'final' }>): void {
+    delete this.latestInterims[event.channel]
+
+    const policy = this.deps.getPolicy()
+    const captureMode = this.deps.getCaptureMode()
+    const nowMs = this.deps.clock.now().getTime()
+
+    if (
+      event.channel === 'mic' &&
+      this.suppressMicKeywordFinalUntilMs !== null &&
+      nowMs <= this.suppressMicKeywordFinalUntilMs
+    ) {
+      const match = findMatchedTriggerPhrase(event.segment.text, policy.triggerPhrases)
+      if (match) {
+        this.consumedSegmentIds.add(event.segment.id)
+        this.suppressMicKeywordFinalUntilMs = null
+        return
+      }
+    }
+
+    if (
+      event.channel === 'system' &&
+      this.consumedSystemInterimStartMs !== null &&
+      event.segment.startMs === this.consumedSystemInterimStartMs
+    ) {
+      this.consumedSegmentIds.add(event.segment.id)
+      this.consumedSystemInterimStartMs = null
+      return
+    }
+
+    if (policy.keywordTriggerEnabled && event.channel === 'mic') {
+      const triggered = this.tryKeywordTrigger({
+        sessionId: event.sessionId,
+        captureMode,
+        text: event.segment.text,
+        currentSegmentId: event.segment.id,
+        triggerPhrases: policy.triggerPhrases
+      })
+      if (triggered) {
+        return
+      }
+    }
+
+    if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
+      this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+    }
+  }
+
+  private isSilenceEligibleChannel(captureMode: CaptureMode, channel: AudioChannel): boolean {
+    if (captureMode === 'dual') {
+      return channel === 'system'
+    }
+    return channel === 'mic'
+  }
+
+  private tryKeywordTrigger(params: {
+    sessionId: string
+    captureMode: CaptureMode
+    text: string
+    currentSegmentId: string | null
+    triggerPhrases: string[]
+  }): boolean {
+    const match = findMatchedTriggerPhrase(params.text, params.triggerPhrases)
+    if (!match) return false
+    if (this.isInCooldown() || this.deps.isQaInFlight()) return false
+
+    const extracted =
+      params.captureMode === 'dual'
+        ? this.extractDualModeKeywordQuestion(params.sessionId, params.currentSegmentId)
+        : this.extractMicModeKeywordQuestion(
+            params.sessionId,
+            params.text,
+            match.index,
+            params.currentSegmentId
+          )
+    if (!extracted) return false
+
+    this.cancelSilenceTimer()
+    for (const id of extracted.consumedIds) {
+      this.consumedSegmentIds.add(id)
+    }
+
+    void this.dispatchTrigger({
+      sessionId: params.sessionId,
+      questionText: extracted.questionText,
+      triggerType: 'keyword',
+      enableSkipGate: false
+    })
+
+    return true
+  }
+
+  private extractDualModeKeywordQuestion(
+    sessionId: string,
+    currentSegmentId: string | null
+  ): { questionText: string; consumedIds: string[] } | null {
+    const segments = this.deps.getSessionSegments(sessionId)
+    const unconsumedInterviewer = segments.filter(
+      (s) =>
+        s.speaker === 'interviewer' &&
+        !this.consumedSegmentIds.has(s.id) &&
+        !this.silenceSkippedSegmentIds.has(s.id)
+    )
+    const parts = unconsumedInterviewer.map((s) => s.text.trim()).filter(Boolean)
+    const consumedIds = unconsumedInterviewer.map((s) => s.id)
+    if (currentSegmentId) consumedIds.push(currentSegmentId)
+
+    if (parts.length > 0) {
+      return { questionText: parts.join(' '), consumedIds }
+    }
+
+    const systemInterim = this.latestInterims.system
+    if (!systemInterim || !systemInterim.text.trim()) {
+      return null
+    }
+    this.consumedSystemInterimStartMs = systemInterim.startMs
+    return { questionText: systemInterim.text.trim(), consumedIds }
+  }
+
+  private extractMicModeKeywordQuestion(
+    sessionId: string,
+    currentText: string,
+    matchIndex: number,
+    currentSegmentId: string | null
+  ): { questionText: string; consumedIds: string[] } | null {
+    const segments = this.deps.getSessionSegments(sessionId)
+    const preceding = segments.filter(
+      (s) =>
+        s.id !== currentSegmentId &&
+        !this.consumedSegmentIds.has(s.id) &&
+        !this.silenceSkippedSegmentIds.has(s.id)
+    )
+    const parts = preceding.map((s) => s.text.trim()).filter(Boolean)
+    const consumedIds = preceding.map((s) => s.id)
+    if (currentSegmentId) consumedIds.push(currentSegmentId)
+
+    const prefix = stripTriggerPrefix(currentText, matchIndex)
+    if (prefix && (parts.length === 0 || !isPureSmallTalk(prefix))) {
+      parts.push(prefix)
+    }
+
+    const questionText = parts.join(' ').trim()
+    if (!questionText) return null
+    return { questionText, consumedIds }
+  }
+
+  private async dispatchTrigger(request: TriggerQaRequest): Promise<void> {
+    try {
+      const triggered = await this.deps.onTrigger(request)
+      if (triggered) {
+        this.lastTriggerAtMs = this.deps.clock.now().getTime()
+      }
+    } catch {
+      // Errors are surfaced via QaStreamEvent by ApplicationCore
+    }
+  }
+
+  private armSilenceTimer(sessionId: string, timeoutMs: number): void {
+    this.cancelSilenceTimer()
+    this.silenceTimer = scheduleWithClock(
+      this.deps.clock,
+      () => {
+        this.silenceTimer = null
+        this.handleSilenceTimeout(sessionId)
+      },
+      timeoutMs
+    )
+  }
+
+  private handleSilenceTimeout(sessionId: string): void {
+    if (this.activeSessionId !== sessionId) return
+    const policy = this.deps.getPolicy()
+    if (!policy.silenceTriggerEnabled) return
+    if (this.isInCooldown() || this.deps.isQaInFlight()) return
+
+    const captureMode = this.deps.getCaptureMode()
+    const segments = this.deps.getSessionSegments(sessionId)
+    const candidates = segments.filter((seg) => {
+      if (this.consumedSegmentIds.has(seg.id)) return false
+      if (this.silenceSkippedSegmentIds.has(seg.id)) return false
+      if (captureMode === 'dual') {
+        return seg.speaker === 'interviewer'
+      }
+      return true
+    })
+
+    if (candidates.length === 0) return
+
+    const questionText = candidates.map((s) => s.text.trim()).filter(Boolean).join(' ')
+    if (isPureSmallTalk(questionText)) {
+      for (const seg of candidates) {
+        this.silenceSkippedSegmentIds.add(seg.id)
+      }
+      return
+    }
+    if (countEffectiveChars(questionText) < policy.minTriggerCharCount) {
+      return
+    }
+
+    if (captureMode === 'mic' && !hasQuestionFeature(questionText)) {
+      for (const seg of candidates) {
+        this.silenceSkippedSegmentIds.add(seg.id)
+      }
+      return
+    }
+
+    for (const seg of candidates) {
+      this.consumedSegmentIds.add(seg.id)
+    }
+
+    void this.dispatchTrigger({
+      sessionId,
+      questionText,
+      triggerType: 'silence',
+      enableSkipGate: captureMode === 'mic'
+    })
+  }
+}
