@@ -85,6 +85,7 @@ export function App(): React.JSX.Element {
             busy={busy}
             onBack={closeSession}
             onOpenSettings={() => setActiveNav('settings')}
+            onUpdateSettings={updateSettings}
             onUpdateSession={updateSession}
             onEndSession={endSession}
             onResumeSession={resumeSession}

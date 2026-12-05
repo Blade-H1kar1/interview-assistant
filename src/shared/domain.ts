@@ -82,13 +82,14 @@ export interface InterviewSessionDetail {
   qaRecords: QaRecord[]
 }
 
+export const AnswerModeSchema = z.enum(['fast', 'standard'])
+export type AnswerMode = z.infer<typeof AnswerModeSchema>
+
 export const AppSettingsSchema = z.object({
   theme: ThemeModeSchema,
   contentProtectionEnabled: z.boolean(),
   alwaysOnTop: z.boolean(),
-  enableBriefAnswer: z.boolean(),
-  briefLengthHint: z.number().int().min(40).max(300),
-  detailedLengthHint: z.number().int().min(120).max(1200),
+  answerMode: AnswerModeSchema,
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24)
 })
@@ -102,9 +103,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'light',
   contentProtectionEnabled: true,
   alwaysOnTop: false,
-  enableBriefAnswer: true,
-  briefLengthHint: 100,
-  detailedLengthHint: 400,
+  answerMode: 'standard',
   customStylePrompt: '',
   answerFontSize: 15
 }

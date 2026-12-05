@@ -143,7 +143,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     restarted.close()
   })
 
-  it('respects answer preferences including disabling brief section, custom style prompt, length hints, and font size', async () => {
+  it('respects answer preferences including fast mode, custom style prompt, and font size', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const llmClient = new FakeLlmClient()
@@ -156,9 +156,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       apiKey: 'sk-qwen-8888'
     })
     core.updateSettings({
-      enableBriefAnswer: false,
-      briefLengthHint: 80,
-      detailedLengthHint: 600,
+      answerMode: 'fast',
       customStylePrompt: '尽量结合 STAR 法则与量化指标作答',
       answerFontSize: 18
     })
@@ -175,13 +173,13 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     const sysPrompt = llmClient.streamRequests[0].messages[0].content
     expect(sysPrompt).toContain('STAR 法则')
-    expect(sysPrompt).toContain('600')
+    expect(sysPrompt).toContain('极快极简')
     expect(sysPrompt).not.toContain('### 核心要点')
 
     core.close()
 
     const restarted = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
-    expect(restarted.getSettings().enableBriefAnswer).toBe(false)
+    expect(restarted.getSettings().answerMode).toBe('fast')
     expect(restarted.getSettings().answerFontSize).toBe(18)
     expect(restarted.getSettings().customStylePrompt).toBe('尽量结合 STAR 法则与量化指标作答')
     restarted.close()

@@ -1,4 +1,4 @@
-import type { AppSettings, InterviewSession, QaRecord } from '@shared/domain'
+import type { AnswerMode, AppSettings, InterviewSession, QaRecord } from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
 const MAX_HISTORY_TURNS = 6
@@ -14,10 +14,10 @@ export function maskApiKey(plainKey: string): string {
 
 export function splitTwoSectionAnswer(
   rawAnswer: string,
-  enableBriefAnswer: boolean
+  answerMode: AnswerMode
 ): { briefAnswer: string; detailedAnswer: string } {
   const trimmed = rawAnswer.trim()
-  if (!enableBriefAnswer || !trimmed) {
+  if (answerMode === 'fast' || !trimmed) {
     return { briefAnswer: '', detailedAnswer: trimmed }
   }
 
@@ -56,20 +56,20 @@ function buildJobContextBlock(session: InterviewSession): string {
 }
 
 function buildFormatInstruction(settings: AppSettings): string {
-  if (settings.enableBriefAnswer) {
+  if (settings.answerMode === 'fast') {
     return [
-      '【输出结构要求】',
-      `请严格按以下两段 Markdown 结构输出：`,
-      `### 核心要点`,
-      `用 2–4 条简洁要点给出可以直接脱口而出的核心结论（目标约 ${settings.briefLengthHint} 字）。`,
-      `### 展开详述`,
-      `按第一人称自然口语展开原理、细节、权衡或项目实践（目标约 ${settings.detailedLengthHint} 字）；涉及代码或对比时可使用代码块或表格。`
+      '【输出模式：极快极简】',
+      '请以最短篇幅直接给出最核心结论与 2–3 个关键词/依据，不要分小节、不要寒暄铺垫、不要展开冗长背景，力求求职者一眼扫完即可脱口而出。'
     ].join('\n')
   }
 
   return [
-    '【输出结构要求】',
-    `请直接输出完整回答，不要分「核心要点」小节，目标篇幅约 ${settings.detailedLengthHint} 字；涉及代码或对比时可使用代码块或表格。`
+    '【输出模式：标准（核心要点 + 展开详述）】',
+    '请严格按以下两段 Markdown 结构输出：',
+    '### 核心要点',
+    '用 2–4 条简洁要点给出可以直接脱口而出的核心结论。',
+    '### 展开详述',
+    '按第一人称自然口语展开原理、细节、权衡或项目实践；涉及代码或对比时可使用代码块或表格。'
   ].join('\n')
 }
 

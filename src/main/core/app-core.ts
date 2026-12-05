@@ -514,7 +514,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           },
           (delta) => {
             rawAnswer += delta
-            const sections = splitTwoSectionAnswer(rawAnswer, settings.enableBriefAnswer)
+            const sections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
             emitQaEvent({
               type: 'delta',
               requestId,
@@ -537,7 +537,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         throw err
       }
 
-      const finalSections = splitTwoSectionAnswer(rawAnswer, settings.enableBriefAnswer)
+      const finalSections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
       const recordId = generateId()
       const nowIso = clock.now().toISOString()
 

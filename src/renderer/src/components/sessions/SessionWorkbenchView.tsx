@@ -11,6 +11,7 @@ import {
   Play,
   Send,
   Settings,
+  SlidersHorizontal,
   Square
 } from 'lucide-react'
 import {
@@ -23,6 +24,7 @@ import {
   type UpdateInterviewSessionInput
 } from '@shared/domain'
 import type { StreamingQaState } from '@renderer/store/use-app-store'
+import { AnswerPreferencesDialog } from '@renderer/components/qa/AnswerPreferencesDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -39,6 +41,7 @@ interface SessionWorkbenchViewProps {
   busy: boolean
   onBack: () => void
   onOpenSettings: () => void
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateSession: (id: string, input: UpdateInterviewSessionInput) => Promise<void>
   onEndSession: (id: string) => Promise<void>
   onResumeSession: (id: string) => Promise<void>
@@ -59,6 +62,7 @@ export function SessionWorkbenchView({
   busy,
   onBack,
   onOpenSettings,
+  onUpdateSettings,
   onUpdateSession,
   onEndSession,
   onResumeSession,
@@ -66,6 +70,7 @@ export function SessionWorkbenchView({
 }: SessionWorkbenchViewProps): React.JSX.Element {
   const { session, transcriptSegments, qaRecords } = detail
   const [editOpen, setEditOpen] = React.useState(false)
+  const [prefsOpen, setPrefsOpen] = React.useState(false)
   const [questionInput, setQuestionInput] = React.useState('')
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [directoryOpen, setDirectoryOpen] = React.useState(false)
@@ -155,6 +160,13 @@ export function SessionWorkbenchView({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setPrefsOpen(true)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>
+              答题偏好 · {settings.answerMode === 'fast' ? '极快极简' : '标准'}
+            </span>
+          </Button>
+
           <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
             <Edit3 className="h-3.5 w-3.5" />
             <span>编辑岗位上下文</span>
@@ -461,6 +473,13 @@ export function SessionWorkbenchView({
         onSubmit={async (values) => {
           await onUpdateSession(session.id, values)
         }}
+      />
+
+      <AnswerPreferencesDialog
+        open={prefsOpen}
+        settings={settings}
+        onOpenChange={setPrefsOpen}
+        onUpdateSettings={onUpdateSettings}
       />
     </div>
   )

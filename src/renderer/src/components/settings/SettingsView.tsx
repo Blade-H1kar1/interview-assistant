@@ -10,9 +10,7 @@ import type {
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
-import { Slider } from '@renderer/components/ui/slider'
 import { Switch } from '@renderer/components/ui/switch'
-import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
 
 interface SettingsViewProps {
@@ -37,16 +35,11 @@ export function SettingsView({
   const [savedNotice, setSavedNotice] = React.useState(false)
   const [testingLlm, setTestingLlm] = React.useState(false)
   const [testResult, setTestResult] = React.useState<LlmConnectionTestResult | null>(null)
-  const [stylePrompt, setStylePrompt] = React.useState(settings.customStylePrompt)
 
   React.useEffect(() => {
     setBaseUrl(llmConfig.baseUrl)
     setModel(llmConfig.model)
   }, [llmConfig.baseUrl, llmConfig.model])
-
-  React.useEffect(() => {
-    setStylePrompt(settings.customStylePrompt)
-  }, [settings.customStylePrompt])
 
   function handleThemeChange(theme: ThemeMode): void {
     if (settings.theme !== theme) {
@@ -235,115 +228,6 @@ export function SettingsView({
                 </div>
               )}
             </form>
-          </section>
-
-          {/* Answer Preferences */}
-          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">答题偏好</h2>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              控制第一人称口语输出结构、目标篇幅、回答风格提示词与阅读字号。
-            </p>
-
-            <div className="mt-4 space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-medium text-[var(--text-primary)]">
-                    输出「核心要点 + 展开详述」两段式
-                  </div>
-                  <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                    关闭后将跳过核心要点，直接流式输出完整回答。
-                  </div>
-                </div>
-                <Switch
-                  aria-label="输出核心要点与展开详述两段式"
-                  checked={settings.enableBriefAnswer}
-                  onCheckedChange={(checked) =>
-                    void onUpdateSettings({ enableBriefAnswer: checked })
-                  }
-                />
-              </div>
-
-              {settings.enableBriefAnswer && (
-                <div>
-                  <div className="mb-2 flex items-center justify-between text-xs">
-                    <span className="font-medium text-[var(--text-secondary)]">
-                      核心要点目标篇幅
-                    </span>
-                    <span className="text-[var(--text-primary)]">
-                      约 {settings.briefLengthHint} 字
-                    </span>
-                  </div>
-                  <Slider
-                    min={40}
-                    max={300}
-                    step={20}
-                    value={[settings.briefLengthHint]}
-                    onValueChange={([value]) => void onUpdateSettings({ briefLengthHint: value })}
-                  />
-                </div>
-              )}
-
-              <div>
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-medium text-[var(--text-secondary)]">
-                    {settings.enableBriefAnswer ? '展开详述目标篇幅' : '完整回答目标篇幅'}
-                  </span>
-                  <span className="text-[var(--text-primary)]">
-                    约 {settings.detailedLengthHint} 字
-                  </span>
-                </div>
-                <Slider
-                  min={120}
-                  max={1200}
-                  step={40}
-                  value={[settings.detailedLengthHint]}
-                  onValueChange={([value]) => void onUpdateSettings({ detailedLengthHint: value })}
-                />
-              </div>
-
-              <div>
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-medium text-[var(--text-secondary)]">答题区字号</span>
-                  <span className="text-[var(--text-primary)]">{settings.answerFontSize} px</span>
-                </div>
-                <Slider
-                  min={12}
-                  max={24}
-                  step={1}
-                  value={[settings.answerFontSize]}
-                  onValueChange={([value]) => void onUpdateSettings({ answerFontSize: value })}
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between">
-                  <label className="text-xs font-medium text-[var(--text-secondary)]">
-                    自定义回答风格提示词（可选）
-                  </label>
-                  {stylePrompt !== settings.customStylePrompt && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void onUpdateSettings({ customStylePrompt: stylePrompt })}
-                    >
-                      保存风格提示词
-                    </Button>
-                  )}
-                </div>
-                <Textarea
-                  rows={3}
-                  value={stylePrompt}
-                  onChange={(e) => setStylePrompt(e.target.value)}
-                  onBlur={() => {
-                    if (stylePrompt !== settings.customStylePrompt) {
-                      void onUpdateSettings({ customStylePrompt: stylePrompt })
-                    }
-                  }}
-                  placeholder="例如：优先用 STAR 法则组织项目经历，代码题先给复杂度分析再给核心实现。"
-                />
-              </div>
-            </div>
           </section>
 
           {/* Theme */}
