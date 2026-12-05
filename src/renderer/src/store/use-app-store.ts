@@ -5,16 +5,25 @@ import {
   type AppSettings,
   type AskQuestionInput,
   type CreateInterviewSessionInput,
+  type CreateKnowledgeBaseInput,
+  type CreateKnowledgeDocumentInput,
+  type CreateResumeInput,
   type InterviewSession,
   type InterviewSessionDetail,
+  type KnowledgeBase,
+  type KnowledgeDocument,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
   type NavSection,
   type QaStreamEvent,
   type QaTriggerType,
+  type Resume,
   type UpdateAppSettingsInput,
   type UpdateInterviewSessionInput,
-  type UpdateLlmConfigInput
+  type UpdateKnowledgeBaseInput,
+  type UpdateKnowledgeDocumentInput,
+  type UpdateLlmConfigInput,
+  type UpdateResumeInput
 } from '@shared/domain'
 
 export interface StreamingQaState {
@@ -39,6 +48,9 @@ interface AppState {
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
   streamingQa: StreamingQaState | null
+  resumes: Resume[]
+  knowledgeBases: KnowledgeBase[]
+  knowledgeDocumentsByKbId: Record<string, KnowledgeDocument[]>
   bootstrap: () => Promise<void>
   setActiveNav: (nav: NavSection) => void
   clearError: () => void
@@ -54,10 +66,43 @@ interface AppState {
   deleteSession: (id: string) => Promise<void>
   askQuestion: (input: AskQuestionInput) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
+  createResume: (input: CreateResumeInput) => Promise<Resume>
+  importResumeFromDialog: () => Promise<Resume | null>
+  updateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
+  deleteResume: (id: string) => Promise<void>
+  createKnowledgeBase: (input: CreateKnowledgeBaseInput) => Promise<KnowledgeBase>
+  updateKnowledgeBase: (id: string, input: UpdateKnowledgeBaseInput) => Promise<KnowledgeBase>
+  deleteKnowledgeBase: (id: string) => Promise<void>
+  loadKnowledgeDocuments: (kbId: string) => Promise<void>
+  createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) => Promise<KnowledgeDocument>
+  importKnowledgeDocumentsFromDialog: (kbId: string) => Promise<KnowledgeDocument[]>
+  updateKnowledgeDocument: (
+    kbId: string,
+    id: string,
+    input: UpdateKnowledgeDocumentInput
+  ) => Promise<KnowledgeDocument>
+  deleteKnowledgeDocument: (kbId: string, id: string) => Promise<void>
 }
 
 function formatErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : '操作失败，请稍后重试'
+}
+
+async function refreshKnowledgeBaseDocs(
+  set: (updater: (state: AppState) => Partial<AppState>) => void,
+  kbId: string
+): Promise<void> {
+  const [docs, knowledgeBases] = await Promise.all([
+    window.interviewAssist.listKnowledgeDocuments(kbId),
+    window.interviewAssist.listKnowledgeBases()
+  ])
+  set((state) => ({
+    knowledgeBases,
+    knowledgeDocumentsByKbId: {
+      ...state.knowledgeDocumentsByKbId,
+      [kbId]: docs
+    }
+  }))
 }
 
 async function runSessionTransition(
@@ -88,16 +133,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeSessionDetail: null,
   streamingQa: null,
+  resumes: [],
+  knowledgeBases: [],
+  knowledgeDocumentsByKbId: {},
 
   bootstrap: async () => {
     try {
       set({ busy: true, error: null })
-      const [settings, llmConfig, sessions] = await Promise.all([
+      const [settings, llmConfig, sessions, resumes, knowledgeBases] = await Promise.all([
         window.interviewAssist.getSettings(),
         window.interviewAssist.getLlmConfig(),
-        window.interviewAssist.listSessions()
+        window.interviewAssist.listSessions(),
+        window.interviewAssist.listResumes(),
+        window.interviewAssist.listKnowledgeBases()
       ])
-      set({ settings, llmConfig, sessions, initialized: true, busy: false })
+      set({
+        settings,
+        llmConfig,
+        sessions,
+        resumes,
+        knowledgeBases,
+        initialized: true,
+        busy: false
+      })
     } catch (err) {
       set({ error: formatErrorMessage(err), initialized: true, busy: false })
     }
@@ -282,6 +340,201 @@ export const useAppStore = create<AppState>((set, get) => ({
         streamingQa: null,
         error: event.message
       })
+    }
+  },
+
+  createResume: async (input) => {
+    set({ busy: true, error: null })
+    try {
+      const created = await window.interviewAssist.createResume(input)
+      const resumes = await window.interviewAssist.listResumes()
+      set({ resumes, busy: false })
+      return created
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  importResumeFromDialog: async () => {
+    set({ error: null })
+    const paths = await window.interviewAssist.pickDocumentFiles({
+      title: '导入简历（PDF / Markdown）',
+      multi: false
+    })
+    if (paths.length === 0) return null
+
+    set({ busy: true, error: null })
+    try {
+      const imported = await window.interviewAssist.importResumeFile(paths[0])
+      const resumes = await window.interviewAssist.listResumes()
+      set({ resumes, busy: false })
+      return imported
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  updateResume: async (id, input) => {
+    set({ busy: true, error: null })
+    try {
+      const updated = await window.interviewAssist.updateResume(id, input)
+      const resumes = await window.interviewAssist.listResumes()
+      set({ resumes, busy: false })
+      return updated
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  deleteResume: async (id) => {
+    set({ busy: true, error: null })
+    try {
+      await window.interviewAssist.deleteResume(id)
+      const [resumes, sessions] = await Promise.all([
+        window.interviewAssist.listResumes(),
+        window.interviewAssist.listSessions()
+      ])
+      const current = get().activeSessionDetail
+      const activeSessionDetail =
+        current && current.session.resumeId === id
+          ? await window.interviewAssist.getSessionDetail(current.session.id)
+          : current
+      set({ resumes, sessions, activeSessionDetail, busy: false })
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+    }
+  },
+
+  createKnowledgeBase: async (input) => {
+    set({ busy: true, error: null })
+    try {
+      const created = await window.interviewAssist.createKnowledgeBase(input)
+      const knowledgeBases = await window.interviewAssist.listKnowledgeBases()
+      set({ knowledgeBases, busy: false })
+      return created
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  updateKnowledgeBase: async (id, input) => {
+    set({ busy: true, error: null })
+    try {
+      const updated = await window.interviewAssist.updateKnowledgeBase(id, input)
+      const knowledgeBases = await window.interviewAssist.listKnowledgeBases()
+      set({ knowledgeBases, busy: false })
+      return updated
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  deleteKnowledgeBase: async (id) => {
+    set({ busy: true, error: null })
+    try {
+      await window.interviewAssist.deleteKnowledgeBase(id)
+      const [knowledgeBases, sessions] = await Promise.all([
+        window.interviewAssist.listKnowledgeBases(),
+        window.interviewAssist.listSessions()
+      ])
+      const nextDocsMap = { ...get().knowledgeDocumentsByKbId }
+      delete nextDocsMap[id]
+      const current = get().activeSessionDetail
+      const activeSessionDetail =
+        current && current.session.mountedKbIds.includes(id)
+          ? await window.interviewAssist.getSessionDetail(current.session.id)
+          : current
+      set({
+        knowledgeBases,
+        knowledgeDocumentsByKbId: nextDocsMap,
+        sessions,
+        activeSessionDetail,
+        busy: false
+      })
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+    }
+  },
+
+  loadKnowledgeDocuments: async (kbId) => {
+    try {
+      const docs = await window.interviewAssist.listKnowledgeDocuments(kbId)
+      set((state) => ({
+        knowledgeDocumentsByKbId: {
+          ...state.knowledgeDocumentsByKbId,
+          [kbId]: docs
+        }
+      }))
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  createKnowledgeDocument: async (input) => {
+    set({ busy: true, error: null })
+    try {
+      const created = await window.interviewAssist.createKnowledgeDocument(input)
+      await refreshKnowledgeBaseDocs(set, input.kbId)
+      set({ busy: false })
+      return created
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  importKnowledgeDocumentsFromDialog: async (kbId) => {
+    set({ error: null })
+    const paths = await window.interviewAssist.pickDocumentFiles({
+      title: '导入知识文档（PDF / Markdown）',
+      multi: true
+    })
+    if (paths.length === 0) return []
+
+    set({ busy: true, error: null })
+    const imported: KnowledgeDocument[] = []
+    try {
+      for (const filePath of paths) {
+        imported.push(await window.interviewAssist.importKnowledgeDocumentFile(kbId, filePath))
+      }
+      await refreshKnowledgeBaseDocs(set, kbId)
+      set({ busy: false })
+      return imported
+    } catch (err) {
+      if (imported.length > 0) {
+        await refreshKnowledgeBaseDocs(set, kbId)
+      }
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  updateKnowledgeDocument: async (kbId, id, input) => {
+    set({ busy: true, error: null })
+    try {
+      const updated = await window.interviewAssist.updateKnowledgeDocument(id, input)
+      await refreshKnowledgeBaseDocs(set, kbId)
+      set({ busy: false })
+      return updated
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
+      throw err
+    }
+  },
+
+  deleteKnowledgeDocument: async (kbId, id) => {
+    set({ busy: true, error: null })
+    try {
+      await window.interviewAssist.deleteKnowledgeDocument(id)
+      await refreshKnowledgeBaseDocs(set, kbId)
+      set({ busy: false })
+    } catch (err) {
+      set({ error: formatErrorMessage(err), busy: false })
     }
   }
 }))

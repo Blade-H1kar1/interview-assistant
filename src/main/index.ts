@@ -3,13 +3,20 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import type {
   AskQuestionInput,
   CreateInterviewSessionInput,
+  CreateKnowledgeBaseInput,
+  CreateKnowledgeDocumentInput,
+  CreateResumeInput,
   QaStreamEvent,
   UpdateAppSettingsInput,
   UpdateInterviewSessionInput,
-  UpdateLlmConfigInput
+  UpdateKnowledgeBaseInput,
+  UpdateKnowledgeDocumentInput,
+  UpdateLlmConfigInput,
+  UpdateResumeInput
 } from '@shared/domain'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
+import { LocalDocumentParser } from './adapters/local-document-parser'
 import { OpenAiLlmClient } from './adapters/openai-llm-client'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
 
@@ -17,6 +24,7 @@ let core: ApplicationCore | null = null
 let unsubscribeQaStream: (() => void) | null = null
 const desktopHost = new ElectronDesktopHost()
 const llmClient = new OpenAiLlmClient()
+const documentParser = new LocalDocumentParser()
 
 function broadcastQaStreamEvent(event: QaStreamEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -52,6 +60,49 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SESSIONS_DELETE, (_event, id: string) => appCore.deleteSession(id))
   ipcMain.handle(IPC_CHANNELS.QA_ASK, (_event, input: AskQuestionInput) =>
     appCore.askQuestion(input)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES,
+    (_event, options?: { title?: string; multi?: boolean }) =>
+      desktopHost.pickDocumentFiles(options)
+  )
+  ipcMain.handle(IPC_CHANNELS.RESUMES_LIST, () => appCore.listResumes())
+  ipcMain.handle(IPC_CHANNELS.RESUMES_CREATE, (_event, input: CreateResumeInput) =>
+    appCore.createResume(input)
+  )
+  ipcMain.handle(IPC_CHANNELS.RESUMES_IMPORT_FILE, (_event, filePath: string) =>
+    appCore.importResumeFile(filePath)
+  )
+  ipcMain.handle(IPC_CHANNELS.RESUMES_UPDATE, (_event, id: string, input: UpdateResumeInput) =>
+    appCore.updateResume(id, input)
+  )
+  ipcMain.handle(IPC_CHANNELS.RESUMES_DELETE, (_event, id: string) => appCore.deleteResume(id))
+  ipcMain.handle(IPC_CHANNELS.KBS_LIST, () => appCore.listKnowledgeBases())
+  ipcMain.handle(IPC_CHANNELS.KBS_CREATE, (_event, input: CreateKnowledgeBaseInput) =>
+    appCore.createKnowledgeBase(input)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.KBS_UPDATE,
+    (_event, id: string, input: UpdateKnowledgeBaseInput) => appCore.updateKnowledgeBase(id, input)
+  )
+  ipcMain.handle(IPC_CHANNELS.KBS_DELETE, (_event, id: string) => appCore.deleteKnowledgeBase(id))
+  ipcMain.handle(IPC_CHANNELS.KB_DOCS_LIST, (_event, kbId: string) =>
+    appCore.listKnowledgeDocuments(kbId)
+  )
+  ipcMain.handle(IPC_CHANNELS.KB_DOCS_CREATE, (_event, input: CreateKnowledgeDocumentInput) =>
+    appCore.createKnowledgeDocument(input)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.KB_DOCS_IMPORT_FILE,
+    (_event, kbId: string, filePath: string) => appCore.importKnowledgeDocumentFile(kbId, filePath)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.KB_DOCS_UPDATE,
+    (_event, id: string, input: UpdateKnowledgeDocumentInput) =>
+      appCore.updateKnowledgeDocument(id, input)
+  )
+  ipcMain.handle(IPC_CHANNELS.KB_DOCS_DELETE, (_event, id: string) =>
+    appCore.deleteKnowledgeDocument(id)
   )
 }
 
@@ -98,7 +149,7 @@ app.whenReady().then(() => {
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
   core = createApplicationCore({
     dbPath,
-    ports: { desktopHost, llmClient }
+    ports: { desktopHost, llmClient, documentParser }
   })
 
   registerIpcHandlers(core)

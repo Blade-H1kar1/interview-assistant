@@ -3,6 +3,8 @@ import { ArrowRight, Edit3, Plus, Trash2, Zap } from 'lucide-react'
 import type {
   CreateInterviewSessionInput,
   InterviewSession,
+  KnowledgeBase,
+  Resume,
   UpdateInterviewSessionInput
 } from '@shared/domain'
 import {
@@ -19,6 +21,8 @@ import { SessionFormDialog } from './SessionFormDialog'
 
 interface SessionListViewProps {
   sessions: InterviewSession[]
+  resumes: Resume[]
+  knowledgeBases: KnowledgeBase[]
   busy: boolean
   onQuickStart: () => Promise<void>
   onCreateSession: (input: NonNullable<CreateInterviewSessionInput>) => Promise<void>
@@ -40,6 +44,8 @@ function formatDateTime(iso: string): string {
 
 export function SessionListView({
   sessions,
+  resumes,
+  knowledgeBases,
   busy,
   onQuickStart,
   onCreateSession,
@@ -167,6 +173,8 @@ export function SessionListView({
       <SessionFormDialog
         open={createOpen}
         mode="create"
+        resumes={resumes}
+        knowledgeBases={knowledgeBases}
         submitting={busy}
         onOpenChange={setCreateOpen}
         onSubmit={onCreateSession}
@@ -176,6 +184,8 @@ export function SessionListView({
         open={Boolean(editingSession)}
         mode="edit"
         initialSession={editingSession}
+        resumes={resumes}
+        knowledgeBases={knowledgeBases}
         submitting={busy}
         onOpenChange={(open) => {
           if (!open) setEditingSession(null)

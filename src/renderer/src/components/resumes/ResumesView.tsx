@@ -1,0 +1,345 @@
+import * as React from 'react'
+import { FileText, FileUp, Plus, Save, Trash2 } from 'lucide-react'
+import type {
+  CreateResumeInput,
+  DocumentSourceType,
+  Resume,
+  UpdateResumeInput
+} from '@shared/domain'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle
+} from '@renderer/components/ui/alert-dialog'
+import { Badge } from '@renderer/components/ui/badge'
+import { Button } from '@renderer/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle
+} from '@renderer/components/ui/dialog'
+import { Input } from '@renderer/components/ui/input'
+import { Textarea } from '@renderer/components/ui/textarea'
+import { cn } from '@renderer/lib/cn'
+
+interface ResumesViewProps {
+  resumes: Resume[]
+  busy: boolean
+  onCreateResume: (input: CreateResumeInput) => Promise<Resume>
+  onImportResume: () => Promise<Resume | null>
+  onUpdateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
+  onDeleteResume: (id: string) => Promise<void>
+}
+
+const SOURCE_TYPE_LABEL: Record<DocumentSourceType, string> = {
+  pdf: 'PDF',
+  markdown: 'Markdown',
+  manual: '手动文本'
+}
+
+export function ResumesView({
+  resumes,
+  busy,
+  onCreateResume,
+  onImportResume,
+  onUpdateResume,
+  onDeleteResume
+}: ResumesViewProps): React.JSX.Element {
+  const [selectedId, setSelectedId] = React.useState<string | null>(resumes[0]?.id ?? null)
+  const [draftTitle, setDraftTitle] = React.useState('')
+  const [draftContent, setDraftContent] = React.useState('')
+  const [savedHint, setSavedHint] = React.useState(false)
+
+  const [createOpen, setCreateOpen] = React.useState(false)
+  const [newTitle, setNewTitle] = React.useState('')
+  const [newContent, setNewContent] = React.useState('')
+  const [deletingResume, setDeletingResume] = React.useState<Resume | null>(null)
+
+  const selectedResume = resumes.find((item) => item.id === selectedId) ?? resumes[0] ?? null
+
+  React.useEffect(() => {
+    if (!selectedResume) {
+      setSelectedId(null)
+      setDraftTitle('')
+      setDraftContent('')
+      return
+    }
+    if (selectedId !== selectedResume.id) {
+      setSelectedId(selectedResume.id)
+    }
+    setDraftTitle(selectedResume.title)
+    setDraftContent(selectedResume.content)
+    setSavedHint(false)
+  }, [selectedResume?.id, selectedResume?.updatedAt])
+
+  const isDirty =
+    selectedResume !== null &&
+    (draftTitle.trim() !== selectedResume.title || draftContent.trim() !== selectedResume.content)
+
+  async function handleImport(): Promise<void> {
+    try {
+      const imported = await onImportResume()
+      if (imported) {
+        setSelectedId(imported.id)
+      }
+    } catch {
+      // Error banner is handled by store
+    }
+  }
+
+  async function handleCreateManual(event: React.FormEvent): Promise<void> {
+    event.preventDefault()
+    if (!newContent.trim()) return
+    const created = await onCreateResume({
+      title: newTitle.trim() || '个人简历',
+      content: newContent.trim(),
+      sourceType: 'manual'
+    })
+    setSelectedId(created.id)
+    setNewTitle('')
+    setNewContent('')
+    setCreateOpen(false)
+  }
+
+  async function handleSaveEdit(): Promise<void> {
+    if (!selectedResume) return
+    await onUpdateResume(selectedResume.id, {
+      title: draftTitle,
+      content: draftContent
+    })
+    setSavedHint(true)
+  }
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-5">
+        <div>
+          <h1 className="text-lg font-semibold text-[var(--text-primary)]">我的简历</h1>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            支持导入 PDF / Markdown 文件或手动粘贴文本；每场面试会话可关联 0 或 1 份简历，删改不影响历史问答记录。
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <Button variant="secondary" disabled={busy} onClick={() => setCreateOpen(true)}>
+            <Plus className="h-4 w-4" />
+            <span>新建文本简历</span>
+          </Button>
+          <Button variant="primary" disabled={busy} onClick={() => void handleImport()}>
+            <FileUp className="h-4 w-4" />
+            <span>导入 PDF / Markdown</span>
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left: Resume List */}
+        <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <div className="border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
+            简历列表（{resumes.length}）
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5">
+            {resumes.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
+                暂无简历。点击右上角导入 PDF / Markdown，或直接粘贴纯文本创建。
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {resumes.map((resume) => {
+                  const active = selectedResume?.id === resume.id
+                  return (
+                    <div
+                      key={resume.id}
+                      className={cn(
+                        'group flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors',
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]'
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(resume.id)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                            {resume.title}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <Badge tone="neutral">{SOURCE_TYPE_LABEL[resume.sourceType]}</Badge>
+                          <span>{resume.content.length} 字</span>
+                        </div>
+                      </button>
+
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title="删除简历"
+                        aria-label="删除简历"
+                        onClick={() => setDeletingResume(resume)}
+                        className="h-7 w-7 opacity-70 hover:opacity-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
+                      </Button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Right: Resume Preview & Editor */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+          {!selectedResume ? (
+            <div className="flex flex-1 items-center justify-center p-8">
+              <div className="max-w-md rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  尚未选择或创建简历
+                </h2>
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  导入 PDF 或 Markdown 后，系统会在本机提取纯文本供你核对与二次编辑；在面试会话中关联后，每次提问会自动全量注入简历背景。
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col p-6">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <Input
+                    value={draftTitle}
+                    onChange={(e) => {
+                      setDraftTitle(e.target.value)
+                      setSavedHint(false)
+                    }}
+                    placeholder="简历标题"
+                    className="max-w-sm font-medium"
+                  />
+                  <Badge tone="neutral">{SOURCE_TYPE_LABEL[selectedResume.sourceType]}</Badge>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {draftContent.trim().length} 字
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {savedHint && (
+                    <span className="text-xs text-[var(--success)]">已保存修改</span>
+                  )}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={busy || !isDirty}
+                    onClick={() => void handleSaveEdit()}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>保存纯文本</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="mt-4 flex min-h-0 flex-1 flex-col">
+                <label className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
+                  简历纯文本内容（可直接预览与二次编辑，提问时全量注入）
+                </label>
+                <Textarea
+                  value={draftContent}
+                  onChange={(e) => {
+                    setDraftContent(e.target.value)
+                    setSavedHint(false)
+                  }}
+                  placeholder="粘贴或编辑个人履历、项目经历与技术栈..."
+                  className="min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
+                />
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Create Manual Resume Dialog */}
+      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <DialogContent className="max-w-xl">
+          <DialogTitle>新建文本简历</DialogTitle>
+          <DialogDescription>
+            直接粘贴或编写纯文本简历，保存后即可在面试会话中按需关联。
+          </DialogDescription>
+          <form onSubmit={handleCreateManual} className="mt-4 space-y-3.5">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                简历标题
+              </label>
+              <Input
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                placeholder="例如：高级后端工程师简历-2026"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                简历内容
+              </label>
+              <Textarea
+                rows={10}
+                value={newContent}
+                onChange={(e) => setNewContent(e.target.value)}
+                placeholder="粘贴你的教育背景、工作经历、核心项目与量化成果..."
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !newContent.trim()}
+              >
+                保存简历
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Resume Confirm */}
+      <AlertDialog
+        open={Boolean(deletingResume)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingResume(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogTitle>删除简历</AlertDialogTitle>
+          <AlertDialogDescription>
+            确定要删除简历「{deletingResume?.title}」吗？历史面试会话中已保存的问答记录与来源徽章不会受到影响。
+          </AlertDialogDescription>
+          <div className="mt-5 flex justify-end gap-2">
+            <AlertDialogCancel asChild>
+              <Button variant="secondary">取消</Button>
+            </AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  if (deletingResume) {
+                    void onDeleteResume(deletingResume.id)
+                  }
+                }}
+              >
+                确认删除
+              </Button>
+            </AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}

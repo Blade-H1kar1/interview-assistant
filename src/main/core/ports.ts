@@ -1,4 +1,4 @@
-import type { LlmConnectionTestResult } from '@shared/domain'
+import type { DocumentSourceType, LlmConnectionTestResult } from '@shared/domain'
 
 export interface Clock {
   now(): Date
@@ -9,6 +9,17 @@ export interface DesktopHostPort {
   setAlwaysOnTop(enabled: boolean): void
   encryptSecret(plainText: string): Buffer
   decryptSecret(cipherBuffer: Buffer): string
+  pickDocumentFiles?(options?: { title?: string; multi?: boolean }): Promise<string[]>
+}
+
+export interface ParsedDocument {
+  title: string
+  sourceType: Exclude<DocumentSourceType, 'manual'>
+  content: string
+}
+
+export interface DocumentParserPort {
+  parseFile(filePath: string): Promise<ParsedDocument>
 }
 
 export interface LlmChatMessage {
@@ -35,6 +46,7 @@ export interface LlmClientPort {
 export interface ExternalPorts {
   desktopHost: DesktopHostPort
   llmClient?: LlmClientPort
+  documentParser?: DocumentParserPort
   clock?: Clock
   idGenerator?: () => string
 }

@@ -1,10 +1,11 @@
 import * as React from 'react'
 import { useAppStore } from '@renderer/store/use-app-store'
 import { AppSidebar } from '@renderer/components/layout/AppSidebar'
+import { KnowledgeBasesView } from '@renderer/components/knowledge/KnowledgeBasesView'
+import { ResumesView } from '@renderer/components/resumes/ResumesView'
 import { SessionListView } from '@renderer/components/sessions/SessionListView'
 import { SessionWorkbenchView } from '@renderer/components/sessions/SessionWorkbenchView'
 import { SettingsView } from '@renderer/components/settings/SettingsView'
-import { ModulePlaceholderView } from '@renderer/components/common/ModulePlaceholderView'
 
 export function App(): React.JSX.Element {
   const {
@@ -17,6 +18,9 @@ export function App(): React.JSX.Element {
     sessions,
     activeSessionDetail,
     streamingQa,
+    resumes,
+    knowledgeBases,
+    knowledgeDocumentsByKbId,
     bootstrap,
     setActiveNav,
     clearError,
@@ -31,7 +35,19 @@ export function App(): React.JSX.Element {
     resumeSession,
     deleteSession,
     askQuestion,
-    handleQaStreamEvent
+    handleQaStreamEvent,
+    createResume,
+    importResumeFromDialog,
+    updateResume,
+    deleteResume,
+    createKnowledgeBase,
+    updateKnowledgeBase,
+    deleteKnowledgeBase,
+    loadKnowledgeDocuments,
+    createKnowledgeDocument,
+    importKnowledgeDocumentsFromDialog,
+    updateKnowledgeDocument,
+    deleteKnowledgeDocument
   } = useAppStore()
 
   React.useEffect(() => {
@@ -79,6 +95,8 @@ export function App(): React.JSX.Element {
         return (
           <SessionWorkbenchView
             detail={activeSessionDetail}
+            resumes={resumes}
+            knowledgeBases={knowledgeBases}
             settings={settings}
             llmConfig={llmConfig}
             streamingQa={streamingQa}
@@ -97,6 +115,8 @@ export function App(): React.JSX.Element {
       return (
         <SessionListView
           sessions={sessions}
+          resumes={resumes}
+          knowledgeBases={knowledgeBases}
           busy={busy}
           onQuickStart={async () => {
             await createSession()
@@ -113,20 +133,31 @@ export function App(): React.JSX.Element {
 
     if (activeNav === 'resumes') {
       return (
-        <ModulePlaceholderView
-          title="简历"
-          subtitle="全局维护个人简历文档，供面试会话按需关联。"
-          description="简历导入（PDF / Markdown）与纯文本编辑管理将在后续版本接入，当前可先直接创建并管理面试会话。"
+        <ResumesView
+          resumes={resumes}
+          busy={busy}
+          onCreateResume={createResume}
+          onImportResume={importResumeFromDialog}
+          onUpdateResume={updateResume}
+          onDeleteResume={deleteResume}
         />
       )
     }
 
     if (activeNav === 'knowledgeBases') {
       return (
-        <ModulePlaceholderView
-          title="知识库"
-          subtitle="按主题分组管理个人备考与项目知识文档，支持本地毫秒级检索。"
-          description="知识库分组、知识文档导入与本地 FTS5/BM25 检索将在后续版本接入。"
+        <KnowledgeBasesView
+          knowledgeBases={knowledgeBases}
+          documentsByKbId={knowledgeDocumentsByKbId}
+          busy={busy}
+          onLoadDocuments={loadKnowledgeDocuments}
+          onCreateKnowledgeBase={createKnowledgeBase}
+          onUpdateKnowledgeBase={updateKnowledgeBase}
+          onDeleteKnowledgeBase={deleteKnowledgeBase}
+          onCreateDocument={createKnowledgeDocument}
+          onImportDocuments={importKnowledgeDocumentsFromDialog}
+          onUpdateDocument={updateKnowledgeDocument}
+          onDeleteDocument={deleteKnowledgeDocument}
         />
       )
     }

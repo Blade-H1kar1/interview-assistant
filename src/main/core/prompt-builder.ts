@@ -78,13 +78,27 @@ export function buildQaMessages(params: {
   recentQaRecords: QaRecord[]
   settings: AppSettings
   questionText: string
+  resume?: { title: string; content: string } | null
+  knowledgeBlocks?: string[]
 }): LlmChatMessage[] {
-  const { session, recentQaRecords, settings, questionText } = params
+  const { session, recentQaRecords, settings, questionText, resume, knowledgeBlocks = [] } = params
+
+  const resumeBlock =
+    resume && resume.content.trim()
+      ? `【求职者个人简历：${resume.title}】\n请结合以下个人经历自然作答，优先引用真实项目细节与量化成果：\n${resume.content.trim()}`
+      : ''
+
+  const knowledgeBlock =
+    knowledgeBlocks.length > 0
+      ? `【参考知识库片段】\n以下为与当前问题最相关的个人备考与项目笔记，请在回答时自然融合其中要点：\n\n${knowledgeBlocks.join('\n\n')}`
+      : ''
 
   const systemParts = [
     '你正在协助求职者参加真实技术/业务面试。请始终以求职者本人的第一人称（「我」）自然口语直接作答，切勿自称 AI、切勿输出「好的，我来帮你回答」等元话语。',
     '提问可能来自语音转写或快速手打，请结合岗位上下文与专业技术术语，自动纠正其中的语音同音错别字并直接按正确意图作答，无需特意指出错别字。',
     buildJobContextBlock(session),
+    resumeBlock,
+    knowledgeBlock,
     buildFormatInstruction(settings),
     settings.customStylePrompt.trim()
       ? `【用户自定义回答风格】\n${settings.customStylePrompt.trim()}`

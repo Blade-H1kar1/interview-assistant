@@ -2,10 +2,16 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   AskQuestionInput,
   CreateInterviewSessionInput,
+  CreateKnowledgeBaseInput,
+  CreateKnowledgeDocumentInput,
+  CreateResumeInput,
   QaStreamEvent,
   UpdateAppSettingsInput,
   UpdateInterviewSessionInput,
-  UpdateLlmConfigInput
+  UpdateKnowledgeBaseInput,
+  UpdateKnowledgeDocumentInput,
+  UpdateLlmConfigInput,
+  UpdateResumeInput
 } from '@shared/domain'
 import { IPC_CHANNELS, type InterviewAssistApi } from '@shared/ipc'
 
@@ -36,7 +42,32 @@ const interviewAssistApi: InterviewAssistApi = {
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.QA_STREAM_EVENT, handler)
     }
-  }
+  },
+  pickDocumentFiles: (options?: { title?: string; multi?: boolean }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES, options),
+  listResumes: () => ipcRenderer.invoke(IPC_CHANNELS.RESUMES_LIST),
+  createResume: (input: CreateResumeInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESUMES_CREATE, input),
+  importResumeFile: (filePath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESUMES_IMPORT_FILE, filePath),
+  updateResume: (id: string, input: UpdateResumeInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESUMES_UPDATE, id, input),
+  deleteResume: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.RESUMES_DELETE, id),
+  listKnowledgeBases: () => ipcRenderer.invoke(IPC_CHANNELS.KBS_LIST),
+  createKnowledgeBase: (input: CreateKnowledgeBaseInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KBS_CREATE, input),
+  updateKnowledgeBase: (id: string, input: UpdateKnowledgeBaseInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KBS_UPDATE, id, input),
+  deleteKnowledgeBase: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KBS_DELETE, id),
+  listKnowledgeDocuments: (kbId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_LIST, kbId),
+  createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_CREATE, input),
+  importKnowledgeDocumentFile: (kbId: string, filePath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, kbId, filePath),
+  updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
+  deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id)
 }
 
 contextBridge.exposeInMainWorld('interviewAssist', interviewAssistApi)

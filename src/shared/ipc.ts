@@ -2,15 +2,24 @@ import type {
   AppSettings,
   AskQuestionInput,
   CreateInterviewSessionInput,
+  CreateKnowledgeBaseInput,
+  CreateKnowledgeDocumentInput,
+  CreateResumeInput,
   InterviewSession,
   InterviewSessionDetail,
+  KnowledgeBase,
+  KnowledgeDocument,
   LlmConfigSummary,
   LlmConnectionTestResult,
   QaRecord,
   QaStreamEvent,
+  Resume,
   UpdateAppSettingsInput,
   UpdateInterviewSessionInput,
-  UpdateLlmConfigInput
+  UpdateKnowledgeBaseInput,
+  UpdateKnowledgeDocumentInput,
+  UpdateLlmConfigInput,
+  UpdateResumeInput
 } from './domain'
 
 export const IPC_CHANNELS = {
@@ -27,7 +36,22 @@ export const IPC_CHANNELS = {
   SESSIONS_RESUME: 'sessions:resume',
   SESSIONS_DELETE: 'sessions:delete',
   QA_ASK: 'qa:ask',
-  QA_STREAM_EVENT: 'qa:streamEvent'
+  QA_STREAM_EVENT: 'qa:streamEvent',
+  DIALOG_PICK_DOCUMENT_FILES: 'dialog:pickDocumentFiles',
+  RESUMES_LIST: 'resumes:list',
+  RESUMES_CREATE: 'resumes:create',
+  RESUMES_IMPORT_FILE: 'resumes:importFile',
+  RESUMES_UPDATE: 'resumes:update',
+  RESUMES_DELETE: 'resumes:delete',
+  KBS_LIST: 'kbs:list',
+  KBS_CREATE: 'kbs:create',
+  KBS_UPDATE: 'kbs:update',
+  KBS_DELETE: 'kbs:delete',
+  KB_DOCS_LIST: 'kbDocs:list',
+  KB_DOCS_CREATE: 'kbDocs:create',
+  KB_DOCS_IMPORT_FILE: 'kbDocs:importFile',
+  KB_DOCS_UPDATE: 'kbDocs:update',
+  KB_DOCS_DELETE: 'kbDocs:delete'
 } as const
 
 export interface InterviewAssistApi {
@@ -45,4 +69,19 @@ export interface InterviewAssistApi {
   deleteSession(id: string): Promise<void>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
+  pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]>
+  listResumes(): Promise<Resume[]>
+  createResume(input: CreateResumeInput): Promise<Resume>
+  importResumeFile(filePath: string): Promise<Resume>
+  updateResume(id: string, input: UpdateResumeInput): Promise<Resume>
+  deleteResume(id: string): Promise<void>
+  listKnowledgeBases(): Promise<KnowledgeBase[]>
+  createKnowledgeBase(input: CreateKnowledgeBaseInput): Promise<KnowledgeBase>
+  updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): Promise<KnowledgeBase>
+  deleteKnowledgeBase(id: string): Promise<void>
+  listKnowledgeDocuments(kbId: string): Promise<KnowledgeDocument[]>
+  createKnowledgeDocument(input: CreateKnowledgeDocumentInput): Promise<KnowledgeDocument>
+  importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
+  updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): Promise<KnowledgeDocument>
+  deleteKnowledgeDocument(id: string): Promise<void>
 }

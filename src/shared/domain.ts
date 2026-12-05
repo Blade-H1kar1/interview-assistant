@@ -18,6 +18,80 @@ export type InterviewSessionStatus = z.infer<typeof InterviewSessionStatusSchema
 export const QaTriggerTypeSchema = z.enum(['manual', 'keyword', 'silence', 'screenshot', 'text'])
 export type QaTriggerType = z.infer<typeof QaTriggerTypeSchema>
 
+export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 4000
+
+export const DocumentSourceTypeSchema = z.enum(['pdf', 'markdown', 'manual'])
+export type DocumentSourceType = z.infer<typeof DocumentSourceTypeSchema>
+
+export interface Resume {
+  id: string
+  title: string
+  sourceType: DocumentSourceType
+  content: string
+  createdAt: string
+  updatedAt: string
+}
+
+export const CreateResumeInputSchema = z.object({
+  title: z.string().optional(),
+  content: z.string(),
+  sourceType: DocumentSourceTypeSchema.optional()
+})
+export type CreateResumeInput = z.infer<typeof CreateResumeInputSchema>
+
+export const UpdateResumeInputSchema = z.object({
+  title: z.string().optional(),
+  content: z.string().optional()
+})
+export type UpdateResumeInput = z.infer<typeof UpdateResumeInputSchema>
+
+export interface KnowledgeBase {
+  id: string
+  name: string
+  description: string
+  documentCount: number
+  totalCharCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export const CreateKnowledgeBaseInputSchema = z.object({
+  name: z.string().trim().min(1, '请填写知识库名称'),
+  description: z.string().optional()
+})
+export type CreateKnowledgeBaseInput = z.infer<typeof CreateKnowledgeBaseInputSchema>
+
+export const UpdateKnowledgeBaseInputSchema = z.object({
+  name: z.string().trim().min(1, '知识库名称不能为空').optional(),
+  description: z.string().optional()
+})
+export type UpdateKnowledgeBaseInput = z.infer<typeof UpdateKnowledgeBaseInputSchema>
+
+export interface KnowledgeDocument {
+  id: string
+  kbId: string
+  title: string
+  sourceType: DocumentSourceType
+  content: string
+  charCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export const CreateKnowledgeDocumentInputSchema = z.object({
+  kbId: z.string().min(1),
+  title: z.string().optional(),
+  content: z.string(),
+  sourceType: DocumentSourceTypeSchema.optional()
+})
+export type CreateKnowledgeDocumentInput = z.infer<typeof CreateKnowledgeDocumentInputSchema>
+
+export const UpdateKnowledgeDocumentInputSchema = z.object({
+  title: z.string().optional(),
+  content: z.string().optional()
+})
+export type UpdateKnowledgeDocumentInput = z.infer<typeof UpdateKnowledgeDocumentInputSchema>
+
 export interface JobContext {
   title: string
   company: string
@@ -42,6 +116,8 @@ const SessionFieldsInputSchema = z.object({
   position: z.string().optional(),
   jd: z.string().optional(),
   techStack: z.string().optional(),
+  resumeId: z.string().nullable().optional(),
+  mountedKbIds: z.array(z.string()).optional(),
   captureMode: CaptureModeSchema.optional()
 })
 

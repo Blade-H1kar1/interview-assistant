@@ -19,7 +19,9 @@ import {
   type AppSettings,
   type AskQuestionInput,
   type InterviewSessionDetail,
+  type KnowledgeBase,
   type LlmConfigSummary,
+  type Resume,
   type Speaker,
   type UpdateInterviewSessionInput
 } from '@shared/domain'
@@ -35,6 +37,8 @@ import { SessionFormDialog } from './SessionFormDialog'
 
 interface SessionWorkbenchViewProps {
   detail: InterviewSessionDetail
+  resumes: Resume[]
+  knowledgeBases: KnowledgeBase[]
   settings: AppSettings
   llmConfig: LlmConfigSummary
   streamingQa: StreamingQaState | null
@@ -56,6 +60,8 @@ const SPEAKER_LABEL: Record<Speaker, string> = {
 
 export function SessionWorkbenchView({
   detail,
+  resumes,
+  knowledgeBases,
   settings,
   llmConfig,
   streamingQa,
@@ -125,10 +131,17 @@ export function SessionWorkbenchView({
     }
   }
 
+  const linkedResume = session.resumeId
+    ? resumes.find((item) => item.id === session.resumeId) ?? null
+    : null
+  const mountedKbs = knowledgeBases.filter((kb) => session.mountedKbIds.includes(kb.id))
+
   const contextItems = [
     session.company && `公司：${session.company}`,
     session.position && `职位：${session.position}`,
-    session.techStack && `技术栈：${session.techStack}`
+    session.techStack && `技术栈：${session.techStack}`,
+    linkedResume && `简历：${linkedResume.title}`,
+    mountedKbs.length > 0 && `知识库：${mountedKbs.map((kb) => kb.name).join('、')}`
   ].filter(Boolean) as string[]
 
   const showingStreaming = Boolean(activeStreaming)
@@ -169,7 +182,7 @@ export function SessionWorkbenchView({
 
           <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
             <Edit3 className="h-3.5 w-3.5" />
-            <span>编辑岗位上下文</span>
+            <span>编辑背景与资料</span>
           </Button>
 
           {isActive ? (
@@ -468,6 +481,8 @@ export function SessionWorkbenchView({
         open={editOpen}
         mode="edit"
         initialSession={session}
+        resumes={resumes}
+        knowledgeBases={knowledgeBases}
         submitting={busy}
         onOpenChange={setEditOpen}
         onSubmit={async (values) => {

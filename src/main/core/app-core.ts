@@ -3,31 +3,53 @@ import {
   AppSettingsSchema,
   AskQuestionInputSchema,
   CreateInterviewSessionInputSchema,
+  CreateKnowledgeBaseInputSchema,
+  CreateKnowledgeDocumentInputSchema,
+  CreateResumeInputSchema,
   DEFAULT_APP_SETTINGS,
   DEFAULT_LLM_BASE_URL,
   isLocalLlmBaseUrl,
   UpdateAppSettingsInputSchema,
   UpdateInterviewSessionInputSchema,
+  UpdateKnowledgeBaseInputSchema,
+  UpdateKnowledgeDocumentInputSchema,
   UpdateLlmConfigInputSchema,
+  UpdateResumeInputSchema,
   type AppSettings,
   type AskQuestionInput,
   type CaptureMode,
   type CreateInterviewSessionInput,
+  type CreateKnowledgeBaseInput,
+  type CreateKnowledgeDocumentInput,
+  type CreateResumeInput,
+  type DocumentSourceType,
   type InterviewSession,
   type InterviewSessionDetail,
   type InterviewSessionStatus,
+  type KnowledgeBase,
+  type KnowledgeDocument,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
   type QaRecord,
   type QaStreamEvent,
   type QaTriggerType,
+  type Resume,
   type Speaker,
   type TranscriptSegment,
   type UpdateAppSettingsInput,
   type UpdateInterviewSessionInput,
-  type UpdateLlmConfigInput
+  type UpdateKnowledgeBaseInput,
+  type UpdateKnowledgeDocumentInput,
+  type UpdateLlmConfigInput,
+  type UpdateResumeInput
 } from '@shared/domain'
 import { openDatabase, type SqliteDb } from './db'
+import {
+  deleteDocumentChunks,
+  deleteKnowledgeBaseChunks,
+  replaceDocumentChunks,
+  retrieveKnowledgeContext
+} from './knowledge-retrieval'
 import type { Clock, ExternalPorts, LlmResolvedConfig } from './ports'
 import { buildQaMessages, maskApiKey, splitTwoSectionAnswer } from './prompt-builder'
 
@@ -51,6 +73,20 @@ export interface ApplicationCore {
   deleteSession(id: string): void
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
+  listResumes(): Resume[]
+  createResume(input: CreateResumeInput): Resume
+  importResumeFile(filePath: string): Promise<Resume>
+  updateResume(id: string, input: UpdateResumeInput): Resume
+  deleteResume(id: string): void
+  listKnowledgeBases(): KnowledgeBase[]
+  createKnowledgeBase(input: CreateKnowledgeBaseInput): KnowledgeBase
+  updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): KnowledgeBase
+  deleteKnowledgeBase(id: string): void
+  listKnowledgeDocuments(kbId: string): KnowledgeDocument[]
+  createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument
+  importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
+  updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
+  deleteKnowledgeDocument(id: string): void
   close(): void
 }
 
@@ -107,6 +143,36 @@ interface QaRecordRow {
   raw_answer: string
   source_badges_json: string
   created_at: string
+}
+
+interface ResumeRow {
+  id: string
+  title: string
+  source_type: DocumentSourceType
+  content: string
+  created_at: string
+  updated_at: string
+}
+
+interface KnowledgeBaseRow {
+  id: string
+  name: string
+  description: string
+  document_count: number
+  total_char_count: number
+  created_at: string
+  updated_at: string
+}
+
+interface KnowledgeDocumentRow {
+  id: string
+  kb_id: string
+  title: string
+  source_type: DocumentSourceType
+  content: string
+  char_count: number
+  created_at: string
+  updated_at: string
 }
 
 function parseJsonStringArray(raw: string): string[] {
@@ -174,9 +240,50 @@ function mapQaRecordRow(row: QaRecordRow): QaRecord {
   }
 }
 
+function mapResumeRow(row: ResumeRow): Resume {
+  return {
+    id: row.id,
+    title: row.title,
+    sourceType: row.source_type,
+    content: row.content,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function mapKnowledgeBaseRow(row: KnowledgeBaseRow): KnowledgeBase {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    documentCount: Number(row.document_count ?? 0),
+    totalCharCount: Number(row.total_char_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
+  return {
+    id: row.id,
+    kbId: row.kb_id,
+    title: row.title,
+    sourceType: row.source_type,
+    content: row.content,
+    charCount: Number(row.char_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  }
+}
+
+function normalizeIdList(ids: string[] | undefined): string[] {
+  if (!ids) return []
+  return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)))
+}
+
 export function createApplicationCore(options: CreateApplicationCoreOptions): ApplicationCore {
   const db: SqliteDb = openDatabase(options.dbPath)
-  const { desktopHost, llmClient } = options.ports
+  const { desktopHost, llmClient, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
@@ -299,6 +406,108 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return rows.map(mapQaRecordRow)
   }
 
+  function findResumeById(id: string): Resume | null {
+    const row = db.prepare('SELECT * FROM resumes WHERE id = ?').get(id) as ResumeRow | undefined
+    return row ? mapResumeRow(row) : null
+  }
+
+  function requireResumeById(id: string): Resume {
+    const resume = findResumeById(id)
+    if (!resume) {
+      throw new Error(`Resume not found: ${id}`)
+    }
+    return resume
+  }
+
+  function findKnowledgeBaseById(id: string): KnowledgeBase | null {
+    const row = db
+      .prepare(
+        `SELECT kb.id, kb.name, kb.description, kb.created_at, kb.updated_at,
+                COUNT(d.id) AS document_count,
+                COALESCE(SUM(d.char_count), 0) AS total_char_count
+         FROM knowledge_bases kb
+         LEFT JOIN knowledge_documents d ON d.kb_id = kb.id
+         WHERE kb.id = ?
+         GROUP BY kb.id`
+      )
+      .get(id) as KnowledgeBaseRow | undefined
+    return row ? mapKnowledgeBaseRow(row) : null
+  }
+
+  function requireKnowledgeBaseById(id: string): KnowledgeBase {
+    const kb = findKnowledgeBaseById(id)
+    if (!kb) {
+      throw new Error(`Knowledge base not found: ${id}`)
+    }
+    return kb
+  }
+
+  function findKnowledgeDocumentById(id: string): KnowledgeDocument | null {
+    const row = db
+      .prepare('SELECT * FROM knowledge_documents WHERE id = ?')
+      .get(id) as KnowledgeDocumentRow | undefined
+    return row ? mapKnowledgeDocumentRow(row) : null
+  }
+
+  function requireKnowledgeDocumentById(id: string): KnowledgeDocument {
+    const doc = findKnowledgeDocumentById(id)
+    if (!doc) {
+      throw new Error(`Knowledge document not found: ${id}`)
+    }
+    return doc
+  }
+
+  function touchKnowledgeBase(kbId: string, nowIso: string): void {
+    db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(nowIso, kbId)
+  }
+
+  function insertResumeRecord(params: {
+    title: string
+    content: string
+    sourceType: DocumentSourceType
+  }): Resume {
+    const id = generateId()
+    const nowIso = clock.now().toISOString()
+    const title = params.title.trim() || '未命名简历'
+    const content = params.content.trim()
+    db.prepare(
+      `INSERT INTO resumes (id, title, source_type, content, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(id, title, params.sourceType, content, nowIso, nowIso)
+    return requireResumeById(id)
+  }
+
+  function insertKnowledgeDocumentRecord(params: {
+    kbId: string
+    title: string
+    content: string
+    sourceType: DocumentSourceType
+  }): KnowledgeDocument {
+    requireKnowledgeBaseById(params.kbId)
+    const id = generateId()
+    const nowIso = clock.now().toISOString()
+    const title = params.title.trim() || '未命名知识文档'
+    const content = params.content.trim()
+    const charCount = content.length
+
+    db.prepare(
+      `INSERT INTO knowledge_documents (
+         id, kb_id, title, source_type, content, char_count, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, params.kbId, title, params.sourceType, content, charCount, nowIso, nowIso)
+
+    replaceDocumentChunks({
+      db,
+      generateId,
+      docId: id,
+      kbId: params.kbId,
+      docTitle: title,
+      content
+    })
+    touchKnowledgeBase(params.kbId, nowIso)
+    return requireKnowledgeDocumentById(id)
+  }
+
   function setSessionStatus(id: string, status: InterviewSessionStatus): InterviewSession {
     requireSessionById(id)
     const nowIso = clock.now().toISOString()
@@ -412,6 +621,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const title = deriveSessionTitle(parsed.title ?? '', company, position)
       const jd = (parsed.jd ?? '').trim()
       const techStack = (parsed.techStack ?? '').trim()
+      const resumeId = parsed.resumeId && parsed.resumeId.trim() ? parsed.resumeId.trim() : null
+      const mountedKbIds = normalizeIdList(parsed.mountedKbIds)
       const captureMode: CaptureMode = parsed.captureMode ?? 'dual'
 
       db.prepare(
@@ -419,8 +630,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
            id, title, company, position, jd, tech_stack,
            resume_id, mounted_kb_ids_json, status, capture_mode,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, NULL, '[]', 'active', ?, ?, ?)`
-      ).run(id, title, company, position, jd, techStack, captureMode, nowIso, nowIso)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+      ).run(
+        id,
+        title,
+        company,
+        position,
+        jd,
+        techStack,
+        resumeId,
+        JSON.stringify(mountedKbIds),
+        captureMode,
+        nowIso,
+        nowIso
+      )
 
       return requireSessionById(id)
     },
@@ -438,14 +661,35 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           : existing.title
       const jd = parsed.jd !== undefined ? parsed.jd.trim() : existing.jd
       const techStack = parsed.techStack !== undefined ? parsed.techStack.trim() : existing.techStack
+      const resumeId =
+        parsed.resumeId !== undefined
+          ? parsed.resumeId && parsed.resumeId.trim()
+            ? parsed.resumeId.trim()
+            : null
+          : existing.resumeId
+      const mountedKbIds =
+        parsed.mountedKbIds !== undefined
+          ? normalizeIdList(parsed.mountedKbIds)
+          : existing.mountedKbIds
       const captureMode = parsed.captureMode ?? existing.captureMode
 
       db.prepare(
         `UPDATE interview_sessions
          SET title = ?, company = ?, position = ?, jd = ?, tech_stack = ?,
-             capture_mode = ?, updated_at = ?
+             resume_id = ?, mounted_kb_ids_json = ?, capture_mode = ?, updated_at = ?
          WHERE id = ?`
-      ).run(title, company, position, jd, techStack, captureMode, nowIso, id)
+      ).run(
+        title,
+        company,
+        position,
+        jd,
+        techStack,
+        resumeId,
+        JSON.stringify(mountedKbIds),
+        captureMode,
+        nowIso,
+        id
+      )
 
       return requireSessionById(id)
     },
@@ -488,11 +732,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const requestId = generateId()
       const sourceBadges: string[] = []
 
+      const linkedResume = session.resumeId ? findResumeById(session.resumeId) : null
+      if (linkedResume && linkedResume.content.trim()) {
+        sourceBadges.push(`简历：${linkedResume.title}`)
+      }
+
+      const retrievedKnowledge = retrieveKnowledgeContext(
+        db,
+        session.mountedKbIds,
+        parsed.questionText
+      )
+      sourceBadges.push(...retrievedKnowledge.sourceBadges)
+
       const messages = buildQaMessages({
         session,
         recentQaRecords: existingRecords,
         settings,
-        questionText: parsed.questionText
+        questionText: parsed.questionText,
+        resume: linkedResume,
+        knowledgeBlocks: retrievedKnowledge.contextBlocks
       })
 
       emitQaEvent({
@@ -591,6 +849,184 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return () => {
         qaListeners.delete(listener)
       }
+    },
+
+    listResumes(): Resume[] {
+      const rows = db
+        .prepare('SELECT * FROM resumes ORDER BY updated_at DESC, created_at DESC')
+        .all() as unknown as ResumeRow[]
+      return rows.map(mapResumeRow)
+    },
+
+    createResume(input: CreateResumeInput): Resume {
+      const parsed = CreateResumeInputSchema.parse(input)
+      return insertResumeRecord({
+        title: parsed.title ?? '',
+        content: parsed.content,
+        sourceType: parsed.sourceType ?? 'manual'
+      })
+    },
+
+    async importResumeFile(filePath: string): Promise<Resume> {
+      if (!documentParser) {
+        throw new Error('未初始化文档解析适配器，无法导入文件')
+      }
+      const parsed = await documentParser.parseFile(filePath)
+      return insertResumeRecord(parsed)
+    },
+
+    updateResume(id: string, input: UpdateResumeInput): Resume {
+      const existing = requireResumeById(id)
+      const parsed = UpdateResumeInputSchema.parse(input)
+      const nowIso = clock.now().toISOString()
+      const title =
+        parsed.title !== undefined ? parsed.title.trim() || '未命名简历' : existing.title
+      const content = parsed.content !== undefined ? parsed.content.trim() : existing.content
+
+      db.prepare('UPDATE resumes SET title = ?, content = ?, updated_at = ? WHERE id = ?').run(
+        title,
+        content,
+        nowIso,
+        id
+      )
+      return requireResumeById(id)
+    },
+
+    deleteResume(id: string): void {
+      requireResumeById(id)
+      db.prepare('UPDATE interview_sessions SET resume_id = NULL WHERE resume_id = ?').run(id)
+      db.prepare('DELETE FROM resumes WHERE id = ?').run(id)
+    },
+
+    listKnowledgeBases(): KnowledgeBase[] {
+      const rows = db
+        .prepare(
+          `SELECT kb.id, kb.name, kb.description, kb.created_at, kb.updated_at,
+                  COUNT(d.id) AS document_count,
+                  COALESCE(SUM(d.char_count), 0) AS total_char_count
+           FROM knowledge_bases kb
+           LEFT JOIN knowledge_documents d ON d.kb_id = kb.id
+           GROUP BY kb.id
+           ORDER BY kb.updated_at DESC, kb.created_at DESC`
+        )
+        .all() as unknown as KnowledgeBaseRow[]
+      return rows.map(mapKnowledgeBaseRow)
+    },
+
+    createKnowledgeBase(input: CreateKnowledgeBaseInput): KnowledgeBase {
+      const parsed = CreateKnowledgeBaseInputSchema.parse(input)
+      const id = generateId()
+      const nowIso = clock.now().toISOString()
+      const description = (parsed.description ?? '').trim()
+
+      db.prepare(
+        `INSERT INTO knowledge_bases (id, name, description, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(id, parsed.name, description, nowIso, nowIso)
+
+      return requireKnowledgeBaseById(id)
+    },
+
+    updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): KnowledgeBase {
+      const existing = requireKnowledgeBaseById(id)
+      const parsed = UpdateKnowledgeBaseInputSchema.parse(input)
+      const nowIso = clock.now().toISOString()
+      const name = parsed.name !== undefined ? parsed.name : existing.name
+      const description =
+        parsed.description !== undefined ? parsed.description.trim() : existing.description
+
+      db.prepare(
+        'UPDATE knowledge_bases SET name = ?, description = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, nowIso, id)
+
+      return requireKnowledgeBaseById(id)
+    },
+
+    deleteKnowledgeBase(id: string): void {
+      requireKnowledgeBaseById(id)
+      const sessions = db
+        .prepare('SELECT id, mounted_kb_ids_json FROM interview_sessions')
+        .all() as unknown as { id: string; mounted_kb_ids_json: string }[]
+      const updateMounted = db.prepare(
+        'UPDATE interview_sessions SET mounted_kb_ids_json = ? WHERE id = ?'
+      )
+      for (const session of sessions) {
+        const mounted = parseJsonStringArray(session.mounted_kb_ids_json)
+        if (mounted.includes(id)) {
+          const nextMounted = mounted.filter((kbId) => kbId !== id)
+          updateMounted.run(JSON.stringify(nextMounted), session.id)
+        }
+      }
+
+      deleteKnowledgeBaseChunks(db, id)
+      db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id)
+    },
+
+    listKnowledgeDocuments(kbId: string): KnowledgeDocument[] {
+      requireKnowledgeBaseById(kbId)
+      const rows = db
+        .prepare(
+          'SELECT * FROM knowledge_documents WHERE kb_id = ? ORDER BY updated_at DESC, created_at DESC'
+        )
+        .all(kbId) as unknown as KnowledgeDocumentRow[]
+      return rows.map(mapKnowledgeDocumentRow)
+    },
+
+    createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument {
+      const parsed = CreateKnowledgeDocumentInputSchema.parse(input)
+      return insertKnowledgeDocumentRecord({
+        kbId: parsed.kbId,
+        title: parsed.title ?? '',
+        content: parsed.content,
+        sourceType: parsed.sourceType ?? 'manual'
+      })
+    },
+
+    async importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument> {
+      requireKnowledgeBaseById(kbId)
+      if (!documentParser) {
+        throw new Error('未初始化文档解析适配器，无法导入文件')
+      }
+      const parsed = await documentParser.parseFile(filePath)
+      return insertKnowledgeDocumentRecord({
+        kbId,
+        ...parsed
+      })
+    },
+
+    updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument {
+      const existing = requireKnowledgeDocumentById(id)
+      const parsed = UpdateKnowledgeDocumentInputSchema.parse(input)
+      const nowIso = clock.now().toISOString()
+      const title =
+        parsed.title !== undefined ? parsed.title.trim() || '未命名知识文档' : existing.title
+      const content = parsed.content !== undefined ? parsed.content.trim() : existing.content
+      const charCount = content.length
+
+      db.prepare(
+        `UPDATE knowledge_documents
+         SET title = ?, content = ?, char_count = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(title, content, charCount, nowIso, id)
+
+      replaceDocumentChunks({
+        db,
+        generateId,
+        docId: id,
+        kbId: existing.kbId,
+        docTitle: title,
+        content
+      })
+      touchKnowledgeBase(existing.kbId, nowIso)
+      return requireKnowledgeDocumentById(id)
+    },
+
+    deleteKnowledgeDocument(id: string): void {
+      const existing = requireKnowledgeDocumentById(id)
+      const nowIso = clock.now().toISOString()
+      deleteDocumentChunks(db, id)
+      db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(id)
+      touchKnowledgeBase(existing.kbId, nowIso)
     },
 
     close(): void {
