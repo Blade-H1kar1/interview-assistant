@@ -30,7 +30,6 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_WINDOW_MODE, mode, sessionId),
   setActiveSession: (sessionId: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, sessionId),
-  toggleWindowHidden: () => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN),
   triggerScreenshotQa: (sessionId?: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, sessionId),
   resizeFloatingHeight: (height: number) => {
@@ -84,6 +83,10 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_EXPORT_MARKDOWN, input),
   askQuestion: (input: AskQuestionInput) => ipcRenderer.invoke(IPC_CHANNELS.QA_ASK, input),
   quickAnswer: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.QA_QUICK_ANSWER, sessionId),
+  deleteQaRecord: (sessionId: string, qaRecordId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.QA_DELETE_RECORD, sessionId, qaRecordId),
+  deleteTranscriptSegment: (sessionId: string, segmentId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.TRANSCRIPT_DELETE_SEGMENT, sessionId, segmentId),
   getActiveQaStream: () => ipcRenderer.invoke(IPC_CHANNELS.QA_GET_ACTIVE_STREAM),
   readQaImageDataUrl: (imagePath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, imagePath),

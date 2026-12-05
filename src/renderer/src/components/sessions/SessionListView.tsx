@@ -1,5 +1,14 @@
 import * as React from 'react'
-import { ArrowRight, Edit3, Plus, Trash2, Zap } from 'lucide-react'
+import {
+  ArrowRight,
+  BookOpen,
+  Edit3,
+  FileText,
+  MessageSquareText,
+  Plus,
+  Trash2,
+  Zap
+} from 'lucide-react'
 import type {
   CreateInterviewSessionInput,
   InterviewSession,
@@ -101,6 +110,12 @@ export function SessionListView({
               const contextParts = [session.company, session.position, session.techStack].filter(
                 Boolean
               )
+              const linkedResume = session.resumeId
+                ? resumes.find((item) => item.id === session.resumeId) ?? null
+                : null
+              const mountedKbs = knowledgeBases.filter((kb) =>
+                session.mountedKbIds.includes(kb.id)
+              )
               return (
                 <div
                   key={session.id}
@@ -121,6 +136,10 @@ export function SessionListView({
                       <Badge tone="neutral">
                         {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
                       </Badge>
+                      <Badge tone="neutral" className="inline-flex items-center gap-1">
+                        <MessageSquareText className="h-3 w-3" />
+                        <span>{session.qaCount} 题</span>
+                      </Badge>
                     </div>
 
                     <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)]">
@@ -128,6 +147,20 @@ export function SessionListView({
                         <span className="truncate">{contextParts.join(' · ')}</span>
                       ) : (
                         <span className="text-[var(--text-muted)]">未填写岗位上下文</span>
+                      )}
+                      {linkedResume && (
+                        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                          <FileText className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                          <span className="truncate">简历：{linkedResume.title}</span>
+                        </span>
+                      )}
+                      {mountedKbs.length > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                          <BookOpen className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                          <span className="truncate">
+                            知识库：{mountedKbs.map((kb) => kb.name).join('、')}
+                          </span>
+                        </span>
                       )}
                       <span className="text-[var(--text-muted)]">
                         更新于 {formatDateTime(session.updatedAt)}

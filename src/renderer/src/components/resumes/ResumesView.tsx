@@ -1,11 +1,12 @@
 import * as React from 'react'
-import { FileText, FileUp, Plus, Save, Trash2 } from 'lucide-react'
+import { Edit3, Eye, FileText, FileUp, Plus, Save, Trash2 } from 'lucide-react'
 import type {
   CreateResumeInput,
   DocumentSourceType,
   Resume,
   UpdateResumeInput
 } from '@shared/domain'
+import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -52,6 +53,7 @@ export function ResumesView({
   const [selectedId, setSelectedId] = React.useState<string | null>(resumes[0]?.id ?? null)
   const [draftTitle, setDraftTitle] = React.useState('')
   const [draftContent, setDraftContent] = React.useState('')
+  const [viewMode, setViewMode] = React.useState<'preview' | 'edit'>('preview')
   const [savedHint, setSavedHint] = React.useState(false)
 
   const [createOpen, setCreateOpen] = React.useState(false)
@@ -223,16 +225,48 @@ export function ResumesView({
                     placeholder="简历标题"
                     className="max-w-sm font-medium"
                   />
-                  <Badge tone="neutral">{SOURCE_TYPE_LABEL[selectedResume.sourceType]}</Badge>
-                  <span className="text-xs text-[var(--text-muted)]">
+                  <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+                    {SOURCE_TYPE_LABEL[selectedResume.sourceType]}
+                  </Badge>
+                  <span className="shrink-0 whitespace-nowrap text-xs text-[var(--text-muted)]">
                     {draftContent.trim().length} 字
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   {savedHint && (
-                    <span className="text-xs text-[var(--success)]">已保存修改</span>
+                    <span className="whitespace-nowrap text-xs text-[var(--success)]">
+                      已保存修改
+                    </span>
                   )}
+                  <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('preview')}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        viewMode === 'preview'
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      )}
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>预览</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('edit')}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        viewMode === 'edit'
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      )}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>编辑</span>
+                    </button>
+                  </div>
                   <Button
                     variant="primary"
                     size="sm"
@@ -247,17 +281,29 @@ export function ResumesView({
 
               <div className="mt-4 flex min-h-0 flex-1 flex-col">
                 <label className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                  简历纯文本内容（可直接预览与二次编辑，提问时全量注入）
+                  {viewMode === 'preview'
+                    ? '简历内容预览（Markdown 渲染，提问时全量注入）'
+                    : '简历纯文本内容（可直接二次编辑，提问时全量注入）'}
                 </label>
-                <Textarea
-                  value={draftContent}
-                  onChange={(e) => {
-                    setDraftContent(e.target.value)
-                    setSavedHint(false)
-                  }}
-                  placeholder="粘贴或编辑个人履历、项目经历与技术栈..."
-                  className="min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
-                />
+                {viewMode === 'preview' ? (
+                  <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                    {draftContent.trim() ? (
+                      <MarkdownContent content={draftContent} fontSize={14} />
+                    ) : (
+                      <p className="text-xs text-[var(--text-muted)]">暂无内容，点击右上角「编辑」补充简历。</p>
+                    )}
+                  </div>
+                ) : (
+                  <Textarea
+                    value={draftContent}
+                    onChange={(e) => {
+                      setDraftContent(e.target.value)
+                      setSavedHint(false)
+                    }}
+                    placeholder="粘贴或编辑个人履历、项目经历与技术栈..."
+                    className="min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
+                  />
+                )}
               </div>
             </div>
           )}

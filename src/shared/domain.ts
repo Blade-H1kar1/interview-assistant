@@ -119,6 +119,7 @@ export interface InterviewSession extends JobContext {
   mountedKbIds: string[]
   status: InterviewSessionStatus
   captureMode: CaptureMode
+  qaCount: number
   createdAt: string
   updatedAt: string
 }
@@ -151,6 +152,15 @@ export interface TranscriptSegment {
   createdAt: string
 }
 
+export const AnswerQualityTierSchema = z.enum(['perfect', 'flawed', 'rough'])
+export type AnswerQualityTier = z.infer<typeof AnswerQualityTierSchema>
+
+export const ANSWER_QUALITY_TIER_LABEL: Record<AnswerQualityTier, string> = {
+  perfect: '完美',
+  flawed: '瑕疵',
+  rough: '粗略'
+}
+
 export interface QaRecord {
   id: string
   sessionId: string
@@ -162,6 +172,7 @@ export interface QaRecord {
   detailedAnswer: string
   rawAnswer: string
   sourceBadges: string[]
+  qualityTier: AnswerQualityTier | null
   createdAt: string
 }
 
@@ -173,6 +184,45 @@ export interface InterviewSessionDetail {
 
 export const AnswerModeSchema = z.enum(['fast', 'standard'])
 export type AnswerMode = z.infer<typeof AnswerModeSchema>
+
+export const AnswerStyleSchema = z.enum(['colloquial', 'bullet', 'custom'])
+export type AnswerStyle = z.infer<typeof AnswerStyleSchema>
+
+export const MIN_PERFECTION_RATE = 0
+export const MAX_PERFECTION_RATE = 100
+export const DEFAULT_PERFECTION_RATE = 50
+
+export function computeQualityTierProbabilities(perfectionRate: number): {
+  perfect: number
+  flawed: number
+  rough: number
+} {
+  const clamped = Math.min(MAX_PERFECTION_RATE, Math.max(MIN_PERFECTION_RATE, Math.round(perfectionRate)))
+  const remaining = MAX_PERFECTION_RATE - clamped
+  const flawed = Math.round(remaining * 0.7)
+  const rough = remaining - flawed
+  return {
+    perfect: clamped,
+    flawed,
+    rough
+  }
+}
+
+export function sampleAnswerQualityTier(
+  perfectionRate: number,
+  random: () => number = Math.random
+): AnswerQualityTier {
+  const clamped = Math.min(MAX_PERFECTION_RATE, Math.max(MIN_PERFECTION_RATE, perfectionRate))
+  if (clamped >= MAX_PERFECTION_RATE) return 'perfect'
+
+  const perfectProb = clamped / 100
+  const flawedProb = (1 - perfectProb) * 0.7
+  const roll = Math.min(0.9999999999, Math.max(0, random()))
+
+  if (roll < perfectProb) return 'perfect'
+  if (roll < perfectProb + flawedProb) return 'flawed'
+  return 'rough'
+}
 
 export const MIN_SILENCE_TIMEOUT_MS = 1200
 export const MAX_SILENCE_TIMEOUT_MS = 3000
@@ -206,7 +256,6 @@ export const DEFAULT_FLOATING_BOUNDS: FloatingWindowBounds = {
 export const ShortcutActionSchema = z.enum([
   'quickAnswer',
   'toggleFloating',
-  'toggleStealth',
   'screenshotQa'
 ])
 export type ShortcutAction = z.infer<typeof ShortcutActionSchema>
@@ -214,7 +263,6 @@ export type ShortcutAction = z.infer<typeof ShortcutActionSchema>
 export const GlobalShortcutsSchema = z.object({
   quickAnswer: z.string(),
   toggleFloating: z.string(),
-  toggleStealth: z.string(),
   screenshotQa: z.string()
 })
 export type GlobalShortcuts = z.infer<typeof GlobalShortcutsSchema>
@@ -222,13 +270,11 @@ export type GlobalShortcuts = z.infer<typeof GlobalShortcutsSchema>
 export const DEFAULT_GLOBAL_SHORTCUTS: GlobalShortcuts = {
   quickAnswer: 'Alt+Q',
   toggleFloating: 'Alt+F',
-  toggleStealth: 'Alt+H',
   screenshotQa: 'Alt+S'
 }
 
 export interface DesktopWindowState {
   mode: WindowMode
-  hidden: boolean
   activeSessionId: string | null
   contentProtectionEnabled: boolean
   alwaysOnTop: boolean
@@ -238,7 +284,6 @@ export interface DesktopWindowState {
 
 export const DEFAULT_DESKTOP_WINDOW_STATE: DesktopWindowState = {
   mode: 'main',
-  hidden: false,
   activeSessionId: null,
   contentProtectionEnabled: true,
   alwaysOnTop: false,
@@ -253,6 +298,7 @@ export interface StreamingQaSnapshot {
   questionText: string
   triggerType: QaTriggerType
   sourceBadges: string[]
+  qualityTier: AnswerQualityTier | null
   rawAnswer: string
   briefAnswer: string
   detailedAnswer: string
@@ -274,6 +320,8 @@ export const AppSettingsSchema = z.object({
   floatingBounds: FloatingWindowBoundsSchema,
   shortcuts: GlobalShortcutsSchema,
   answerMode: AnswerModeSchema,
+  answerStyle: AnswerStyleSchema,
+  perfectionRate: z.number().int().min(MIN_PERFECTION_RATE).max(MAX_PERFECTION_RATE),
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
   transcribeMyVoice: z.boolean(),
@@ -298,6 +346,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   floatingBounds: { ...DEFAULT_FLOATING_BOUNDS },
   shortcuts: { ...DEFAULT_GLOBAL_SHORTCUTS },
   answerMode: 'standard',
+  answerStyle: 'colloquial',
+  perfectionRate: DEFAULT_PERFECTION_RATE,
   customStylePrompt: '',
   answerFontSize: 15,
   transcribeMyVoice: false,
@@ -413,6 +463,7 @@ export type QaStreamEvent =
       questionText: string
       triggerType: QaTriggerType
       sourceBadges: string[]
+      qualityTier: AnswerQualityTier | null
     }
   | {
       type: 'delta'
@@ -439,7 +490,10 @@ export type QaStreamEvent =
 export const AsrProviderTypeSchema = z.enum(['tencent', 'dashscope'])
 export type AsrProviderType = z.infer<typeof AsrProviderTypeSchema>
 
-export const DashscopeAsrModelSchema = z.enum(['paraformer-realtime-v2', 'fun-asr-realtime'])
+export const DashscopeAsrModelSchema = z
+  .string()
+  .trim()
+  .min(1, '请填写阿里云百炼实时识别模型名称')
 export type DashscopeAsrModel = z.infer<typeof DashscopeAsrModelSchema>
 
 export const AudioChannelSchema = z.enum(['system', 'mic'])

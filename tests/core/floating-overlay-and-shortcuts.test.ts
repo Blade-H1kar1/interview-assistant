@@ -101,7 +101,6 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     // Switch to floating mode mid-stream
     const floatingState = core.setWindowMode('floating', session.id)
     expect(floatingState.mode).toBe('floating')
-    expect(floatingState.hidden).toBe(false)
     expect(floatingState.activeSessionId).toBe(session.id)
     expect(desktopHost.windowMode).toBe('floating')
 
@@ -212,7 +211,7 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     restartedCore.close()
   })
 
-  it('routes global shortcuts for boss-key stealth hide, floating toggle, quick answer, and live customization', async () => {
+  it('routes global shortcuts for floating toggle, quick answer, screenshot, and live customization without boss-key stealth', async () => {
     const { core, desktopHost, asrProvider } = setupConfiguredCore()
 
     const session = core.createSession({ title: '系统设计二面', captureMode: 'dual' })
@@ -231,23 +230,13 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     core.onDesktopEvent((e) => desktopEvents.push(e))
     core.onQaStreamEvent((e) => qaEvents.push(e))
 
-    // Default shortcuts registered on startup
+    // Default shortcuts registered on startup (no boss-key toggleStealth)
     expect(desktopHost.registeredShortcuts).toEqual({
       quickAnswer: 'Alt+Q',
       toggleFloating: 'Alt+F',
-      toggleStealth: 'Alt+H',
       screenshotQa: 'Alt+S'
     })
-
-    // Boss key hides and restores without stopping capture
-    expect(desktopHost.simulateShortcutPress('Alt+H')).toBe(true)
-    expect(desktopHost.windowHidden).toBe(true)
-    expect(core.getDesktopWindowState().hidden).toBe(true)
-    expect(core.getAudioCaptureStatus().active).toBe(true)
-
-    expect(desktopHost.simulateShortcutPress('Alt+H')).toBe(true)
-    expect(desktopHost.windowHidden).toBe(false)
-    expect(core.getDesktopWindowState().hidden).toBe(false)
+    expect(desktopHost.simulateShortcutPress('Alt+H')).toBe(false)
 
     // Toggle floating via global shortcut
     expect(desktopHost.simulateShortcutPress('Alt+F')).toBe(true)
@@ -273,16 +262,15 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
       shortcuts: {
         quickAnswer: 'Ctrl+Shift+Q',
         toggleFloating: 'Ctrl+Shift+F',
-        toggleStealth: 'Ctrl+Shift+H',
         screenshotQa: 'Ctrl+Shift+S'
       }
     })
 
-    expect(desktopHost.registeredShortcuts.toggleStealth).toBe('Ctrl+Shift+H')
+    expect(desktopHost.registeredShortcuts.toggleFloating).toBe('Ctrl+Shift+F')
     expect(core.getDesktopWindowState().shortcutErrors.screenshotQa).toContain('占用')
-    expect(desktopHost.simulateShortcutPress('Alt+H')).toBe(false)
-    expect(desktopHost.simulateShortcutPress('Ctrl+Shift+H')).toBe(true)
-    expect(desktopHost.windowHidden).toBe(true)
+    expect(desktopHost.simulateShortcutPress('Alt+F')).toBe(false)
+    expect(desktopHost.simulateShortcutPress('Ctrl+Shift+F')).toBe(true)
+    expect(desktopHost.windowMode).toBe('floating')
 
     // Duplicate shortcuts across actions are rejected
     expect(() =>
@@ -290,7 +278,6 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
         shortcuts: {
           quickAnswer: 'Alt+1',
           toggleFloating: 'Alt+1',
-          toggleStealth: 'Alt+H',
           screenshotQa: 'Alt+S'
         }
       })

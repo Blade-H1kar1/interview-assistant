@@ -53,6 +53,8 @@ export function App(): React.JSX.Element {
     exportSessionMarkdown,
     askQuestion,
     quickAnswer,
+    deleteQaRecord,
+    deleteTranscriptSegment,
     handleQaStreamEvent,
     createResume,
     importResumeFromDialog,
@@ -167,6 +169,8 @@ export function App(): React.JSX.Element {
             onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
             onQuickAnswer={quickAnswer}
+            onDeleteQaRecord={deleteQaRecord}
+            onDeleteTranscriptSegment={deleteTranscriptSegment}
             onTriggerScreenshotQa={triggerScreenshotQa}
             onExportSessionMarkdown={exportSessionMarkdown}
             onEnterFloatingMode={(sessionId) => setWindowMode('floating', sessionId)}
@@ -241,17 +245,21 @@ export function App(): React.JSX.Element {
     )
   }
 
+  const isWorkbenchOpen = activeNav === 'interviews' && Boolean(activeSessionDetail)
+
   return (
     <div className="flex h-full w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <AppSidebar
-        activeNav={activeNav}
-        settings={settings}
-        onSelectNav={setActiveNav}
-        onToggleContentProtection={(enabled) =>
-          void updateSettings({ contentProtectionEnabled: enabled })
-        }
-        onToggleAlwaysOnTop={(enabled) => void updateSettings({ alwaysOnTop: enabled })}
-      />
+      {!isWorkbenchOpen && (
+        <AppSidebar
+          activeNav={activeNav}
+          settings={settings}
+          onSelectNav={setActiveNav}
+          onToggleContentProtection={(enabled) =>
+            void updateSettings({ contentProtectionEnabled: enabled })
+          }
+          onToggleAlwaysOnTop={(enabled) => void updateSettings({ alwaysOnTop: enabled })}
+        />
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {error && (

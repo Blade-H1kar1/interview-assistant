@@ -137,4 +137,5 @@ export interface ExternalPorts {
   documentParser?: DocumentParserPort
   clock?: Clock
   idGenerator?: () => string
+  random?: () => number
 }

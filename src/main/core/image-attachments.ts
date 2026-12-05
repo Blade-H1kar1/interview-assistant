@@ -82,6 +82,17 @@ export function readSessionImageDataUrl(
   return `data:${mimeType};base64,${buffer.toString('base64')}`
 }
 
+export function deleteSessionImageFile(
+  attachmentsRootDir: string | null,
+  imagePath: string | null
+): void {
+  if (!attachmentsRootDir || !imagePath) return
+  const safeTarget = resolveSafeAttachmentPath(attachmentsRootDir, imagePath)
+  if (safeTarget) {
+    rmSync(safeTarget, { force: true })
+  }
+}
+
 export function cleanupSessionAttachments(params: {
   attachmentsRootDir: string | null
   sessionId: string

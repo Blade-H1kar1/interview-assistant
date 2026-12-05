@@ -1,5 +1,15 @@
 import * as React from 'react'
-import { BookOpen, Edit3, FileText, FileUp, FolderPlus, Plus, Save, Trash2 } from 'lucide-react'
+import {
+  BookOpen,
+  Edit3,
+  Eye,
+  FileText,
+  FileUp,
+  FolderPlus,
+  Plus,
+  Save,
+  Trash2
+} from 'lucide-react'
 import {
   KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
   type CreateKnowledgeBaseInput,
@@ -10,6 +20,7 @@ import {
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput
 } from '@shared/domain'
+import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -73,6 +84,7 @@ export function KnowledgeBasesView({
   const [selectedDocId, setSelectedDocId] = React.useState<string | null>(null)
   const [draftTitle, setDraftTitle] = React.useState('')
   const [draftContent, setDraftContent] = React.useState('')
+  const [docViewMode, setDocViewMode] = React.useState<'preview' | 'edit'>('preview')
   const [savedHint, setSavedHint] = React.useState(false)
 
   // KB create/edit modal state
@@ -426,16 +438,48 @@ export function KnowledgeBasesView({
                           placeholder="知识文档标题"
                           className="max-w-sm font-medium"
                         />
-                        <Badge tone="neutral">{SOURCE_TYPE_LABEL[selectedDoc.sourceType]}</Badge>
-                        <span className="text-xs text-[var(--text-muted)]">
+                        <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+                          {SOURCE_TYPE_LABEL[selectedDoc.sourceType]}
+                        </Badge>
+                        <span className="shrink-0 whitespace-nowrap text-xs text-[var(--text-muted)]">
                           {draftContent.trim().length} 字
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 items-center gap-2">
                         {savedHint && (
-                          <span className="text-xs text-[var(--success)]">已保存并重建索引</span>
+                          <span className="whitespace-nowrap text-xs text-[var(--success)]">
+                            已保存并重建索引
+                          </span>
                         )}
+                        <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDocViewMode('preview')}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                              docViewMode === 'preview'
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            )}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>预览</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDocViewMode('edit')}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                              docViewMode === 'edit'
+                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                            )}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            <span>编辑</span>
+                          </button>
+                        </div>
                         <Button
                           variant="primary"
                           size="sm"
@@ -448,15 +492,27 @@ export function KnowledgeBasesView({
                       </div>
                     </div>
 
-                    <Textarea
-                      value={draftContent}
-                      onChange={(e) => {
-                        setDraftContent(e.target.value)
-                        setSavedHint(false)
-                      }}
-                      placeholder="编辑知识文档正文，支持按 Markdown 标题与自然段自动切块索引..."
-                      className="mt-4 min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
-                    />
+                    {docViewMode === 'preview' ? (
+                      <div className="mt-4 min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                        {draftContent.trim() ? (
+                          <MarkdownContent content={draftContent} fontSize={14} />
+                        ) : (
+                          <p className="text-xs text-[var(--text-muted)]">
+                            暂无内容，点击右上角「编辑」补充文档。
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <Textarea
+                        value={draftContent}
+                        onChange={(e) => {
+                          setDraftContent(e.target.value)
+                          setSavedHint(false)
+                        }}
+                        placeholder="编辑知识文档正文，支持按 Markdown 标题与自然段自动切块索引..."
+                        className="mt-4 min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
+                      />
+                    )}
                   </>
                 )}
               </div>

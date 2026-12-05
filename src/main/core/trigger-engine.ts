@@ -264,6 +264,11 @@ export class TriggerEngine {
   private lastTriggerAtMs: number | null = null
   private suppressMicKeywordFinalUntilMs: number | null = null
   private consumedSystemInterimStartMs: number | null = null
+  private lastManualConsumedInterim: {
+    channel: AudioChannel
+    startMs: number
+    normalizedText: string
+  } | null = null
 
   constructor(deps: TriggerEngineDeps) {
     this.deps = deps
@@ -293,9 +298,14 @@ export class TriggerEngine {
     this.handleFinal(event)
   }
 
-  recordManualTrigger(sessionId: string, consumedUpToSegmentId?: string): void {
+  recordManualTrigger(
+    sessionId: string,
+    consumedUpToSegmentId?: string,
+    consumedInterim?: { channel: AudioChannel; startMs: number; normalizedText: string }
+  ): void {
     this.cancelSilenceTimer()
     this.lastTriggerAtMs = this.deps.clock.now().getTime()
+    this.lastManualConsumedInterim = consumedInterim ?? null
 
     const segments = this.deps.getSessionSegments(sessionId)
     if (consumedUpToSegmentId) {
@@ -311,10 +321,19 @@ export class TriggerEngine {
     }
   }
 
+  removeSegment(segmentId: string): void {
+    this.consumedSegmentIds.delete(segmentId)
+    this.silenceSkippedSegmentIds.delete(segmentId)
+  }
+
   extractManualQuickAnswerQuestion(
     sessionId: string,
     captureMode: CaptureMode
-  ): { questionText: string; segmentIds: string[] } | null {
+  ): {
+    questionText: string
+    segmentIds: string[]
+    consumedInterim?: { channel: AudioChannel; startMs: number; normalizedText: string }
+  } | null {
     const segments = this.deps.getSessionSegments(sessionId)
     const eligible =
       captureMode === 'dual'
@@ -334,12 +353,19 @@ export class TriggerEngine {
     const interimChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
     const interim = this.latestInterims[interimChannel]
     if (interim && interim.text.trim()) {
-      return { questionText: interim.text.trim(), segmentIds: [] }
-    }
-
-    const lastSegment = eligible[eligible.length - 1]
-    if (lastSegment && lastSegment.text.trim()) {
-      return { questionText: lastSegment.text.trim(), segmentIds: [lastSegment.id] }
+      const normalizedText = normalizeForFilter(interim.text)
+      if (
+        this.lastManualConsumedInterim &&
+        this.lastManualConsumedInterim.channel === interimChannel &&
+        this.lastManualConsumedInterim.normalizedText === normalizedText
+      ) {
+        return null
+      }
+      return {
+        questionText: interim.text.trim(),
+        segmentIds: [],
+        consumedInterim: { channel: interimChannel, startMs: interim.startMs, normalizedText }
+      }
     }
 
     return null
@@ -358,6 +384,7 @@ export class TriggerEngine {
     this.latestInterims = {}
     this.suppressMicKeywordFinalUntilMs = null
     this.consumedSystemInterimStartMs = null
+    this.lastManualConsumedInterim = null
   }
 
   private cancelSilenceTimer(): void {
@@ -405,6 +432,17 @@ export class TriggerEngine {
 
   private handleFinal(event: Extract<TranscriptStreamEvent, { type: 'final' }>): void {
     delete this.latestInterims[event.channel]
+    if (this.lastManualConsumedInterim?.channel === event.channel) {
+      const consumed = this.lastManualConsumedInterim
+      this.lastManualConsumedInterim = null
+      if (
+        event.segment.startMs === consumed.startMs ||
+        normalizeForFilter(event.segment.text) === consumed.normalizedText
+      ) {
+        this.consumedSegmentIds.add(event.segment.id)
+        return
+      }
+    }
 
     const policy = this.deps.getPolicy()
     const captureMode = this.deps.getCaptureMode()

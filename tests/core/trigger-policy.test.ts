@@ -511,4 +511,66 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     unsubscribe()
   })
+
+  it('prevents quickAnswer from re-answering consumed final segments or unchanged interim text', async () => {
+    const { core, asrProvider, llmClient } = setupCore()
+
+    const session = core.createSession({ title: '防重复快答测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Final segment answered once -> second quickAnswer returns null without calling LLM
+    asrProvider.emitTranscript('system', {
+      text: '请解释一下 HTTP/2 多路复用的原理',
+      startMs: 1000,
+      endMs: 3000,
+      isFinal: true
+    })
+    const first = await core.quickAnswer(session.id)
+    expect(first).not.toBeNull()
+    expect(first?.questionText).toBe('请解释一下 HTTP/2 多路复用的原理')
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    const duplicateFinal = await core.quickAnswer(session.id)
+    expect(duplicateFinal).toBeNull()
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    // 2. Interim transcript answered once -> repeated quickAnswer on same interim returns null
+    asrProvider.emitTranscript('system', {
+      text: '那 HTTP/3 为什么改用 QUIC 协议',
+      startMs: 4000,
+      endMs: 5500,
+      isFinal: false
+    })
+    const interimFirst = await core.quickAnswer(session.id)
+    expect(interimFirst).not.toBeNull()
+    expect(interimFirst?.questionText).toBe('那 HTTP/3 为什么改用 QUIC 协议')
+    expect(llmClient.streamRequests).toHaveLength(2)
+
+    const duplicateInterim = await core.quickAnswer(session.id)
+    expect(duplicateInterim).toBeNull()
+    expect(llmClient.streamRequests).toHaveLength(2)
+
+    // 3. Updated interim text is treated as new content and can be answered
+    asrProvider.emitTranscript('system', {
+      text: '那 HTTP/3 为什么改用 QUIC 协议并解决了队头阻塞？',
+      startMs: 4000,
+      endMs: 6500,
+      isFinal: false
+    })
+    const updatedInterim = await core.quickAnswer(session.id)
+    expect(updatedInterim).not.toBeNull()
+    expect(updatedInterim?.questionText).toBe('那 HTTP/3 为什么改用 QUIC 协议并解决了队头阻塞？')
+    expect(llmClient.streamRequests).toHaveLength(3)
+
+    // 4. When that answered interim finalizes with same startMs, neither quickAnswer nor silence re-triggers
+    asrProvider.emitTranscript('system', {
+      text: '那 HTTP/3 为什么改用 QUIC 协议并解决了队头阻塞？',
+      startMs: 4000,
+      endMs: 6800,
+      isFinal: true
+    })
+    const duplicateAfterFinalize = await core.quickAnswer(session.id)
+    expect(duplicateAfterFinalize).toBeNull()
+    expect(llmClient.streamRequests).toHaveLength(3)
+  })
 })

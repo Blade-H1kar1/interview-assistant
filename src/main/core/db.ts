@@ -82,6 +82,7 @@ export function openDatabase(dbPath: string): SqliteDb {
       detailed_answer TEXT NOT NULL DEFAULT '',
       raw_answer TEXT NOT NULL DEFAULT '',
       source_badges_json TEXT NOT NULL DEFAULT '[]',
+      quality_tier TEXT,
       created_at TEXT NOT NULL,
       FOREIGN KEY (session_id) REFERENCES interview_sessions(id) ON DELETE CASCADE
     );
@@ -133,6 +134,11 @@ export function openDatabase(dbPath: string): SqliteDb {
       tokenize = 'unicode61'
     );
   `)
+
+  const qaColumns = db.prepare('PRAGMA table_info(qa_records)').all() as Array<{ name?: string }>
+  if (!qaColumns.some((col) => col.name === 'quality_tier')) {
+    db.exec('ALTER TABLE qa_records ADD COLUMN quality_tier TEXT')
+  }
 
   return db
 }

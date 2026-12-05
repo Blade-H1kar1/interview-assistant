@@ -32,14 +32,9 @@ const SHORTCUT_ITEMS: Array<{
     description: '在完整主窗口与无边框悬浮模式间无缝互切'
   },
   {
-    action: 'toggleStealth',
-    label: '老板键（一键隐身 / 唤出）',
-    description: '在本机屏幕上彻底隐藏或恢复当前活跃窗口，不中断监听'
-  },
-  {
     action: 'screenshotQa',
     label: '截屏提问',
-    description: '触发屏幕截图提问（将在下一阶段接入图像识别）'
+    description: '瞬时隐藏本窗口并截取当前屏幕发送给大模型解答'
   }
 ]
 

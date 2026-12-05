@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Plus, RotateCcw, X } from 'lucide-react'
+import { Info, Plus, RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_TRIGGER_PHRASES,
   MAX_SILENCE_TIMEOUT_MS,
@@ -16,11 +16,13 @@ import { Switch } from '@renderer/components/ui/switch'
 interface TriggerPolicySettingsCardProps {
   settings: AppSettings
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
+  embedded?: boolean
 }
 
 export function TriggerPolicySettingsCard({
   settings,
-  onUpdateSettings
+  onUpdateSettings,
+  embedded = false
 }: TriggerPolicySettingsCardProps): React.JSX.Element {
   const [phraseInput, setPhraseInput] = React.useState('')
 
@@ -49,8 +51,16 @@ export function TriggerPolicySettingsCard({
   }
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-      <h2 className="text-sm font-semibold text-[var(--text-primary)]">触发策略</h2>
+    <section
+      className={
+        embedded
+          ? 'border-t border-[var(--border-subtle)] pt-4'
+          : 'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'
+      }
+    >
+      <h2 className={embedded ? 'text-xs font-semibold text-[var(--text-primary)]' : 'text-sm font-semibold text-[var(--text-primary)]'}>
+        触发策略
+      </h2>
       <p className="mt-1 text-xs text-[var(--text-secondary)]">
         手动快答与单条转写片段「快答」始终可用；可按需独立开关或组合「触发词触发」与「停顿自动触发」。
       </p>
@@ -212,6 +222,14 @@ export function TriggerPolicySettingsCard({
                 <span>{MAX_TRIGGER_CHAR_COUNT} 字</span>
               </div>
             </div>
+          </div>
+
+          <div className="flex items-start gap-2 rounded-md bg-[var(--accent-soft)]/50 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span>
+              单麦混音模式开启停顿自动触发时，系统会自动启用本地提问特征过滤与大模型 [SKIP]
+              静默门控：判定无新提问时静默跳过，不会覆盖当前答案。
+            </span>
           </div>
         </div>
       </div>

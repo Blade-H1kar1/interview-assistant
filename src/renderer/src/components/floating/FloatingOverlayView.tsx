@@ -28,6 +28,7 @@ import {
 } from '@shared/domain'
 import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
+import { QualityTierBadge } from '@renderer/components/qa/QualityTierBadge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Slider } from '@renderer/components/ui/slider'
@@ -86,6 +87,7 @@ function FloatingQaBody({
             <Volume2 className="h-3.5 w-3.5" />
             <span>面试官 · 第 {displayQa.sequenceNo} 题</span>
           </span>
+          {displayQa.qualityTier && <QualityTierBadge tier={displayQa.qualityTier} size="xs" />}
           {showingStreaming && (
             <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
               <Loader2 className="h-3 w-3 animate-spin" />

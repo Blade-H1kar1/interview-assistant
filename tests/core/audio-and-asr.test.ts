@@ -238,4 +238,38 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     })
     restarted.close()
   })
+
+  it('allows arbitrary non-empty DashScope realtime ASR model names, persists them, and rejects blank names', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
+
+    const updated = core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: {
+        model: '  paraformer-realtime-8k-v2  ',
+        apiKey: 'sk-dash-custom-model'
+      }
+    })
+    expect(updated.dashscope.model).toBe('paraformer-realtime-8k-v2')
+
+    const testRes = await core.testAsrConnection()
+    expect(testRes.ok).toBe(true)
+    expect(asrProvider.testRequests[0].dashscope.model).toBe('paraformer-realtime-8k-v2')
+
+    expect(() =>
+      core.updateAsrConfig({
+        dashscope: { model: '   ' }
+      })
+    ).toThrow(/模型名称/)
+
+    core.close()
+
+    const restarted = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
+    expect(restarted.getAsrConfig().dashscope.model).toBe('paraformer-realtime-8k-v2')
+    restarted.close()
+  })
 })

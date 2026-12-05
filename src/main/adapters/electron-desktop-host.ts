@@ -197,12 +197,15 @@ export class ElectronDesktopHost implements DesktopHostPort {
 
     this.suppressBoundsEvents = true
     try {
-      this.floatingWindow.setBounds({
-        x: current.x,
-        y: nextY,
-        width: current.width,
-        height: targetHeight
-      })
+      this.floatingWindow.setBounds(
+        {
+          x: current.x,
+          y: nextY,
+          width: current.width,
+          height: targetHeight
+        },
+        false
+      )
     } finally {
       this.suppressBoundsEvents = false
     }

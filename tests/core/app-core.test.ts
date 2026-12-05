@@ -1,9 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { openDatabase } from '../../src/main/core/db'
+import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
+import { FakeLlmClient } from '../fakes/fake-llm-client'
 
 const tempDirs: string[] = []
 
@@ -200,6 +203,129 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     expect(() => core.endSession('missing-id')).toThrow(/not found/i)
     expect(() => core.resumeSession('missing-id')).toThrow(/not found/i)
     expect(() => core.deleteSession('missing-id')).toThrow(/not found/i)
+
+    core.close()
+  })
+
+  it('ignores legacy toggleStealth shortcut key when loading persisted settings', () => {
+    const dbPath = createTempDbPath()
+    const db = openDatabase(dbPath)
+    db.prepare('INSERT INTO app_settings (key, value_json) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({
+        theme: 'dark',
+        shortcuts: {
+          quickAnswer: 'Alt+Q',
+          toggleFloating: 'Alt+F',
+          toggleStealth: 'Alt+H',
+          screenshotQa: 'Alt+S'
+        }
+      })
+    )
+    db.close()
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost: new FakeDesktopHost(), clock: new FakeClock() }
+    })
+    const settings = core.getSettings()
+    expect(settings.theme).toBe('dark')
+    expect(settings.shortcuts).toEqual({
+      quickAnswer: 'Alt+Q',
+      toggleFloating: 'Alt+F',
+      screenshotQa: 'Alt+S'
+    })
+    expect('toggleStealth' in settings.shortcuts).toBe(false)
+    expect(settings.answerStyle).toBe('colloquial')
+    expect(settings.perfectionRate).toBe(50)
+    core.close()
+  })
+
+  it('deletes individual Q&A records (with attachments & LLM history cleanup) and transcript segments while updating session qaCount', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T10:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, asrProvider, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-1234567890'
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'paraformer-realtime-v2', apiKey: 'sk-dash-key' }
+    })
+
+    const session = core.createSession({ title: '双向删除测试', captureMode: 'dual' })
+    expect(core.listSessions()[0].qaCount).toBe(0)
+
+    const tinyPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const rec1 = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '第一题：要被删除的误触发问题',
+      imageDataUrl: tinyPng
+    })
+    expect(rec1.imagePath).toBeTruthy()
+    expect(existsSync(rec1.imagePath!)).toBe(true)
+
+    const rec2 = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '第二题：保留的有效问题'
+    })
+    expect(core.listSessions()[0].qaCount).toBe(2)
+
+    // Delete rec1 directly
+    const afterDeleteQa = core.deleteQaRecord(session.id, rec1.id)
+    expect(afterDeleteQa.qaRecords.map((r) => r.id)).toEqual([rec2.id])
+    expect(afterDeleteQa.session.qaCount).toBe(1)
+    expect(core.listSessions()[0].qaCount).toBe(1)
+    expect(existsSync(rec1.imagePath!)).toBe(false)
+
+    // Subsequent LLM call must NOT contain deleted rec1 in history
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '第三题：追问'
+    })
+    const thirdMessages = llmClient.streamRequests[2].messages
+    expect(
+      thirdMessages.some(
+        (m) => typeof m.content === 'string' && m.content.includes('要被删除的误触发问题')
+      )
+    ).toBe(false)
+    expect(
+      thirdMessages.some(
+        (m) => typeof m.content === 'string' && m.content.includes('保留的有效问题')
+      )
+    ).toBe(true)
+
+    // Emit transcript segment, delete it, then verify both quickAnswer and silence trigger ignore it
+    core.updateSettings({ silenceTriggerEnabled: true, silenceTimeoutMs: 1500 })
+    await core.startAudioCapture(session.id)
+    asrProvider.emitTranscript('system', {
+      text: '杂音误识别片段为什么会触发呢',
+      startMs: 1000,
+      endMs: 2000,
+      isFinal: true
+    })
+    const segmentsBefore = core.getSessionDetail(session.id)!.transcriptSegments
+    expect(segmentsBefore).toHaveLength(1)
+
+    const afterDeleteSeg = core.deleteTranscriptSegment(session.id, segmentsBefore[0].id)
+    expect(afterDeleteSeg.transcriptSegments).toHaveLength(0)
+
+    const quickResult = await core.quickAnswer(session.id)
+    expect(quickResult).toBeNull()
+
+    clock.advanceMs(2000)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(llmClient.streamRequests).toHaveLength(3)
 
     core.close()
   })

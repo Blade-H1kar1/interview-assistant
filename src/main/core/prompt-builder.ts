@@ -1,4 +1,10 @@
-import type { AnswerMode, AppSettings, InterviewSession, QaRecord } from '@shared/domain'
+import type {
+  AnswerMode,
+  AnswerQualityTier,
+  AppSettings,
+  InterviewSession,
+  QaRecord
+} from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
 const MAX_HISTORY_TURNS = 6
@@ -63,13 +69,59 @@ function buildFormatInstruction(settings: AppSettings): string {
     ].join('\n')
   }
 
+  const customOverrideHint =
+    settings.answerStyle === 'custom' && settings.customStylePrompt.trim()
+      ? '（若下方自定义风格提示词另行约定了输出结构，则优先遵循自定义结构。）'
+      : ''
+
   return [
-    '【输出模式：标准（核心要点 + 展开详述）】',
+    `【输出模式：标准（核心要点 + 展开详述）】${customOverrideHint}`,
     '请严格按以下两段 Markdown 结构输出：',
     '### 核心要点',
     '用 2–4 条简洁要点给出可以直接脱口而出的核心结论。',
     '### 展开详述',
-    '按第一人称自然口语展开原理、细节、权衡或项目实践；涉及代码或对比时可使用代码块或表格。'
+    '围绕核心结论展开原理、细节、权衡或项目实践；涉及代码或对比时可使用代码块或表格。'
+  ].join('\n')
+}
+
+function buildStyleInstruction(settings: AppSettings): string {
+  if (settings.answerStyle === 'bullet') {
+    return [
+      '【回答风格：要点化】',
+      '请采用提词卡式结构化分点表达：关键词加粗、分层短句、结论先行，减少冗长过渡词，方便求职者在面试时快速扫读并自行组织口语。'
+    ].join('\n')
+  }
+
+  if (settings.answerStyle === 'custom') {
+    const customPrompt = settings.customStylePrompt.trim()
+    if (!customPrompt) return ''
+    return `【回答风格：自定义】\n${customPrompt}`
+  }
+
+  return [
+    '【回答风格：口语化】',
+    '请以真人面试现场第一人称自然口语表达：句式简短自然、带适度口语过渡，去掉书面腔、总分总八股文感和“综上所述”等 AI 模板措辞，让求职者照着读也不会显得像背稿。'
+  ].join('\n')
+}
+
+function buildQualityTierInstruction(qualityTier: AnswerQualityTier | undefined): string {
+  if (!qualityTier || qualityTier === 'perfect') {
+    return [
+      '【真实感档位：完美】',
+      '请给出完整、准确、逻辑严密的回答，清晰覆盖核心原理、关键细节与工程权衡。'
+    ].join('\n')
+  }
+
+  if (qualityTier === 'flawed') {
+    return [
+      '【真实感档位：瑕疵】',
+      '请保持真人现场应答的自然取舍：准确答出核心思路与主要结论，但主动略去次要边界条件、冷门参数和繁琐的细枝末节，不必强求面面俱到与完美闭环，可适度保留现场思考的自然留白感。'
+    ].join('\n')
+  }
+
+  return [
+    '【真实感档位：粗略】',
+    '请模拟真人被突然追问时的粗略作答：只抓住大方向、核心直觉与最关键的 1–2 个点，大幅精简底层实现细节与延伸展开，篇幅克制、坦诚务实，避免堆砌教科书式细节。'
   ].join('\n')
 }
 
@@ -91,6 +143,7 @@ export function buildQaMessages(params: {
   resume?: { title: string; content: string } | null
   knowledgeBlocks?: string[]
   enableSkipGate?: boolean
+  qualityTier?: AnswerQualityTier
 }): LlmChatMessage[] {
   const {
     session,
@@ -100,7 +153,8 @@ export function buildQaMessages(params: {
     imageDataUrl,
     resume,
     knowledgeBlocks = [],
-    enableSkipGate = false
+    enableSkipGate = false,
+    qualityTier
   } = params
 
   const resumeBlock =
@@ -120,10 +174,9 @@ export function buildQaMessages(params: {
     resumeBlock,
     knowledgeBlock,
     buildFormatInstruction(settings),
-    enableSkipGate ? buildSkipGateInstruction() : '',
-    settings.customStylePrompt.trim()
-      ? `【用户自定义回答风格】\n${settings.customStylePrompt.trim()}`
-      : ''
+    buildStyleInstruction(settings),
+    buildQualityTierInstruction(qualityTier),
+    enableSkipGate ? buildSkipGateInstruction() : ''
   ].filter(Boolean)
 
   const messages: LlmChatMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }]

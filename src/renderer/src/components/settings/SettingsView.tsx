@@ -16,7 +16,6 @@ import {
 import { AsrSettingsCard } from './AsrSettingsCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
 import { ShortcutsSettingsCard } from './ShortcutsSettingsCard'
-import { TriggerPolicySettingsCard } from './TriggerPolicySettingsCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -134,9 +133,13 @@ export function SettingsView({
                 </p>
               </div>
               {llmConfig.hasApiKey ? (
-                <Badge tone="active">已配置密钥 {llmConfig.apiKeyMask}</Badge>
+                <Badge tone="active" className="shrink-0 whitespace-nowrap">
+                  已配置密钥 {llmConfig.apiKeyMask}
+                </Badge>
               ) : (
-                <Badge tone="neutral">未配置密钥</Badge>
+                <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+                  未配置密钥
+                </Badge>
               )}
             </div>
 
@@ -254,12 +257,6 @@ export function SettingsView({
             asrConfig={asrConfig}
             onUpdateAsrConfig={onUpdateAsrConfig}
             onTestAsrConnection={onTestAsrConnection}
-          />
-
-          {/* Trigger Policy */}
-          <TriggerPolicySettingsCard
-            settings={settings}
-            onUpdateSettings={onUpdateSettings}
           />
 
           {/* Microphone Device Selection */}

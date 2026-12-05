@@ -141,9 +141,13 @@ export function AsrSettingsCard({
           </p>
         </div>
         {currentHasSecret ? (
-          <Badge tone="active">已配置密钥 {currentMask}</Badge>
+          <Badge tone="active" className="shrink-0 whitespace-nowrap">
+            已配置密钥 {currentMask}
+          </Badge>
         ) : (
-          <Badge tone="neutral">未配置密钥</Badge>
+          <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+            未配置密钥
+          </Badge>
         )}
       </div>
 
@@ -286,26 +290,14 @@ export function AsrSettingsCard({
                 <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   实时识别模型
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {(['paraformer-realtime-v2', 'fun-asr-realtime'] as const).map((modelOpt) => (
-                    <button
-                      key={modelOpt}
-                      type="button"
-                      onClick={() => {
-                        setDashscopeModel(modelOpt)
-                        setSavedNotice(false)
-                      }}
-                      className={cn(
-                        'rounded-lg border px-2.5 py-2 text-center text-[11px] font-medium transition-colors cursor-pointer',
-                        dashscopeModel === modelOpt
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
-                      )}
-                    >
-                      {modelOpt === 'paraformer-realtime-v2' ? 'Paraformer v2' : 'Fun-ASR'}
-                    </button>
-                  ))}
-                </div>
+                <Input
+                  value={dashscopeModel}
+                  onChange={(e) => {
+                    setDashscopeModel(e.target.value)
+                    setSavedNotice(false)
+                  }}
+                  placeholder="例如：paraformer-realtime-v2 / fun-asr-realtime"
+                />
               </div>
 
               <div>

@@ -92,7 +92,6 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, (_event, sessionId: string | null) =>
     appCore.setActiveSession(sessionId)
   )
-  ipcMain.handle(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN, () => appCore.toggleWindowHidden())
   ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) =>
     appCore.triggerScreenshotQa(sessionId)
   )
@@ -145,6 +144,15 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   )
   ipcMain.handle(IPC_CHANNELS.QA_QUICK_ANSWER, (_event, sessionId: string) =>
     appCore.quickAnswer(sessionId)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.QA_DELETE_RECORD,
+    (_event, sessionId: string, qaRecordId: string) => appCore.deleteQaRecord(sessionId, qaRecordId)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.TRANSCRIPT_DELETE_SEGMENT,
+    (_event, sessionId: string, segmentId: string) =>
+      appCore.deleteTranscriptSegment(sessionId, segmentId)
   )
   ipcMain.handle(IPC_CHANNELS.QA_GET_ACTIVE_STREAM, () => appCore.getActiveQaStream())
   ipcMain.handle(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, (_event, imagePath: string) =>
@@ -208,8 +216,13 @@ function createFloatingWindow(options: {
     minWidth: 440,
     minHeight: 180,
     frame: false,
+    titleBarStyle: 'hidden',
+    thickFrame: false,
     transparent: true,
     resizable: true,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     show: false,
@@ -225,6 +238,8 @@ function createFloatingWindow(options: {
     }
   })
 
+  window.setMenu(null)
+  window.setMenuBarVisibility(false)
   window.setContentProtection(options.contentProtectionEnabled)
   window.setAlwaysOnTop(true, 'screen-saver')
 

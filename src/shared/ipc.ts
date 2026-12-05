@@ -40,7 +40,6 @@ export const IPC_CHANNELS = {
   DESKTOP_GET_STATE: 'desktop:getState',
   DESKTOP_SET_WINDOW_MODE: 'desktop:setWindowMode',
   DESKTOP_SET_ACTIVE_SESSION: 'desktop:setActiveSession',
-  DESKTOP_TOGGLE_HIDDEN: 'desktop:toggleHidden',
   DESKTOP_TRIGGER_SCREENSHOT_QA: 'desktop:triggerScreenshotQa',
   DESKTOP_RESIZE_FLOATING_HEIGHT: 'desktop:resizeFloatingHeight',
   DESKTOP_EVENT: 'desktop:event',
@@ -65,6 +64,8 @@ export const IPC_CHANNELS = {
   SESSIONS_EXPORT_MARKDOWN: 'sessions:exportMarkdown',
   QA_ASK: 'qa:ask',
   QA_QUICK_ANSWER: 'qa:quickAnswer',
+  QA_DELETE_RECORD: 'qa:deleteRecord',
+  TRANSCRIPT_DELETE_SEGMENT: 'transcript:deleteSegment',
   QA_GET_ACTIVE_STREAM: 'qa:getActiveStream',
   QA_READ_IMAGE_DATA_URL: 'qa:readImageDataUrl',
   QA_STREAM_EVENT: 'qa:streamEvent',
@@ -91,7 +92,6 @@ export interface InterviewAssistApi {
   getDesktopWindowState(): Promise<DesktopWindowState>
   setWindowMode(mode: WindowMode, sessionId?: string): Promise<DesktopWindowState>
   setActiveSession(sessionId: string | null): Promise<DesktopWindowState>
-  toggleWindowHidden(): Promise<DesktopWindowState>
   triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
   resizeFloatingHeight(height: number): void
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
@@ -116,6 +116,8 @@ export interface InterviewAssistApi {
   exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
+  deleteQaRecord(sessionId: string, qaRecordId: string): Promise<InterviewSessionDetail>
+  deleteTranscriptSegment(sessionId: string, segmentId: string): Promise<InterviewSessionDetail>
   getActiveQaStream(): Promise<StreamingQaSnapshot | null>
   readQaImageDataUrl(imagePath: string): Promise<string | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void

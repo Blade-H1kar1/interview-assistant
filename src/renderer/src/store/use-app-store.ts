@@ -101,7 +101,6 @@ interface AppState {
   clearShortcutNotice: () => void
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
   setWindowMode: (mode: WindowMode, sessionId?: string) => Promise<void>
-  toggleWindowHidden: () => Promise<void>
   triggerScreenshotQa: (sessionId?: string) => Promise<void>
   handleDesktopEvent: (event: DesktopEvent) => void
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
@@ -123,6 +122,8 @@ interface AppState {
   ) => Promise<ExportSessionMarkdownResult | null>
   askQuestion: (input: AskQuestionInput) => Promise<void>
   quickAnswer: (sessionId: string) => Promise<void>
+  deleteQaRecord: (sessionId: string, qaRecordId: string) => Promise<void>
+  deleteTranscriptSegment: (sessionId: string, segmentId: string) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
   createResume: (input: CreateResumeInput) => Promise<Resume>
   importResumeFromDialog: () => Promise<Resume | null>
@@ -283,16 +284,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       set({ error: null })
       const desktopWindowState = await window.interviewAssist.setWindowMode(mode, sessionId)
-      set({ desktopWindowState })
-    } catch (err) {
-      set({ error: formatErrorMessage(err) })
-    }
-  },
-
-  toggleWindowHidden: async () => {
-    try {
-      set({ error: null })
-      const desktopWindowState = await window.interviewAssist.toggleWindowHidden()
       set({ desktopWindowState })
     } catch (err) {
       set({ error: formatErrorMessage(err) })
@@ -582,10 +573,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (record) {
         const sessions = await window.interviewAssist.listSessions()
         set({ sessions })
+      } else {
+        set({ shortcutNotice: '当前没有未答的新转写片段' })
       }
     } catch (err) {
       set({ error: formatErrorMessage(err), streamingQa: null })
       throw err
+    }
+  },
+
+  deleteQaRecord: async (sessionId, qaRecordId) => {
+    set({ error: null })
+    try {
+      const detail = await window.interviewAssist.deleteQaRecord(sessionId, qaRecordId)
+      const sessions = await window.interviewAssist.listSessions()
+      set((state) => ({
+        sessions,
+        activeSessionDetail:
+          state.activeSessionDetail?.session.id === sessionId ? detail : state.activeSessionDetail
+      }))
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  deleteTranscriptSegment: async (sessionId, segmentId) => {
+    set({ error: null })
+    try {
+      const detail = await window.interviewAssist.deleteTranscriptSegment(sessionId, segmentId)
+      const sessions = await window.interviewAssist.listSessions()
+      set((state) => ({
+        sessions,
+        activeSessionDetail:
+          state.activeSessionDetail?.session.id === sessionId ? detail : state.activeSessionDetail
+      }))
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
     }
   },
 
@@ -599,6 +622,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           questionText: event.questionText,
           triggerType: event.triggerType,
           sourceBadges: event.sourceBadges,
+          qualityTier: event.qualityTier,
           rawAnswer: '',
           briefAnswer: '',
           detailedAnswer: ''

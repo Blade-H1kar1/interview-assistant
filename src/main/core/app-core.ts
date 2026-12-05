@@ -18,6 +18,7 @@ import {
   WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
+  sampleAnswerQualityTier,
   UpdateAppSettingsInputSchema,
   UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
@@ -25,6 +26,7 @@ import {
   UpdateKnowledgeDocumentInputSchema,
   UpdateLlmConfigInputSchema,
   UpdateResumeInputSchema,
+  type AnswerQualityTier,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -74,6 +76,7 @@ import { AsrSessionManager } from './asr-session-manager'
 import { openDatabase, type SqliteDb } from './db'
 import {
   cleanupSessionAttachments,
+  deleteSessionImageFile,
   parseImageDataUrl,
   persistSessionImage,
   readSessionImageDataUrl
@@ -106,7 +109,6 @@ export interface ApplicationCore {
   getDesktopWindowState(): DesktopWindowState
   setWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState
   setActiveSession(sessionId: string | null): DesktopWindowState
-  toggleWindowHidden(): DesktopWindowState
   triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
   readQaImageDataUrl(imagePath: string): string | null
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
@@ -132,6 +134,8 @@ export interface ApplicationCore {
   exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
+  deleteQaRecord(sessionId: string, qaRecordId: string): InterviewSessionDetail
+  deleteTranscriptSegment(sessionId: string, segmentId: string): InterviewSessionDetail
   getActiveQaStream(): StreamingQaSnapshot | null
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   listResumes(): Resume[]
@@ -198,6 +202,7 @@ interface SessionRow {
   mounted_kb_ids_json: string
   status: InterviewSessionStatus
   capture_mode: CaptureMode
+  qa_count?: number
   created_at: string
   updated_at: string
 }
@@ -224,6 +229,7 @@ interface QaRecordRow {
   detailed_answer: string
   raw_answer: string
   source_badges_json: string
+  quality_tier: AnswerQualityTier | null
   created_at: string
 }
 
@@ -288,6 +294,7 @@ function mapSessionRow(row: SessionRow): InterviewSession {
     mountedKbIds: parseJsonStringArray(row.mounted_kb_ids_json),
     status: row.status,
     captureMode: row.capture_mode,
+    qaCount: Number(row.qa_count ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -306,6 +313,11 @@ function mapTranscriptRow(row: TranscriptRow): TranscriptSegment {
   }
 }
 
+function parseQualityTier(raw: string | null | undefined): AnswerQualityTier | null {
+  if (raw === 'perfect' || raw === 'flawed' || raw === 'rough') return raw
+  return null
+}
+
 function mapQaRecordRow(row: QaRecordRow): QaRecord {
   return {
     id: row.id,
@@ -318,6 +330,7 @@ function mapQaRecordRow(row: QaRecordRow): QaRecord {
     detailedAnswer: row.detailed_answer,
     rawAnswer: row.raw_answer,
     sourceBadges: parseJsonStringArray(row.source_badges_json),
+    qualityTier: parseQualityTier(row.quality_tier),
     createdAt: row.created_at
   }
 }
@@ -451,7 +464,6 @@ function normalizeAndValidateShortcuts(shortcuts: GlobalShortcuts): GlobalShortc
   const normalized: GlobalShortcuts = {
     quickAnswer: shortcuts.quickAnswer.trim(),
     toggleFloating: shortcuts.toggleFloating.trim(),
-    toggleStealth: shortcuts.toggleStealth.trim(),
     screenshotQa: shortcuts.screenshotQa.trim()
   }
   const seen = new Set<string>()
@@ -474,13 +486,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
+  const random = options.ports.random ?? Math.random
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
   let screenshotCaptureInFlight = false
   let activeQaStream: StreamingQaSnapshot | null = null
   let windowMode: WindowMode = 'main'
-  let windowHidden = false
   let activeSessionId: string | null = null
   let shortcutErrors: Partial<Record<ShortcutAction, string>> = {}
 
@@ -499,6 +511,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         questionText: event.questionText,
         triggerType: event.triggerType,
         sourceBadges: [...event.sourceBadges],
+        qualityTier: event.qualityTier,
         rawAnswer: '',
         briefAnswer: '',
         detailedAnswer: ''
@@ -557,7 +570,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     try {
-      const parsed = JSON.parse(raw) as Partial<AppSettings>
+      const parsed = JSON.parse(raw) as Partial<AppSettings> & {
+        shortcuts?: Partial<GlobalShortcuts> & { toggleStealth?: string }
+      }
+      const parsedShortcuts: Partial<GlobalShortcuts> = parsed.shortcuts ?? {}
       const merged = {
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
@@ -566,8 +582,18 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           ...(parsed.floatingBounds ?? {})
         },
         shortcuts: {
-          ...DEFAULT_GLOBAL_SHORTCUTS,
-          ...(parsed.shortcuts ?? {})
+          quickAnswer:
+            typeof parsedShortcuts.quickAnswer === 'string'
+              ? parsedShortcuts.quickAnswer
+              : DEFAULT_GLOBAL_SHORTCUTS.quickAnswer,
+          toggleFloating:
+            typeof parsedShortcuts.toggleFloating === 'string'
+              ? parsedShortcuts.toggleFloating
+              : DEFAULT_GLOBAL_SHORTCUTS.toggleFloating,
+          screenshotQa:
+            typeof parsedShortcuts.screenshotQa === 'string'
+              ? parsedShortcuts.screenshotQa
+              : DEFAULT_GLOBAL_SHORTCUTS.screenshotQa
         }
       }
       const result = AppSettingsSchema.safeParse(merged)
@@ -580,7 +606,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   function buildDesktopWindowState(settings = readSettings()): DesktopWindowState {
     return {
       mode: windowMode,
-      hidden: windowHidden,
       activeSessionId,
       contentProtectionEnabled: settings.contentProtectionEnabled,
       alwaysOnTop: settings.alwaysOnTop,
@@ -682,8 +707,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         },
         dashscope: {
           model:
-            parsed.dashscope?.model === 'fun-asr-realtime'
-              ? 'fun-asr-realtime'
+            typeof parsed.dashscope?.model === 'string' && parsed.dashscope.model.trim()
+              ? parsed.dashscope.model.trim()
               : DEFAULT_DASHSCOPE_ASR_MODEL,
           apiKeyMask:
             typeof parsed.dashscope?.apiKeyMask === 'string' ? parsed.dashscope.apiKeyMask : '',
@@ -745,7 +770,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           DEFAULT_TENCENT_ENGINE_MODEL
       },
       dashscope: {
-        model: parsed.dashscope?.model ?? meta.dashscope.model,
+        model: (parsed.dashscope?.model ?? meta.dashscope.model).trim() || DEFAULT_DASHSCOPE_ASR_MODEL,
         apiKey: dashscopeApiKey,
         vocabularyId: (parsed.dashscope?.vocabularyId ?? meta.dashscope.vocabularyId).trim()
       },
@@ -814,7 +839,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   function findSessionById(id: string): InterviewSession | null {
     const row = db
-      .prepare('SELECT * FROM interview_sessions WHERE id = ?')
+      .prepare(
+        `SELECT s.*,
+                (SELECT COUNT(*) FROM qa_records q WHERE q.session_id = s.id) AS qa_count
+         FROM interview_sessions s
+         WHERE s.id = ?`
+      )
       .get(id) as SessionRow | undefined
     return row ? mapSessionRow(row) : null
   }
@@ -990,6 +1020,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     const settings = readSettings()
+    const qualityTier = sampleAnswerQualityTier(settings.perfectionRate, random)
     const existingRecords = listQaRecords(session.id)
     const sequenceNo =
       existingRecords.length > 0
@@ -1018,7 +1049,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       imageDataUrl: normalizedImageDataUrl,
       resume: linkedResume,
       knowledgeBlocks: retrievedKnowledge.contextBlocks,
-      enableSkipGate: params.enableSkipGate
+      enableSkipGate: params.enableSkipGate,
+      qualityTier
     })
 
     const emitStart = (): void => {
@@ -1029,7 +1061,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         sequenceNo,
         questionText: params.questionText,
         triggerType: params.triggerType,
-        sourceBadges
+        sourceBadges,
+        qualityTier
       })
     }
 
@@ -1103,8 +1136,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       `INSERT INTO qa_records (
          id, session_id, sequence_no, question_text, trigger_type,
          image_path, brief_answer, detailed_answer, raw_answer,
-         source_badges_json, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         source_badges_json, quality_tier, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       recordId,
       session.id,
@@ -1116,6 +1149,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       finalSections.detailedAnswer,
       rawAnswer,
       JSON.stringify(sourceBadges),
+      qualityTier,
       nowIso
     )
 
@@ -1132,6 +1166,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       detailedAnswer: finalSections.detailedAnswer,
       rawAnswer,
       sourceBadges,
+      qualityTier,
       createdAt: nowIso
     }
 
@@ -1198,17 +1233,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     windowMode = validatedMode
-    windowHidden = false
     desktopHost.setWindowMode?.(windowMode)
     desktopHost.setWindowHidden?.(false)
-    const state = buildDesktopWindowState()
-    emitDesktopEvent({ type: 'windowState', state })
-    return state
-  }
-
-  function applyToggleHidden(): DesktopWindowState {
-    windowHidden = !windowHidden
-    desktopHost.setWindowHidden?.(windowHidden)
     const state = buildDesktopWindowState()
     emitDesktopEvent({ type: 'windowState', state })
     return state
@@ -1235,7 +1261,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     if (record) {
       triggerEngine.recordManualTrigger(
         session.id,
-        extracted.segmentIds[extracted.segmentIds.length - 1]
+        extracted.segmentIds[extracted.segmentIds.length - 1],
+        extracted.consumedInterim
       )
     }
     return record
@@ -1261,18 +1288,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     screenshotCaptureInFlight = true
-    const wasVisible = !windowHidden
     let capturedDataUrl: string
-    if (wasVisible) {
-      desktopHost.setWindowHidden?.(true)
-    }
+    desktopHost.setWindowHidden?.(true)
     try {
       const captured = await desktopHost.captureScreen()
       capturedDataUrl = captured.dataUrl
     } finally {
-      if (wasVisible) {
-        desktopHost.setWindowHidden?.(windowHidden)
-      }
+      desktopHost.setWindowHidden?.(false)
       screenshotCaptureInFlight = false
     }
 
@@ -1299,16 +1321,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   }
 
   function handleGlobalShortcut(action: ShortcutAction): void {
-    if (action === 'toggleStealth') {
-      applyToggleHidden()
-      emitDesktopEvent({
-        type: 'shortcutAction',
-        action: 'toggleStealth',
-        sessionId: resolveTargetSessionId()
-      })
-      return
-    }
-
     if (action === 'toggleFloating') {
       if (windowMode === 'floating') {
         applyWindowMode('main')
@@ -1364,14 +1376,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         sessionId: targetId
       })
       if (qaInFlightCount === 0) {
-        void performQuickAnswer(targetId).catch((err) => {
-          emitDesktopEvent({
-            type: 'shortcutAction',
-            action: 'quickAnswer',
-            sessionId: targetId,
-            message: err instanceof Error ? err.message : '快捷快答失败'
+        void performQuickAnswer(targetId)
+          .then((record) => {
+            if (!record) {
+              emitDesktopEvent({
+                type: 'shortcutAction',
+                action: 'quickAnswer',
+                sessionId: targetId,
+                message: '当前没有未答的新转写片段'
+              })
+            }
           })
-        })
+          .catch((err) => {
+            emitDesktopEvent({
+              type: 'shortcutAction',
+              action: 'quickAnswer',
+              sessionId: targetId,
+              message: err instanceof Error ? err.message : '快捷快答失败'
+            })
+          })
       }
       return
     }
@@ -1483,10 +1506,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return state
     },
 
-    toggleWindowHidden(): DesktopWindowState {
-      return applyToggleHidden()
-    },
-
     async triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null> {
       return performScreenshotQa(sessionId)
     },
@@ -1590,7 +1609,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
               : current.tencent.engineModelType
         },
         dashscope: {
-          model: parsed.dashscope?.model ?? current.dashscope.model,
+          model:
+            parsed.dashscope?.model !== undefined
+              ? parsed.dashscope.model.trim() || DEFAULT_DASHSCOPE_ASR_MODEL
+              : current.dashscope.model,
           apiKeyMask: nextDashscopeMask,
           vocabularyId:
             parsed.dashscope?.vocabularyId !== undefined
@@ -1648,7 +1670,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     listSessions(): InterviewSession[] {
       const rows = db
-        .prepare('SELECT * FROM interview_sessions ORDER BY updated_at DESC, created_at DESC')
+        .prepare(
+          `SELECT s.*,
+                  (SELECT COUNT(*) FROM qa_records q WHERE q.session_id = s.id) AS qa_count
+           FROM interview_sessions s
+           ORDER BY s.updated_at DESC, s.created_at DESC`
+        )
         .all() as unknown as SessionRow[]
       return rows.map(mapSessionRow)
     },
@@ -1843,6 +1870,49 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     async quickAnswer(sessionId: string): Promise<QaRecord | null> {
       return performQuickAnswer(sessionId)
+    },
+
+    deleteQaRecord(sessionId: string, qaRecordId: string): InterviewSessionDetail {
+      requireSessionById(sessionId)
+      const row = db
+        .prepare('SELECT * FROM qa_records WHERE id = ? AND session_id = ?')
+        .get(qaRecordId, sessionId) as QaRecordRow | undefined
+      if (!row) {
+        throw new Error(`Q&A record not found: ${qaRecordId}`)
+      }
+      db.prepare('DELETE FROM qa_records WHERE id = ? AND session_id = ?').run(qaRecordId, sessionId)
+      deleteSessionImageFile(attachmentsRootDir, row.image_path)
+      const nowIso = clock.now().toISOString()
+      db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, sessionId)
+      emitDesktopEvent({ type: 'sessionChanged', sessionId })
+      return {
+        session: requireSessionById(sessionId),
+        transcriptSegments: listTranscriptSegments(sessionId),
+        qaRecords: listQaRecords(sessionId)
+      }
+    },
+
+    deleteTranscriptSegment(sessionId: string, segmentId: string): InterviewSessionDetail {
+      requireSessionById(sessionId)
+      const row = db
+        .prepare('SELECT id FROM transcript_segments WHERE id = ? AND session_id = ?')
+        .get(segmentId, sessionId) as { id?: string } | undefined
+      if (!row) {
+        throw new Error(`Transcript segment not found: ${segmentId}`)
+      }
+      db.prepare('DELETE FROM transcript_segments WHERE id = ? AND session_id = ?').run(
+        segmentId,
+        sessionId
+      )
+      triggerEngine.removeSegment(segmentId)
+      const nowIso = clock.now().toISOString()
+      db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, sessionId)
+      emitDesktopEvent({ type: 'sessionChanged', sessionId })
+      return {
+        session: requireSessionById(sessionId),
+        transcriptSegments: listTranscriptSegments(sessionId),
+        qaRecords: listQaRecords(sessionId)
+      }
     },
 
     getActiveQaStream(): StreamingQaSnapshot | null {
