@@ -1,13 +1,8 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  computeQualityTierProbabilities,
-  DEFAULT_APP_SETTINGS,
-  sampleAnswerQualityTier,
-  type QaStreamEvent
-} from '@shared/domain'
+import { DEFAULT_APP_SETTINGS, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { buildQaMessages } from '../../src/main/core/prompt-builder'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
@@ -231,22 +226,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     core.close()
   })
 
-  it('computes 7:3 quality tier probabilities and samples perfect/flawed/rough deterministically across perfectionRate bounds', () => {
-    expect(computeQualityTierProbabilities(100)).toEqual({ perfect: 100, flawed: 0, rough: 0 })
-    expect(computeQualityTierProbabilities(50)).toEqual({ perfect: 50, flawed: 35, rough: 15 })
-    expect(computeQualityTierProbabilities(0)).toEqual({ perfect: 0, flawed: 70, rough: 30 })
-
-    expect(sampleAnswerQualityTier(100, () => 0.99)).toBe('perfect')
-    expect(sampleAnswerQualityTier(0, () => 0.0)).toBe('flawed')
-    expect(sampleAnswerQualityTier(0, () => 0.69)).toBe('flawed')
-    expect(sampleAnswerQualityTier(0, () => 0.71)).toBe('rough')
-    expect(sampleAnswerQualityTier(50, () => 0.49)).toBe('perfect')
-    expect(sampleAnswerQualityTier(50, () => 0.5)).toBe('flawed')
-    expect(sampleAnswerQualityTier(50, () => 0.84)).toBe('flawed')
-    expect(sampleAnswerQualityTier(50, () => 0.86)).toBe('rough')
-  })
-
-  it('builds orthogonal prompt blocks for answerMode × answerStyle × qualityTier without leaking unused custom prompt', () => {
+  it('builds prompt blocks for answerMode × answerStyle without leaking unused custom prompt', () => {
     const baseSession = {
       id: 's1',
       title: '测试会话',
@@ -263,100 +243,108 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       updatedAt: '2026-12-05T14:00:00.000Z'
     }
 
-    const colloquialFlawed = buildQaMessages({
+    const standardMessages = buildQaMessages({
       session: baseSession,
       recentQaRecords: [],
       settings: {
         ...DEFAULT_APP_SETTINGS,
         answerMode: 'standard',
-        answerStyle: 'colloquial',
-        customStylePrompt: '这段不应在口语化模式下注入'
+        answerStyle: 'default',
+        customStylePrompt: '这段不应在默认风格下注入'
       },
-      questionText: '说说 Redis 持久化',
-      qualityTier: 'flawed'
-    })[0].content as string
+      questionText: '说说 Redis 持久化'
+    })
+    const standardSystem = standardMessages[0].content as string
+    const standardUserTurn = standardMessages[standardMessages.length - 1].content as string
 
-    expect(colloquialFlawed).toContain('核心要点')
-    expect(colloquialFlawed).toContain('口语化')
-    expect(colloquialFlawed).toContain('瑕疵')
-    expect(colloquialFlawed).not.toContain('这段不应在口语化模式下注入')
+    expect(standardSystem).toContain('核心要点')
+    expect(standardSystem).toContain('要点A → 要点B → 要点C')
+    expect(standardSystem).toContain('口语要点')
+    expect(standardSystem).not.toContain('这段不应在默认风格下注入')
+    expect(standardUserTurn).toContain('本轮作答要求')
 
-    const bulletRough = buildQaMessages({
+    const fastMessages = buildQaMessages({
       session: baseSession,
       recentQaRecords: [],
       settings: {
         ...DEFAULT_APP_SETTINGS,
         answerMode: 'fast',
-        answerStyle: 'bullet'
+        answerStyle: 'default'
       },
-      questionText: '说说 Redis 持久化',
-      qualityTier: 'rough'
-    })[0].content as string
+      questionText: '说说 Redis 持久化'
+    })
+    const fastSystem = fastMessages[0].content as string
+    const fastUserTurn = fastMessages[fastMessages.length - 1].content as string
 
-    expect(bulletRough).toContain('极快极简')
-    expect(bulletRough).toContain('要点化')
-    expect(bulletRough).toContain('粗略')
-    expect(bulletRough).not.toContain('### 核心要点')
+    expect(fastSystem).toContain('极快极简')
+    expect(fastSystem).toContain('`1.`')
+    expect(fastSystem).not.toContain('### 核心要点')
+    expect(fastUserTurn).toContain('本轮作答要求')
+    expect(fastUserTurn).toContain('1. 2. 3.')
   })
 
-  it('samples, broadcasts, and persists qualityTier and answerStyle settings across restarts', async () => {
+  it('persists answerStyle across restarts', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const llmClient = new FakeLlmClient()
     const clock = new FakeClock('2026-12-05T14:00:00.000Z')
-    const rolls = [0.2, 0.85, 0.99]
-    let rollIdx = 0
 
     const core = createApplicationCore({
       dbPath,
-      ports: {
-        desktopHost,
-        llmClient,
-        clock,
-        random: () => rolls[rollIdx++] ?? 0.5
-      }
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateSettings({ answerStyle: 'custom' })
+    core.close()
+
+    const restarted = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
+    expect(restarted.getSettings().answerStyle).toBe('custom')
+    restarted.close()
+  })
+
+  it('writes full LLM context and response log files into llmDebugLogDir without leaking API keys', async () => {
+    const dbPath = createTempDbPath()
+    const logDir = join(mkdtempSync(join(tmpdir(), 'interview-assist-llm-logs-')), 'llm')
+    tempDirs.push(join(logDir, '..'))
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      llmDebugLogDir: logDir,
+      ports: { desktopHost, llmClient, clock }
     })
     core.updateLlmConfig({
       baseUrl: 'https://api.example.com/v1',
       model: 'gpt-4o-mini',
-      apiKey: 'sk-live-key-9999'
-    })
-    core.updateSettings({
-      answerStyle: 'bullet',
-      perfectionRate: 0
+      apiKey: 'sk-super-secret-do-not-log'
     })
 
-    const session = core.createSession({ title: '真实感测试' })
-    const events: QaStreamEvent[] = []
-    core.onQaStreamEvent((e) => events.push(e))
+    const session = core.createSession({
+      title: '调试日志测试',
+      company: 'Acme',
+      position: '前端架构师'
+    })
 
-    const flawedRecord = await core.askQuestion({
+    await core.askQuestion({
       sessionId: session.id,
-      questionText: '第一题'
+      questionText: '说说浏览器的渲染流程'
     })
-    expect(flawedRecord.qualityTier).toBe('flawed')
-    expect(events.find((e) => e.type === 'start')?.qualityTier).toBe('flawed')
 
-    const roughRecord = await core.askQuestion({
-      sessionId: session.id,
-      questionText: '第二题'
-    })
-    expect(roughRecord.qualityTier).toBe('rough')
+    const files = readdirSync(logDir)
+    expect(files).toHaveLength(1)
+    expect(files[0]).toMatch(/_q01_.*\.md$/)
 
-    core.updateSettings({ perfectionRate: 100 })
-    const perfectRecord = await core.askQuestion({
-      sessionId: session.id,
-      questionText: '第三题'
-    })
-    expect(perfectRecord.qualityTier).toBe('perfect')
+    const logContent = readFileSync(join(logDir, files[0]), 'utf-8')
+    expect(logContent).toContain('调试日志测试')
+    expect(logContent).toContain('gpt-4o-mini')
+    expect(logContent).toContain('role: system')
+    expect(logContent).toContain('Acme')
+    expect(logContent).toContain('role: user')
+    expect(logContent).toContain('说说浏览器的渲染流程')
+    expect(logContent).toContain('## Response (done)')
+    expect(logContent).not.toContain('sk-super-secret-do-not-log')
 
     core.close()
-
-    const restarted = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
-    expect(restarted.getSettings().answerStyle).toBe('bullet')
-    expect(restarted.getSettings().perfectionRate).toBe(100)
-    const detail = restarted.getSessionDetail(session.id)
-    expect(detail?.qaRecords.map((r) => r.qualityTier)).toEqual(['flawed', 'rough', 'perfect'])
-    restarted.close()
   })
 })

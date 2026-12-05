@@ -152,15 +152,6 @@ export interface TranscriptSegment {
   createdAt: string
 }
 
-export const AnswerQualityTierSchema = z.enum(['perfect', 'flawed', 'rough'])
-export type AnswerQualityTier = z.infer<typeof AnswerQualityTierSchema>
-
-export const ANSWER_QUALITY_TIER_LABEL: Record<AnswerQualityTier, string> = {
-  perfect: '完美',
-  flawed: '瑕疵',
-  rough: '粗略'
-}
-
 export interface QaRecord {
   id: string
   sessionId: string
@@ -172,7 +163,6 @@ export interface QaRecord {
   detailedAnswer: string
   rawAnswer: string
   sourceBadges: string[]
-  qualityTier: AnswerQualityTier | null
   createdAt: string
 }
 
@@ -185,44 +175,8 @@ export interface InterviewSessionDetail {
 export const AnswerModeSchema = z.enum(['fast', 'standard'])
 export type AnswerMode = z.infer<typeof AnswerModeSchema>
 
-export const AnswerStyleSchema = z.enum(['colloquial', 'bullet', 'custom'])
+export const AnswerStyleSchema = z.enum(['default', 'custom'])
 export type AnswerStyle = z.infer<typeof AnswerStyleSchema>
-
-export const MIN_PERFECTION_RATE = 0
-export const MAX_PERFECTION_RATE = 100
-export const DEFAULT_PERFECTION_RATE = 50
-
-export function computeQualityTierProbabilities(perfectionRate: number): {
-  perfect: number
-  flawed: number
-  rough: number
-} {
-  const clamped = Math.min(MAX_PERFECTION_RATE, Math.max(MIN_PERFECTION_RATE, Math.round(perfectionRate)))
-  const remaining = MAX_PERFECTION_RATE - clamped
-  const flawed = Math.round(remaining * 0.7)
-  const rough = remaining - flawed
-  return {
-    perfect: clamped,
-    flawed,
-    rough
-  }
-}
-
-export function sampleAnswerQualityTier(
-  perfectionRate: number,
-  random: () => number = Math.random
-): AnswerQualityTier {
-  const clamped = Math.min(MAX_PERFECTION_RATE, Math.max(MIN_PERFECTION_RATE, perfectionRate))
-  if (clamped >= MAX_PERFECTION_RATE) return 'perfect'
-
-  const perfectProb = clamped / 100
-  const flawedProb = (1 - perfectProb) * 0.7
-  const roll = Math.min(0.9999999999, Math.max(0, random()))
-
-  if (roll < perfectProb) return 'perfect'
-  if (roll < perfectProb + flawedProb) return 'flawed'
-  return 'rough'
-}
 
 export const MIN_SILENCE_TIMEOUT_MS = 1200
 export const MAX_SILENCE_TIMEOUT_MS = 3000
@@ -298,7 +252,6 @@ export interface StreamingQaSnapshot {
   questionText: string
   triggerType: QaTriggerType
   sourceBadges: string[]
-  qualityTier: AnswerQualityTier | null
   rawAnswer: string
   briefAnswer: string
   detailedAnswer: string
@@ -321,7 +274,6 @@ export const AppSettingsSchema = z.object({
   shortcuts: GlobalShortcutsSchema,
   answerMode: AnswerModeSchema,
   answerStyle: AnswerStyleSchema,
-  perfectionRate: z.number().int().min(MIN_PERFECTION_RATE).max(MAX_PERFECTION_RATE),
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
   transcribeMyVoice: z.boolean(),
@@ -346,8 +298,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   floatingBounds: { ...DEFAULT_FLOATING_BOUNDS },
   shortcuts: { ...DEFAULT_GLOBAL_SHORTCUTS },
   answerMode: 'standard',
-  answerStyle: 'colloquial',
-  perfectionRate: DEFAULT_PERFECTION_RATE,
+  answerStyle: 'default',
   customStylePrompt: '',
   answerFontSize: 15,
   transcribeMyVoice: false,
@@ -463,7 +414,6 @@ export type QaStreamEvent =
       questionText: string
       triggerType: QaTriggerType
       sourceBadges: string[]
-      qualityTier: AnswerQualityTier | null
     }
   | {
       type: 'delta'

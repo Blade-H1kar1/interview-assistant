@@ -90,7 +90,7 @@ export function SessionFormDialog({
       <DialogContent className="max-h-[88vh] max-w-xl overflow-y-auto">
         <DialogTitle>{mode === 'create' ? '新建面试会话' : '编辑面试会话'}</DialogTitle>
         <DialogDescription>
-          岗位上下文、关联简历与挂载知识库均可留空；配置后将在面试问答时自动注入背景参考。
+          岗位上下文、关联简历与挂载知识库均可留空；配置后将在面试问答时自动注入背景参考
         </DialogDescription>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
@@ -254,7 +254,7 @@ export function SessionFormDialog({
               </label>
               {knowledgeBases.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-muted)]">
-                  暂无知识库，可前往左侧「知识库」模块创建并导入知识文档。
+                  暂无知识库，可前往左侧「知识库」模块创建并导入知识文档
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">

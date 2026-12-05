@@ -310,8 +310,10 @@ app.whenReady().then(() => {
   desktopHost.setFloatingWindowFactory(createFloatingWindow)
 
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
+  const isDevMode = Boolean(process.env['ELECTRON_RENDERER_URL'])
   core = createApplicationCore({
     dbPath,
+    llmDebugLogDir: isDevMode ? join(process.cwd(), 'logs', 'llm') : undefined,
     ports: { desktopHost, llmClient, asrProvider, documentParser }
   })
 

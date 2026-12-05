@@ -28,7 +28,6 @@ import {
 } from '@shared/domain'
 import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
-import { QualityTierBadge } from '@renderer/components/qa/QualityTierBadge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Slider } from '@renderer/components/ui/slider'
@@ -87,7 +86,6 @@ function FloatingQaBody({
             <Volume2 className="h-3.5 w-3.5" />
             <span>面试官 · 第 {displayQa.sequenceNo} 题</span>
           </span>
-          {displayQa.qualityTier && <QualityTierBadge tier={displayQa.qualityTier} size="xs" />}
           {showingStreaming && (
             <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
               <Loader2 className="h-3 w-3 animate-spin" />
@@ -579,8 +577,8 @@ export function FloatingOverlayView({
                 </div>
                 <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                   {isCapturingThisSession
-                    ? `正在实时监听，可按 ${settings.shortcuts.quickAnswer || 'Alt+Q'} 或点击顶部闪电按钮立即生成回答。`
-                    : '点击顶部「点击开始监听」开启实时转写，或按快捷快答发起解答。'}
+                    ? `正在实时监听，可按 ${settings.shortcuts.quickAnswer || 'Alt+Q'} 或点击顶部闪电按钮立即生成回答`
+                    : '点击顶部「点击开始监听」开启实时转写，或按快捷快答发起解答'}
                 </p>
               </div>
             </div>

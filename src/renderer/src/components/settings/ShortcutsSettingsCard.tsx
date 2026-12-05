@@ -142,7 +142,7 @@ export function ShortcutsSettingsCard({
             <span>全局快捷键</span>
           </h2>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            即使客户端处于后台或悬浮模式也能随时触发；点击按键框后直接按下组合键即可修改并即时生效。
+            即使客户端处于后台或悬浮模式也能随时触发；点击按键框后直接按下组合键即可修改并即时生效
           </p>
         </div>
 

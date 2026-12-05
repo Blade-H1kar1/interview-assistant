@@ -122,7 +122,7 @@ export function ResumesView({
         <div>
           <h1 className="text-lg font-semibold text-[var(--text-primary)]">我的简历</h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            支持导入 PDF / Markdown 文件或手动粘贴文本；每场面试会话可关联 0 或 1 份简历，删改不影响历史问答记录。
+            支持导入 PDF / Markdown 文件或手动粘贴文本；每场面试会话可关联 0 或 1 份简历，删改不影响历史问答记录
           </p>
         </div>
 
@@ -148,7 +148,7 @@ export function ResumesView({
           <div className="flex-1 overflow-y-auto p-2.5">
             {resumes.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无简历。点击右上角导入 PDF / Markdown，或直接粘贴纯文本创建。
+                暂无简历，点击右上角导入 PDF / Markdown 或直接粘贴纯文本创建
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -208,7 +208,7 @@ export function ResumesView({
                   尚未选择或创建简历
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  导入 PDF 或 Markdown 后，系统会在本机提取纯文本供你核对与二次编辑；在面试会话中关联后，每次提问会自动全量注入简历背景。
+                  导入 PDF 或 Markdown 后，系统会在本机提取纯文本供你核对与二次编辑；在面试会话中关联后，每次提问会自动全量注入简历背景
                 </p>
               </div>
             </div>
@@ -290,7 +290,7 @@ export function ResumesView({
                     {draftContent.trim() ? (
                       <MarkdownContent content={draftContent} fontSize={14} />
                     ) : (
-                      <p className="text-xs text-[var(--text-muted)]">暂无内容，点击右上角「编辑」补充简历。</p>
+                      <p className="text-xs text-[var(--text-muted)]">暂无内容，点击右上角「编辑」补充简历</p>
                     )}
                   </div>
                 ) : (
@@ -315,7 +315,7 @@ export function ResumesView({
         <DialogContent className="max-w-xl">
           <DialogTitle>新建文本简历</DialogTitle>
           <DialogDescription>
-            直接粘贴或编写纯文本简历，保存后即可在面试会话中按需关联。
+            直接粘贴或编写纯文本简历，保存后即可在面试会话中按需关联
           </DialogDescription>
           <form onSubmit={handleCreateManual} className="mt-4 space-y-3.5">
             <div>
@@ -365,7 +365,7 @@ export function ResumesView({
         <AlertDialogContent>
           <AlertDialogTitle>删除简历</AlertDialogTitle>
           <AlertDialogDescription>
-            确定要删除简历「{deletingResume?.title}」吗？历史面试会话中已保存的问答记录与来源徽章不会受到影响。
+            确定要删除简历「{deletingResume?.title}」吗？历史面试会话中已保存的问答记录与来源徽章不会受到影响
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>

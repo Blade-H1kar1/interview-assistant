@@ -236,8 +236,7 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
       screenshotQa: 'Alt+S'
     })
     expect('toggleStealth' in settings.shortcuts).toBe(false)
-    expect(settings.answerStyle).toBe('colloquial')
-    expect(settings.perfectionRate).toBe(50)
+    expect(settings.answerStyle).toBe('default')
     core.close()
   })
 

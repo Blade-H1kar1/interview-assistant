@@ -1,0 +1,111 @@
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AnswerMode, AnswerStyle, QaTriggerType } from '@shared/domain'
+import type { LlmChatMessage } from './ports'
+
+export interface LlmRequestLogParams {
+  logDir: string
+  timestamp: Date
+  requestId: string
+  sessionId: string
+  sessionTitle: string
+  sequenceNo: number
+  triggerType: QaTriggerType
+  baseUrl: string
+  model: string
+  answerMode: AnswerMode
+  answerStyle: AnswerStyle
+  enableSkipGate: boolean
+  sourceBadges: string[]
+  messages: LlmChatMessage[]
+}
+
+function formatFileTimestamp(date: Date): string {
+  const pad = (n: number, len = 2): string => String(n).padStart(len, '0')
+  return [
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+    `${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}-${pad(date.getMilliseconds(), 3)}`
+  ].join('_')
+}
+
+function formatMessageContent(content: LlmChatMessage['content']): string {
+  if (typeof content === 'string') {
+    return content
+  }
+  return content
+    .map((part) => {
+      if (part.type === 'text') {
+        return part.text
+      }
+      const url = part.image_url.url
+      const mimeMatch = /^data:([^;]+);base64,/.exec(url)
+      const mime = mimeMatch ? mimeMatch[1] : 'image'
+      return `[image_url: ${mime}, length=${url.length} chars]`
+    })
+    .join('\n\n')
+}
+
+export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
+  try {
+    mkdirSync(params.logDir, { recursive: true })
+    const shortId = params.requestId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'req'
+    const seq = String(params.sequenceNo).padStart(2, '0')
+    const fileName = `${formatFileTimestamp(params.timestamp)}_q${seq}_${shortId}.md`
+    const filePath = join(params.logDir, fileName)
+
+    const metaLines = [
+      `# LLM Request Log — 第 ${params.sequenceNo} 题`,
+      '',
+      '## Metadata',
+      `- timestamp: ${params.timestamp.toISOString()}`,
+      `- requestId: ${params.requestId}`,
+      `- sessionId: ${params.sessionId}`,
+      `- sessionTitle: ${params.sessionTitle}`,
+      `- triggerType: ${params.triggerType}`,
+      `- baseUrl: ${params.baseUrl}`,
+      `- model: ${params.model}`,
+      `- answerMode: ${params.answerMode}`,
+      `- answerStyle: ${params.answerStyle}`,
+      `- enableSkipGate: ${String(params.enableSkipGate)}`,
+      `- sourceBadges: ${params.sourceBadges.length > 0 ? params.sourceBadges.join(' | ') : '(none)'}`,
+      `- messageCount: ${params.messages.length}`,
+      '',
+      '## Messages'
+    ]
+
+    const messageBlocks = params.messages.map((msg, index) => {
+      return [
+        `### [${index + 1}] role: ${msg.role}`,
+        '',
+        formatMessageContent(msg.content),
+        ''
+      ].join('\n')
+    })
+
+    writeFileSync(filePath, `${metaLines.join('\n')}\n\n${messageBlocks.join('\n')}`, 'utf-8')
+    return filePath
+  } catch {
+    return null
+  }
+}
+
+export function appendLlmResponseLog(
+  filePath: string | null,
+  result: { status: 'done'; rawAnswer: string } | { status: 'skipped' } | { status: 'error'; message: string }
+): void {
+  if (!filePath) return
+  try {
+    const lines = ['---', '', `## Response (${result.status})`, '']
+    if (result.status === 'done') {
+      lines.push(result.rawAnswer)
+    } else if (result.status === 'skipped') {
+      lines.push('[SKIP] 单麦门控判定无新提问，已静默跳过。')
+    } else {
+      lines.push(`Error: ${result.message}`)
+    }
+    lines.push('')
+    appendFileSync(filePath, `\n${lines.join('\n')}`, 'utf-8')
+  } catch {
+    // Never break Q&A flow on debug log failure
+  }
+}

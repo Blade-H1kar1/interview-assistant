@@ -622,7 +622,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           questionText: event.questionText,
           triggerType: event.triggerType,
           sourceBadges: event.sourceBadges,
-          qualityTier: event.qualityTier,
           rawAnswer: '',
           briefAnswer: '',
           detailedAnswer: ''

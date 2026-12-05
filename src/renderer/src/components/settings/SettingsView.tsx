@@ -115,7 +115,7 @@ export function SettingsView({
       <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-5">
         <h1 className="text-lg font-semibold text-[var(--text-primary)]">设置</h1>
         <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-          所有偏好与加密密钥均仅保存在本机，无需登录账号。
+          所有偏好与加密密钥均仅保存在本机，无需登录账号
         </p>
       </header>
 
@@ -129,7 +129,7 @@ export function SettingsView({
                   大模型配置（OpenAI 兼容）
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  支持 OpenAI、DeepSeek、通义千问、豆包或本地 Ollama；API Key 经 Windows 系统安全存储加密。
+                  支持 OpenAI、DeepSeek、通义千问、豆包或本地 Ollama；API Key 经 Windows 系统安全存储加密
                 </p>
               </div>
               {llmConfig.hasApiKey ? (
@@ -269,7 +269,7 @@ export function SettingsView({
           <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">界面主题</h2>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              默认采用柔和纸白浅色阅读器风格，可一键切换为冷静暗色主题。
+              默认采用柔和纸白浅色阅读器风格，可一键切换为冷静暗色主题
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
@@ -313,7 +313,7 @@ export function SettingsView({
           <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">桌面隐身与窗口</h2>
             <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              控制 Windows 防共享屏幕保护与窗口置顶状态，也可在左下角快捷栏随时切换。
+              控制 Windows 防共享屏幕保护与窗口置顶状态，也可在左下角快捷栏随时切换
             </p>
 
             <div className="mt-4 divide-y divide-[var(--border-subtle)]">
@@ -323,7 +323,7 @@ export function SettingsView({
                     防共享屏幕与截图自动隐身
                   </div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                    默认开启。开启后本机可见，但在共享屏幕和第三方截图中对外部不可见。
+                    默认开启，开启后本机可见，但在共享屏幕和第三方截图中对外部不可见
                   </div>
                 </div>
                 <Switch
@@ -339,7 +339,7 @@ export function SettingsView({
                 <div>
                   <div className="text-sm font-medium text-[var(--text-primary)]">窗口置顶</div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                    将主窗口保持在其他应用窗口之上，便于面试时快速扫读。
+                    将主窗口保持在其他应用窗口之上，便于面试时快速扫读
                   </div>
                 </div>
                 <Switch
@@ -356,7 +356,7 @@ export function SettingsView({
                       悬浮模式窗口透明度
                     </div>
                     <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      调节悬浮模式窗口的不透明度并自动记住，也可在悬浮窗顶部快捷栏实时微调。
+                      调节悬浮模式窗口的不透明度并自动记住，也可在悬浮窗顶部快捷栏实时微调
                     </div>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-medium text-[var(--text-primary)]">

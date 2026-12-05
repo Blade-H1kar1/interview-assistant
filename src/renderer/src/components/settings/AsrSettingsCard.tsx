@@ -137,7 +137,7 @@ export function AsrSettingsCard({
             实时语音识别配置（ASR）
           </h2>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            支持腾讯云实时语音识别与阿里云百炼 DashScope 实时语音识别自由切换，密钥本地加密存储。
+            支持腾讯云实时语音识别与阿里云百炼 DashScope 实时语音识别自由切换，密钥本地加密存储
           </p>
         </div>
         {currentHasSecret ? (

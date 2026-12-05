@@ -44,7 +44,7 @@ export function MarkdownExportPopover({
         <div className="space-y-1">
           <div className="text-xs font-semibold text-[var(--text-primary)]">导出面试复盘笔记</div>
           <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            将岗位上下文、按题号整理的问答记录与参考来源导出为本地 Markdown 文件。
+            将岗位上下文、按题号整理的问答记录与参考来源导出为本地 Markdown 文件
           </p>
         </div>
 

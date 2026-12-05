@@ -131,8 +131,8 @@ export function App(): React.JSX.Element {
               请在 Electron 桌面窗口中使用
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-              未检测到桌面端 Preload IPC 桥接（window.interviewAssist）。请查看任务栏中已启动的
-              Interview Assist 桌面客户端窗口，而不是在普通浏览器中直接打开 localhost 页面。
+              未检测到桌面端 Preload IPC 桥接（window.interviewAssist），请查看任务栏中已启动的
+              Interview Assist 桌面客户端窗口，而不是在普通浏览器中直接打开 localhost 页面
             </p>
           </div>
         </div>

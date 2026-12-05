@@ -209,7 +209,7 @@ export function KnowledgeBasesView({
         <div>
           <h1 className="text-lg font-semibold text-[var(--text-primary)]">知识库</h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            按主题分组管理个人备考与项目知识文档；总字数 ≤ 4000 字直注，超过 4000 字自动启用本地 SQLite FTS5/BM25 毫秒级检索。
+            按主题分组管理个人备考与项目知识文档；总字数 ≤ 4000 字直注，超过 4000 字自动启用本地 SQLite FTS5/BM25 毫秒级检索
           </p>
         </div>
 
@@ -229,7 +229,7 @@ export function KnowledgeBasesView({
           <div className="flex-1 overflow-y-auto p-2.5">
             {knowledgeBases.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无知识库。可按技术栈或项目主题创建多个知识库分组。
+                暂无知识库，可按技术栈或项目主题创建多个知识库分组
               </div>
             ) : (
               <div className="space-y-1.5">
@@ -308,7 +308,7 @@ export function KnowledgeBasesView({
                 创建你的第一个知识库
               </h2>
               <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                将八股文笔记、项目架构复盘、高频题解导入不同主题知识库；在面试会话中可按需挂载 0 至多个知识库。
+                将八股文笔记、项目架构复盘、高频题解导入不同主题知识库；在面试会话中可按需挂载 0 至多个知识库
               </p>
               <Button variant="primary" className="mt-4" onClick={openCreateKbModal}>
                 <FolderPlus className="h-4 w-4" />
@@ -368,7 +368,7 @@ export function KnowledgeBasesView({
                 <div className="flex-1 overflow-y-auto p-2">
                   {docs.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                      该知识库尚无知识文档，点击上方按钮导入 PDF / Markdown 或手动编写条目。
+                      该知识库尚无知识文档，点击上方按钮导入 PDF / Markdown 或手动编写条目
                     </div>
                   ) : (
                     <div className="space-y-1">
@@ -498,7 +498,7 @@ export function KnowledgeBasesView({
                           <MarkdownContent content={draftContent} fontSize={14} />
                         ) : (
                           <p className="text-xs text-[var(--text-muted)]">
-                            暂无内容，点击右上角「编辑」补充文档。
+                            暂无内容，点击右上角「编辑」补充文档
                           </p>
                         )}
                       </div>
@@ -531,7 +531,7 @@ export function KnowledgeBasesView({
         <DialogContent className="max-w-md">
           <DialogTitle>{kbModalMode === 'create' ? '新建知识库' : '编辑知识库'}</DialogTitle>
           <DialogDescription>
-            按技术方向或项目主题分组组织知识文档，便于在不同面试会话中按需挂载。
+            按技术方向或项目主题分组组织知识文档，便于在不同面试会话中按需挂载
           </DialogDescription>
           <form onSubmit={handleSubmitKb} className="mt-4 space-y-3.5">
             <div>
@@ -572,7 +572,7 @@ export function KnowledgeBasesView({
         <DialogContent className="max-w-xl">
           <DialogTitle>手动新建知识文档</DialogTitle>
           <DialogDescription>
-            保存至「{selectedKb?.name}」，入库时自动按标题与自然段切块并写入本地 FTS5 索引。
+            保存至「{selectedKb?.name}」，入库时自动按标题与自然段切块并写入本地 FTS5 索引
           </DialogDescription>
           <form onSubmit={handleCreateDoc} className="mt-4 space-y-3.5">
             <div>
@@ -618,7 +618,7 @@ export function KnowledgeBasesView({
         <AlertDialogContent>
           <AlertDialogTitle>删除知识库</AlertDialogTitle>
           <AlertDialogDescription>
-            确定要删除知识库「{deletingKb?.name}」及其全部知识文档吗？历史面试会话中已保存的问答记录与来源徽章不会受到影响。
+            确定要删除知识库「{deletingKb?.name}」及其全部知识文档吗？历史面试会话中已保存的问答记录与来源徽章不会受到影响
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>
@@ -650,7 +650,7 @@ export function KnowledgeBasesView({
         <AlertDialogContent>
           <AlertDialogTitle>删除知识文档</AlertDialogTitle>
           <AlertDialogDescription>
-            确定要删除知识文档「{deletingDoc?.title}」吗？历史面试会话中已保存的问答记录不受影响。
+            确定要删除知识文档「{deletingDoc?.title}」吗？历史面试会话中已保存的问答记录不受影响
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>

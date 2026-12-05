@@ -62,7 +62,7 @@ export function TriggerPolicySettingsCard({
         触发策略
       </h2>
       <p className="mt-1 text-xs text-[var(--text-secondary)]">
-        手动快答与单条转写片段「快答」始终可用；可按需独立开关或组合「触发词触发」与「停顿自动触发」。
+        手动快答与单条转写片段「快答」始终可用；可按需独立开关或组合「触发词触发」与「停顿自动触发」
       </p>
 
       <div className="mt-4 divide-y divide-[var(--border-subtle)]">
@@ -72,7 +72,7 @@ export function TriggerPolicySettingsCard({
             <div>
               <div className="text-sm font-medium text-[var(--text-primary)]">触发词触发</div>
               <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                识别到自定义口语触发词时自动剥离该词并抓取紧邻其前的未答问题。双路模式下开启将自动启用麦克风转写通道。
+                识别到自定义口语触发词时自动剥离该词并抓取紧邻其前的未答问题；双路模式下开启将自动启用麦克风转写通道
               </div>
             </div>
             <Switch
@@ -102,7 +102,7 @@ export function TriggerPolicySettingsCard({
             <div className="flex flex-wrap gap-1.5">
               {settings.triggerPhrases.length === 0 ? (
                 <span className="text-xs text-[var(--text-muted)]">
-                  暂未添加触发词，请在下方输入并添加。
+                  暂未添加触发词，请在下方输入并添加
                 </span>
               ) : (
                 settings.triggerPhrases.map((phrase) => (
@@ -158,7 +158,7 @@ export function TriggerPolicySettingsCard({
               <div className="text-sm font-medium text-[var(--text-primary)]">停顿自动触发</div>
               <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
                 双路模式下仅监听面试官通道停顿，候选人作答停顿绝不误触发；单麦模式下结合本地提问过滤与大模型
-                [SKIP] 静默门控防止误覆盖。
+                [SKIP] 静默门控防止误覆盖
               </div>
             </div>
             <Switch
@@ -228,7 +228,7 @@ export function TriggerPolicySettingsCard({
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
             <span>
               单麦混音模式开启停顿自动触发时，系统会自动启用本地提问特征过滤与大模型 [SKIP]
-              静默门控：判定无新提问时静默跳过，不会覆盖当前答案。
+              静默门控：判定无新提问时静默跳过，不会覆盖当前答案
             </span>
           </div>
         </div>

@@ -1,13 +1,6 @@
 import * as React from 'react'
-import { Layers, ListChecks, MessageCircle, Sparkles, Wand2, Zap } from 'lucide-react'
-import {
-  computeQualityTierProbabilities,
-  MAX_PERFECTION_RATE,
-  MIN_PERFECTION_RATE,
-  type AnswerMode,
-  type AnswerStyle,
-  type AppSettings
-} from '@shared/domain'
+import { Layers, MessageCircle, Wand2, Zap } from 'lucide-react'
+import type { AnswerMode, AnswerStyle, AppSettings } from '@shared/domain'
 import { TriggerPolicySettingsCard } from '@renderer/components/settings/TriggerPolicySettingsCard'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -36,13 +29,13 @@ const ANSWER_MODES: Array<{
   {
     id: 'standard',
     title: '标准',
-    desc: '先出核心要点快速开口，再展开原理、权衡与项目细节。',
+    desc: '先出核心要点，再展开细节',
     icon: Layers
   },
   {
     id: 'fast',
     title: '快速',
-    desc: '不分段一段直出核心结论与依据，适合快节奏追问。',
+    desc: '直出要点，适合快节奏追问',
     icon: Zap
   }
 ]
@@ -54,21 +47,15 @@ const ANSWER_STYLES: Array<{
   icon: React.ComponentType<{ className?: string }>
 }> = [
   {
-    id: 'colloquial',
-    title: '口语化',
-    desc: '真人现场口语表达，自然过渡、去书面腔。',
+    id: 'default',
+    title: '默认（口语要点）',
+    desc: '大白话口语与清晰要点融合，扫一眼就能直接开口',
     icon: MessageCircle
-  },
-  {
-    id: 'bullet',
-    title: '要点化',
-    desc: '提词卡式结构化分点，关键词加粗易扫读。',
-    icon: ListChecks
   },
   {
     id: 'custom',
     title: '自定义',
-    desc: '使用下方自定义风格提示词控制输出口吻。',
+    desc: '使用下方自定义风格提示词控制输出口吻与结构',
     icon: Wand2
   }
 ]
@@ -93,15 +80,13 @@ export function AnswerPreferencesDialog({
     }
   }
 
-  const qualityProbabilities = computeQualityTierProbabilities(settings.perfectionRate)
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[86vh] max-w-2xl flex-col overflow-hidden p-0">
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-6 py-4">
           <DialogTitle>答题设置</DialogTitle>
           <DialogDescription>
-            统一配置回答模式、回答风格、真实感完美率、阅读字号与触发策略；所有修改即时持久化生效。
+            统一配置回答模式、回答风格、阅读字号与触发策略；所有修改即时持久化生效
           </DialogDescription>
         </div>
 
@@ -141,7 +126,7 @@ export function AnswerPreferencesDialog({
           {/* 2. Answer Style */}
           <section className="space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-primary)]">回答风格</div>
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 gap-2.5">
               {ANSWER_STYLES.map((style) => {
                 const Icon = style.icon
                 const selected = settings.answerStyle === style.id
@@ -179,54 +164,13 @@ export function AnswerPreferencesDialog({
                   value={stylePrompt}
                   onChange={(e) => setStylePrompt(e.target.value)}
                   onBlur={handleSavePrompt}
-                  placeholder="例如：优先用 STAR 法则组织项目经历，代码题先给复杂度分析再给核心实现。"
+                  placeholder="例如：优先用 STAR 法则组织项目经历，代码题先给复杂度分析再给核心实现"
                 />
               </div>
             )}
           </section>
 
-          {/* 3. Perfection Rate */}
-          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>真实感完美率</span>
-              </div>
-              <span className="font-mono text-xs font-semibold text-[var(--accent)]">
-                {settings.perfectionRate}%
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              每次提问按概率随机抽选「完美 / 瑕疵 / 粗略」档位，适度舍弃细枝末节以避免像背稿或读 AI。
-            </p>
-            <div className="mt-3">
-              <Slider
-                aria-label="真实感完美率"
-                min={MIN_PERFECTION_RATE}
-                max={MAX_PERFECTION_RATE}
-                step={1}
-                value={[settings.perfectionRate]}
-                onValueChange={([value]) => {
-                  if (typeof value === 'number') {
-                    void onUpdateSettings({ perfectionRate: value })
-                  }
-                }}
-              />
-            </div>
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="rounded-full bg-[var(--status-active-bg)] px-2 py-0.5 font-medium text-[var(--status-active-text)]">
-                完美 {qualityProbabilities.perfect}%
-              </span>
-              <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)]">
-                瑕疵 {qualityProbabilities.flawed}%
-              </span>
-              <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-medium text-[var(--text-secondary)]">
-                粗略 {qualityProbabilities.rough}%
-              </span>
-            </div>
-          </section>
-
-          {/* 4. Font Size */}
+          {/* 3. Font Size */}
           <section>
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-semibold text-[var(--text-primary)]">答题区字号</span>

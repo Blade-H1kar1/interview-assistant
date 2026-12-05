@@ -18,7 +18,6 @@ import {
   WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
-  sampleAnswerQualityTier,
   UpdateAppSettingsInputSchema,
   UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
@@ -26,7 +25,6 @@ import {
   UpdateKnowledgeDocumentInputSchema,
   UpdateLlmConfigInputSchema,
   UpdateResumeInputSchema,
-  type AnswerQualityTier,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -88,6 +86,7 @@ import {
   retrieveKnowledgeContext
 } from './knowledge-retrieval'
 import { formatSessionMarkdown, sanitizeMarkdownFileName } from './markdown-exporter'
+import { appendLlmResponseLog, writeLlmRequestLog } from './llm-debug-logger'
 import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
 import {
   buildQaMessages,
@@ -100,6 +99,7 @@ import { TriggerEngine } from './trigger-engine'
 export interface CreateApplicationCoreOptions {
   dbPath: string
   attachmentsDir?: string
+  llmDebugLogDir?: string
   ports: ExternalPorts
 }
 
@@ -229,7 +229,6 @@ interface QaRecordRow {
   detailed_answer: string
   raw_answer: string
   source_badges_json: string
-  quality_tier: AnswerQualityTier | null
   created_at: string
 }
 
@@ -313,11 +312,6 @@ function mapTranscriptRow(row: TranscriptRow): TranscriptSegment {
   }
 }
 
-function parseQualityTier(raw: string | null | undefined): AnswerQualityTier | null {
-  if (raw === 'perfect' || raw === 'flawed' || raw === 'rough') return raw
-  return null
-}
-
 function mapQaRecordRow(row: QaRecordRow): QaRecord {
   return {
     id: row.id,
@@ -330,7 +324,6 @@ function mapQaRecordRow(row: QaRecordRow): QaRecord {
     detailedAnswer: row.detailed_answer,
     rawAnswer: row.raw_answer,
     sourceBadges: parseJsonStringArray(row.source_badges_json),
-    qualityTier: parseQualityTier(row.quality_tier),
     createdAt: row.created_at
   }
 }
@@ -483,10 +476,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   const attachmentsRootDir =
     options.attachmentsDir ??
     (options.dbPath !== ':memory:' ? join(dirname(options.dbPath), 'attachments') : null)
+  const llmDebugLogDir = options.llmDebugLogDir ?? null
   const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
-  const random = options.ports.random ?? Math.random
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
@@ -511,7 +504,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         questionText: event.questionText,
         triggerType: event.triggerType,
         sourceBadges: [...event.sourceBadges],
-        qualityTier: event.qualityTier,
         rawAnswer: '',
         briefAnswer: '',
         detailedAnswer: ''
@@ -571,12 +563,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     try {
       const parsed = JSON.parse(raw) as Partial<AppSettings> & {
+        answerStyle?: string
         shortcuts?: Partial<GlobalShortcuts> & { toggleStealth?: string }
       }
       const parsedShortcuts: Partial<GlobalShortcuts> = parsed.shortcuts ?? {}
+      const normalizedAnswerStyle = parsed.answerStyle === 'custom' ? 'custom' : 'default'
       const merged = {
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
+        answerStyle: normalizedAnswerStyle,
         floatingBounds: {
           ...DEFAULT_FLOATING_BOUNDS,
           ...(parsed.floatingBounds ?? {})
@@ -1020,7 +1015,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     const settings = readSettings()
-    const qualityTier = sampleAnswerQualityTier(settings.perfectionRate, random)
     const existingRecords = listQaRecords(session.id)
     const sequenceNo =
       existingRecords.length > 0
@@ -1049,9 +1043,27 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       imageDataUrl: normalizedImageDataUrl,
       resume: linkedResume,
       knowledgeBlocks: retrievedKnowledge.contextBlocks,
-      enableSkipGate: params.enableSkipGate,
-      qualityTier
+      enableSkipGate: params.enableSkipGate
     })
+
+    const debugLogFilePath = llmDebugLogDir
+      ? writeLlmRequestLog({
+          logDir: llmDebugLogDir,
+          timestamp: clock.now(),
+          requestId,
+          sessionId: session.id,
+          sessionTitle: session.title,
+          sequenceNo,
+          triggerType: params.triggerType,
+          baseUrl: config.baseUrl,
+          model: config.model,
+          answerMode: settings.answerMode,
+          answerStyle: settings.answerStyle,
+          enableSkipGate: params.enableSkipGate,
+          sourceBadges,
+          messages
+        })
+      : null
 
     const emitStart = (): void => {
       emitQaEvent({
@@ -1061,8 +1073,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         sequenceNo,
         questionText: params.questionText,
         triggerType: params.triggerType,
-        sourceBadges,
-        qualityTier
+        sourceBadges
       })
     }
 
@@ -1101,14 +1112,18 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
       const finalized = streamController.finalize(streamedResult)
       if (finalized === null) {
+        appendLlmResponseLog(debugLogFilePath, { status: 'skipped' })
         return null
       }
       rawAnswer = finalized
+      appendLlmResponseLog(debugLogFilePath, { status: 'done', rawAnswer })
     } catch (err) {
       if (streamController.skipped) {
+        appendLlmResponseLog(debugLogFilePath, { status: 'skipped' })
         return null
       }
       const message = err instanceof Error ? err.message : '大模型请求失败'
+      appendLlmResponseLog(debugLogFilePath, { status: 'error', message })
       emitQaEvent({
         type: 'error',
         requestId,
@@ -1136,8 +1151,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       `INSERT INTO qa_records (
          id, session_id, sequence_no, question_text, trigger_type,
          image_path, brief_answer, detailed_answer, raw_answer,
-         source_badges_json, quality_tier, created_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         source_badges_json, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       recordId,
       session.id,
@@ -1149,7 +1164,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       finalSections.detailedAnswer,
       rawAnswer,
       JSON.stringify(sourceBadges),
-      qualityTier,
       nowIso
     )
 
@@ -1166,7 +1180,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       detailedAnswer: finalSections.detailedAnswer,
       rawAnswer,
       sourceBadges,
-      qualityTier,
       createdAt: nowIso
     }
 

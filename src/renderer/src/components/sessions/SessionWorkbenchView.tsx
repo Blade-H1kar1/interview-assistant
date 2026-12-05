@@ -51,7 +51,6 @@ import {
 import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { AnswerPreferencesDialog } from '@renderer/components/qa/AnswerPreferencesDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
-import { QualityTierBadge } from '@renderer/components/qa/QualityTierBadge'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
@@ -549,7 +548,7 @@ export function SessionWorkbenchView({
           <div ref={questionListScrollRef} className="flex-1 overflow-y-auto p-2">
             {qaRecords.length === 0 && !activeStreaming ? (
               <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无问答记录。触发提问后将在此列出全部题目，点击即可快速切换回看。
+                暂无问答记录，触发提问后将在此列出全部题目，点击即可快速切换回看
               </div>
             ) : (
               <div className="space-y-1">
@@ -579,9 +578,6 @@ export function SessionWorkbenchView({
                           >
                             #{record.sequenceNo}
                           </span>
-                          {record.qualityTier && (
-                            <QualityTierBadge tier={record.qualityTier} size="xs" />
-                          )}
                         </div>
                         <p className="mt-1 line-clamp-2 text-xs leading-snug text-[var(--text-primary)]">
                           {record.questionText}
@@ -609,9 +605,6 @@ export function SessionWorkbenchView({
                     <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent)]">
                       <Loader2 className="h-3 w-3 animate-spin shrink-0" />
                       <span>#{activeStreaming.sequenceNo}</span>
-                      {activeStreaming.qualityTier && (
-                        <QualityTierBadge tier={activeStreaming.qualityTier} size="xs" />
-                      )}
                     </div>
                     <p className="mt-1 line-clamp-2 text-xs leading-snug text-[var(--text-primary)]">
                       {activeStreaming.questionText}
@@ -681,8 +674,8 @@ export function SessionWorkbenchView({
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                   {isActive
-                    ? '开启顶部实时监听，或在右下角输入面试官的问题与贴图发送后，此处将以清晰阅读器排版流式输出回答。'
-                    : '当前处于复盘态，已持久化保存本场面试会话的岗位上下文、转写片段与问答记录。'}
+                    ? '开启顶部实时监听，或在右下角输入面试官的问题与贴图发送后，此处将以清晰阅读器排版流式输出回答'
+                    : '当前处于复盘态，已持久化保存本场面试会话的岗位上下文、转写片段与问答记录'}
                 </p>
               </div>
             ) : (
@@ -691,9 +684,6 @@ export function SessionWorkbenchView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Badge tone="accent">第 {displayQa.sequenceNo} 题</Badge>
-                      {displayQa.qualityTier && (
-                        <QualityTierBadge tier={displayQa.qualityTier} size="sm" />
-                      )}
                       {showingStreaming && (
                         <Badge tone="active">
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -729,9 +719,6 @@ export function SessionWorkbenchView({
 
                 {displayQa.briefAnswer ? (
                   <div className="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 p-5">
-                    <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--accent)]">
-                      核心要点
-                    </div>
                     <MarkdownContent
                       content={displayQa.briefAnswer}
                       fontSize={settings.answerFontSize}
@@ -805,8 +792,8 @@ export function SessionWorkbenchView({
               <div className="space-y-3 rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-secondary)]">
                 <p>
                   {isActive
-                    ? '点击顶部「开始监听」启动实时语音转写，转写片段将按时间轴持续追加并标注说话人（面试官 / 我 / 未区分）。原始音频仅驻留内存，绝不落盘。'
-                    : '当前面试会话暂无保存的转写片段。点击右上角「继续面试」可随时恢复实时辅助。'}
+                    ? '点击顶部「开始监听」启动实时语音转写，转写片段将按时间轴持续追加并标注说话人（面试官 / 我 / 未区分）；原始音频仅驻留内存，绝不落盘'
+                    : '当前面试会话暂无保存的转写片段，点击右上角「继续面试」可随时恢复实时辅助'}
                 </p>
                 {isActive && !asrReady && (
                   <Button variant="secondary" size="sm" onClick={onOpenSettings}>

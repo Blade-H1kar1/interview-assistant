@@ -1,6 +1,6 @@
 import type {
   AnswerMode,
-  AnswerQualityTier,
+  AnswerStyle,
   AppSettings,
   InterviewSession,
   QaRecord
@@ -61,12 +61,27 @@ function buildJobContextBlock(session: InterviewSession): string {
   return `【当前面试岗位上下文】\n${lines.join('\n')}`
 }
 
+const ANSWER_STYLE_LABEL: Record<AnswerStyle, string> = {
+  default: '口语要点',
+  custom: '自定义'
+}
+
 function buildFormatInstruction(settings: AppSettings): string {
   if (settings.answerMode === 'fast') {
-    return [
+    const lines = [
       '【输出模式：极快极简】',
-      '请以最短篇幅直接给出最核心结论与 2–3 个关键词/依据，不要分小节、不要寒暄铺垫、不要展开冗长背景，力求求职者一眼扫完即可脱口而出。'
-    ].join('\n')
+      '直接按 `1.`、`2.`、`3.` 编号分点输出 2–3 条高密度大白话（总字数严格控制在 60–100 字以内），每条一句话讲清因果，扫一眼就能直接开口。',
+      '要求：不分小节、不寒暄铺垫、不用生硬书面术语、不举扩展例子、不补充题目未问的延伸知识点。'
+    ]
+    if (settings.answerStyle !== 'custom') {
+      lines.push(
+        '【输出示范（仅模仿排版、长度与大白话口吻，切勿照搬示例内容）】',
+        '1. Hash 不能范围查询。',
+        '2. 红黑树是二叉树，数据多层数就高，IO 次数一多就非常慢。',
+        '3. B+ 树只存索引不存数据，数据多也就 3 到 4 层，IO 次数少；并且是双向链表，范围、排序查询非常快。'
+      )
+    }
+    return lines.join('\n')
   }
 
   const customOverrideHint =
@@ -74,24 +89,29 @@ function buildFormatInstruction(settings: AppSettings): string {
       ? '（若下方自定义风格提示词另行约定了输出结构，则优先遵循自定义结构。）'
       : ''
 
-  return [
+  const lines = [
     `【输出模式：标准（核心要点 + 展开详述）】${customOverrideHint}`,
     '请严格按以下两段 Markdown 结构输出：',
     '### 核心要点',
-    '用 2–4 条简洁要点给出可以直接脱口而出的核心结论。',
+    '给出一行逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住主干。',
     '### 展开详述',
-    '围绕核心结论展开原理、细节、权衡或项目实践；涉及代码或对比时可使用代码块或表格。'
-  ].join('\n')
+    '按 `1.`、`2.`、`3.` 编号分点用精炼大白话展开原理、关键对比或工程实践（2–4 条，总字数约 150–220 字，绝不写成冗长百科全书）；涉及代码或对比时可按需使用代码块或表格。'
+  ]
+  if (settings.answerStyle !== 'custom') {
+    lines.push(
+      '【输出示范（仅模仿排版、长度与大白话口吻，切勿照搬示例内容）】',
+      '### 核心要点',
+      'Hash 不能范围查 → 红黑树太高磁盘 IO 多 → B+ 树矮胖 + 叶子链表扫范围快',
+      '### 展开详述',
+      '1. Hash 虽然等值查很快，但不支持范围查询和排序。',
+      '2. 红黑树是二叉树，千万级数据下树高有二十多层，查一次要几十次磁盘 IO，太慢了。',
+      '3. B+ 树的非叶子节点只存索引不存数据，单个节点能存上千个指针，所以树特别“矮胖”，千万级数据也只要 3 到 4 层，最多三四次 IO 就能查到；而且所有数据都在叶子节点并连成双向链表，范围查询和排序直接顺着链表扫就行。'
+    )
+  }
+  return lines.join('\n')
 }
 
 function buildStyleInstruction(settings: AppSettings): string {
-  if (settings.answerStyle === 'bullet') {
-    return [
-      '【回答风格：要点化】',
-      '请采用提词卡式结构化分点表达：关键词加粗、分层短句、结论先行，减少冗长过渡词，方便求职者在面试时快速扫读并自行组织口语。'
-    ].join('\n')
-  }
-
   if (settings.answerStyle === 'custom') {
     const customPrompt = settings.customStylePrompt.trim()
     if (!customPrompt) return ''
@@ -99,29 +119,26 @@ function buildStyleInstruction(settings: AppSettings): string {
   }
 
   return [
-    '【回答风格：口语化】',
-    '请以真人面试现场第一人称自然口语表达：句式简短自然、带适度口语过渡，去掉书面腔、总分总八股文感和“综上所述”等 AI 模板措辞，让求职者照着读也不会显得像背稿。'
+    '【回答风格：口语要点】',
+    '用真人面试现场会直接说出口的大白话表达（如“数据多层数就高，IO 次数一多就非常慢”），去掉“扇出大、树高偏大、综上所述”这类书面腔和 AI 模板词；同时每条编号直给硬核因果要点，兼顾口语自然度与扫读效率。'
   ].join('\n')
 }
 
-function buildQualityTierInstruction(qualityTier: AnswerQualityTier | undefined): string {
-  if (!qualityTier || qualityTier === 'perfect') {
-    return [
-      '【真实感档位：完美】',
-      '请给出完整、准确、逻辑严密的回答，清晰覆盖核心原理、关键细节与工程权衡。'
-    ].join('\n')
-  }
+function buildPerTurnDirective(settings: AppSettings): string {
+  const modeLabel =
+    settings.answerMode === 'fast'
+      ? '极快极简（按 1. 2. 3. 输出 2–3 条大白话，总字数 60–100 字，不写关键词标题、不分小节、不举例不延伸）'
+      : '标准（### 核心要点 放「要点A → 要点B → 要点C」 + ### 展开详述 按 1. 2. 3. 精炼口语要点展开，约 150–220 字）'
 
-  if (qualityTier === 'flawed') {
-    return [
-      '【真实感档位：瑕疵】',
-      '请保持真人现场应答的自然取舍：准确答出核心思路与主要结论，但主动略去次要边界条件、冷门参数和繁琐的细枝末节，不必强求面面俱到与完美闭环，可适度保留现场思考的自然留白感。'
-    ].join('\n')
-  }
+  const styleLine =
+    settings.answerStyle === 'custom'
+      ? `- 回答风格：${ANSWER_STYLE_LABEL.custom}（严格遵循 system 中的自定义风格提示词）`
+      : `- 回答风格：${ANSWER_STYLE_LABEL.default}（大白话 + 硬核因果，去书面腔）`
 
   return [
-    '【真实感档位：粗略】',
-    '请模拟真人被突然追问时的粗略作答：只抓住大方向、核心直觉与最关键的 1–2 个点，大幅精简底层实现细节与延伸展开，篇幅克制、坦诚务实，避免堆砌教科书式细节。'
+    '【本轮作答要求（若与前序历史回答的风格或篇幅不同，务必以本轮为准，禁止沿用历史排版）】',
+    `- 输出模式：${modeLabel}`,
+    styleLine
   ].join('\n')
 }
 
@@ -143,7 +160,6 @@ export function buildQaMessages(params: {
   resume?: { title: string; content: string } | null
   knowledgeBlocks?: string[]
   enableSkipGate?: boolean
-  qualityTier?: AnswerQualityTier
 }): LlmChatMessage[] {
   const {
     session,
@@ -153,8 +169,7 @@ export function buildQaMessages(params: {
     imageDataUrl,
     resume,
     knowledgeBlocks = [],
-    enableSkipGate = false,
-    qualityTier
+    enableSkipGate = false
   } = params
 
   const resumeBlock =
@@ -175,7 +190,6 @@ export function buildQaMessages(params: {
     knowledgeBlock,
     buildFormatInstruction(settings),
     buildStyleInstruction(settings),
-    buildQualityTierInstruction(qualityTier),
     enableSkipGate ? buildSkipGateInstruction() : ''
   ].filter(Boolean)
 
@@ -191,16 +205,18 @@ export function buildQaMessages(params: {
   }
 
   const trimmedQuestion = questionText.trim()
+  const perTurnDirective = buildPerTurnDirective(settings)
+  const userTextWithDirective = `${trimmedQuestion}\n\n${perTurnDirective}`
   if (imageDataUrl) {
     messages.push({
       role: 'user',
       content: [
-        { type: 'text', text: trimmedQuestion },
+        { type: 'text', text: userTextWithDirective },
         { type: 'image_url', image_url: { url: imageDataUrl } }
       ]
     })
   } else {
-    messages.push({ role: 'user', content: trimmedQuestion })
+    messages.push({ role: 'user', content: userTextWithDirective })
   }
   return messages
 }

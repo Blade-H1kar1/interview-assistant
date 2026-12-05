@@ -72,7 +72,7 @@ export function SessionListView({
         <div>
           <h1 className="text-lg font-semibold text-[var(--text-primary)]">面试会话</h1>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            所有面试会话仅保存在本机 SQLite，支持随时结束复盘与续面。
+            所有面试会话仅保存在本机 SQLite，支持随时结束复盘与续面
           </p>
         </div>
 
@@ -93,7 +93,7 @@ export function SessionListView({
           <div className="mx-auto mt-16 max-w-md rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">尚无面试会话</h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-              面对突发电话或临时面试，可直接点击「零配置秒开面试」立即进入实时工作台；也可以提前填写岗位上下文创建面试会话。
+              面对突发电话或临时面试，可直接点击「零配置秒开面试」立即进入实时工作台；也可以提前填写岗位上下文创建面试会话
             </p>
             <div className="mt-5 flex justify-center gap-2.5">
               <Button variant="secondary" disabled={busy} onClick={() => setCreateOpen(true)}>
@@ -239,7 +239,7 @@ export function SessionListView({
         <AlertDialogContent>
           <AlertDialogTitle>删除面试会话</AlertDialogTitle>
           <AlertDialogDescription>
-            确定要永久删除「{deletingSession?.title}」及其关联的转写片段与问答记录吗？该操作不可撤销。
+            确定要永久删除「{deletingSession?.title}」及其关联的转写片段与问答记录吗？该操作不可撤销
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>

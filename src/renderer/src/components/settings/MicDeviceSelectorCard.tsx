@@ -71,7 +71,7 @@ export function MicDeviceSelectorCard({
         <div>
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">麦克风输入设备</h2>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            选择采集「我」通道（或单麦模式）使用的麦克风设备；切换后如正在监听将即时生效，拔出设备时自动回退至系统默认。
+            选择采集「我」通道（或单麦模式）使用的麦克风设备；切换后如正在监听将即时生效，拔出设备时自动回退至系统默认
           </p>
         </div>
         <Button
@@ -140,7 +140,7 @@ export function MicDeviceSelectorCard({
 
               {devices.length === 0 && (
                 <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
-                  未检测到其他独立麦克风设备，点击「刷新设备」可重新扫描。
+                  未检测到其他独立麦克风设备，点击「刷新设备」可重新扫描
                 </div>
               )}
             </div>
