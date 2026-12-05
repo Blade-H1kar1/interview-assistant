@@ -83,14 +83,10 @@ html.floating-window #root {
   background-color: transparent !important;
 }
 
-/* Refined editorial list marker accent inside floating overlay answer card */
+/* Accent list marker inside floating overlay answer card */
 .floating-qa-markdown ol > li::marker {
-  color: #b45a3c;
+  color: var(--accent);
   font-weight: 600;
-}
-
-.dark .floating-qa-markdown ol > li::marker {
-  color: #e08d6d;
 }
 
 /* Reader-friendly Markdown & highlight.js styling */

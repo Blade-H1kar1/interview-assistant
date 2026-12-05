@@ -78,7 +78,7 @@ function FloatingQaBody({
       {/* Question Header */}
       <div className="shrink-0 px-5 pt-4 pb-3">
         <div className="flex items-center gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[#b45a3c] dark:text-[#e08d6d]">
+          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)]">
             <Volume2 className="h-3.5 w-3.5" />
             <span>面试官 · 第 {displayQa.sequenceNo} 题</span>
           </span>
@@ -106,7 +106,7 @@ function FloatingQaBody({
             {displayQa.sourceBadges.map((badge) => (
               <span
                 key={badge}
-                className="inline-flex items-center gap-1 rounded-md bg-[#f9ede8] px-2 py-0.5 text-[11px] font-medium text-[#b45a3c] dark:bg-[#33221c] dark:text-[#e6a489]"
+                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
               >
                 <FileText className="h-3 w-3 shrink-0" />
                 <span>{badge}</span>
@@ -264,7 +264,7 @@ export function FloatingOverlayView({
               className={cn(
                 'h-2 w-2 rounded-full',
                 isCapturingThisSession
-                  ? 'bg-[#16a34a] animate-pulse'
+                  ? 'bg-[var(--status-active-text)] animate-pulse'
                   : 'bg-[var(--text-muted)]/60'
               )}
             />
@@ -272,7 +272,7 @@ export function FloatingOverlayView({
           <span
             className={cn(
               isCapturingThisSession
-                ? 'text-[#15803d] dark:text-[#6cd6a0]'
+                ? 'text-[var(--status-active-text)]'
                 : 'text-[var(--text-secondary)]'
             )}
           >
@@ -394,7 +394,7 @@ export function FloatingOverlayView({
               disabled={busy}
               onClick={() => void onEndSession(session.id)}
               title="结束面试并回到主窗口复盘"
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#1a1d24] px-3 py-1 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-[#e8edf4] dark:text-[#12161d] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--text-primary)] px-3 py-1 text-xs font-medium text-[var(--bg-surface)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <span className="h-2 w-2 rounded-[2px] bg-current" />
               <span>结束</span>
