@@ -3,6 +3,7 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_ASR_CONFIG,
   DEFAULT_AUDIO_CAPTURE_STATUS,
+  DEFAULT_DESKTOP_WINDOW_STATE,
   DEFAULT_LLM_CONFIG,
   type AppSettings,
   type AskQuestionInput,
@@ -14,6 +15,8 @@ import {
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
+  type DesktopEvent,
+  type DesktopWindowState,
   type InterviewSession,
   type InterviewSessionDetail,
   type KnowledgeBase,
@@ -22,9 +25,9 @@ import {
   type LlmConnectionTestResult,
   type NavSection,
   type QaStreamEvent,
-  type QaTriggerType,
   type Resume,
   type Speaker,
+  type StreamingQaSnapshot,
   type TranscriptStreamEvent,
   type UpdateAppSettingsInput,
   type UpdateAsrConfigInput,
@@ -32,9 +35,34 @@ import {
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
-  type UpdateResumeInput
+  type UpdateResumeInput,
+  type WindowMode
 } from '@shared/domain'
 import { rendererAudioCapture } from '@renderer/lib/audio-capture'
+
+export function isFloatingOverlayWindow(): boolean {
+  if (typeof window === 'undefined') return false
+  return new URLSearchParams(window.location.search).get('window') === 'floating'
+}
+
+async function syncMainWindowAudioCapture(
+  status: AudioCaptureStatus,
+  micDeviceId: string
+): Promise<void> {
+  if (isFloatingOverlayWindow()) return
+  await rendererAudioCapture.sync(
+    status.active,
+    status.captureMode,
+    status.transcribeMyVoice,
+    (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
+    micDeviceId
+  )
+}
+
+function stopMainWindowAudioCapture(): void {
+  if (isFloatingOverlayWindow()) return
+  rendererAudioCapture.stopAll()
+}
 
 export interface InterimTranscriptState {
   sessionId: string
@@ -45,24 +73,16 @@ export interface InterimTranscriptState {
   endMs: number
 }
 
-export interface StreamingQaState {
-  requestId: string
-  sessionId: string
-  sequenceNo: number
-  questionText: string
-  triggerType: QaTriggerType
-  sourceBadges: string[]
-  rawAnswer: string
-  briefAnswer: string
-  detailedAnswer: string
-}
+export type StreamingQaState = StreamingQaSnapshot
 
 interface AppState {
   initialized: boolean
   busy: boolean
   error: string | null
+  shortcutNotice: string | null
   activeNav: NavSection
   settings: AppSettings
+  desktopWindowState: DesktopWindowState
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   audioCaptureStatus: AudioCaptureStatus
@@ -76,7 +96,12 @@ interface AppState {
   bootstrap: () => Promise<void>
   setActiveNav: (nav: NavSection) => void
   clearError: () => void
+  clearShortcutNotice: () => void
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
+  setWindowMode: (mode: WindowMode, sessionId?: string) => Promise<void>
+  toggleWindowHidden: () => Promise<void>
+  triggerScreenshotQa: (sessionId?: string) => Promise<void>
+  handleDesktopEvent: (event: DesktopEvent) => void
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
@@ -155,8 +180,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   busy: false,
   error: null,
+  shortcutNotice: null,
   activeNav: 'interviews',
   settings: DEFAULT_APP_SETTINGS,
+  desktopWindowState: DEFAULT_DESKTOP_WINDOW_STATE,
   llmConfig: DEFAULT_LLM_CONFIG,
   asrConfig: DEFAULT_ASR_CONFIG,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
@@ -171,22 +198,44 @@ export const useAppStore = create<AppState>((set, get) => ({
   bootstrap: async () => {
     try {
       set({ busy: true, error: null })
-      const [settings, llmConfig, asrConfig, audioCaptureStatus, sessions, resumes, knowledgeBases] =
-        await Promise.all([
-          window.interviewAssist.getSettings(),
-          window.interviewAssist.getLlmConfig(),
-          window.interviewAssist.getAsrConfig(),
-          window.interviewAssist.getAudioCaptureStatus(),
-          window.interviewAssist.listSessions(),
-          window.interviewAssist.listResumes(),
-          window.interviewAssist.listKnowledgeBases()
-        ])
-      set({
+      const [
         settings,
+        desktopWindowState,
         llmConfig,
         asrConfig,
         audioCaptureStatus,
+        activeQaStream,
         sessions,
+        resumes,
+        knowledgeBases
+      ] = await Promise.all([
+        window.interviewAssist.getSettings(),
+        window.interviewAssist.getDesktopWindowState(),
+        window.interviewAssist.getLlmConfig(),
+        window.interviewAssist.getAsrConfig(),
+        window.interviewAssist.getAudioCaptureStatus(),
+        window.interviewAssist.getActiveQaStream(),
+        window.interviewAssist.listSessions(),
+        window.interviewAssist.listResumes(),
+        window.interviewAssist.listKnowledgeBases()
+      ])
+
+      const targetSessionId =
+        desktopWindowState.activeSessionId ?? audioCaptureStatus.sessionId ?? null
+      const activeSessionDetail =
+        targetSessionId && (isFloatingOverlayWindow() || audioCaptureStatus.active)
+          ? await window.interviewAssist.getSessionDetail(targetSessionId)
+          : null
+
+      set({
+        settings,
+        desktopWindowState,
+        llmConfig,
+        asrConfig,
+        audioCaptureStatus,
+        streamingQa: activeQaStream,
+        sessions,
+        activeSessionDetail,
         resumes,
         knowledgeBases,
         initialized: true,
@@ -205,6 +254,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ error: null })
   },
 
+  clearShortcutNotice: () => {
+    set({ shortcutNotice: null })
+  },
+
   updateSettings: async (patch) => {
     try {
       set({ error: null })
@@ -213,17 +266,76 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.micDeviceId !== undefined) {
         const status = get().audioCaptureStatus
         if (status.active) {
-          await rendererAudioCapture.sync(
-            status.active,
-            status.captureMode,
-            status.transcribeMyVoice,
-            (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
-            settings.micDeviceId
-          )
+          await syncMainWindowAudioCapture(status, settings.micDeviceId)
         }
       }
     } catch (err) {
       set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  setWindowMode: async (mode, sessionId) => {
+    try {
+      set({ error: null })
+      const desktopWindowState = await window.interviewAssist.setWindowMode(mode, sessionId)
+      set({ desktopWindowState })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  toggleWindowHidden: async () => {
+    try {
+      set({ error: null })
+      const desktopWindowState = await window.interviewAssist.toggleWindowHidden()
+      set({ desktopWindowState })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  triggerScreenshotQa: async (sessionId) => {
+    try {
+      set({ error: null })
+      await window.interviewAssist.triggerScreenshotQa(sessionId)
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  handleDesktopEvent: (event) => {
+    if (event.type === 'windowState') {
+      set({ desktopWindowState: event.state })
+      const nextSessionId = event.state.activeSessionId
+      const currentSessionId = get().activeSessionDetail?.session.id ?? null
+      if (isFloatingOverlayWindow() && nextSessionId && nextSessionId !== currentSessionId) {
+        void window.interviewAssist.getSessionDetail(nextSessionId).then((detail) => {
+          set({ activeSessionDetail: detail })
+        })
+      }
+      return
+    }
+
+    if (event.type === 'settingsChanged') {
+      set({ settings: event.settings })
+      return
+    }
+
+    if (event.type === 'sessionChanged') {
+      void window.interviewAssist.listSessions().then((sessions) => {
+        set({ sessions })
+      })
+      const current = get().activeSessionDetail
+      if (current && current.session.id === event.sessionId) {
+        void window.interviewAssist.getSessionDetail(event.sessionId).then((detail) => {
+          set({ activeSessionDetail: detail })
+        })
+      }
+      return
+    }
+
+    if (event.type === 'shortcutAction' && event.message) {
+      set({ shortcutNotice: event.message })
     }
   },
 
@@ -264,15 +376,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const status = await window.interviewAssist.startAudioCapture(sessionId)
       set({ audioCaptureStatus: status, interimTranscripts: {} })
-      await rendererAudioCapture.sync(
-        status.active,
-        status.captureMode,
-        status.transcribeMyVoice,
-        (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
-        get().settings.micDeviceId
-      )
+      await syncMainWindowAudioCapture(status, get().settings.micDeviceId)
     } catch (err) {
-      rendererAudioCapture.stopAll()
+      stopMainWindowAudioCapture()
       await window.interviewAssist.stopAudioCapture().catch(() => {})
       set({
         audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
@@ -283,7 +389,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   stopAudioCapture: async () => {
-    rendererAudioCapture.stopAll()
+    stopMainWindowAudioCapture()
     try {
       const status = await window.interviewAssist.stopAudioCapture()
       set({ audioCaptureStatus: status, interimTranscripts: {} })
@@ -302,17 +408,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         audioCaptureStatus: event.status,
         ...(event.status.active ? {} : { interimTranscripts: {} })
       })
-      void rendererAudioCapture
-        .sync(
-          event.status.active,
-          event.status.captureMode,
-          event.status.transcribeMyVoice,
-          (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
-          get().settings.micDeviceId
-        )
-        .catch((err) => {
-          set({ error: formatErrorMessage(err) })
-        })
+      void syncMainWindowAudioCapture(event.status, get().settings.micDeviceId).catch((err) => {
+        set({ error: formatErrorMessage(err) })
+      })
       return
     }
 
@@ -365,9 +463,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   openSession: async (id) => {
     try {
       set({ busy: true, error: null })
-      const detail = await window.interviewAssist.getSessionDetail(id)
+      const [detail, desktopWindowState] = await Promise.all([
+        window.interviewAssist.getSessionDetail(id),
+        window.interviewAssist.setActiveSession(id)
+      ])
       set({
         activeSessionDetail: detail,
+        desktopWindowState,
         activeNav: 'interviews',
         busy: false
       })
@@ -378,19 +480,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   closeSession: () => {
     set({ activeSessionDetail: null })
+    void window.interviewAssist.setActiveSession(null)
   },
 
   createSession: async (input) => {
     set({ busy: true, error: null })
     try {
       const created = await window.interviewAssist.createSession(input)
-      const [sessions, detail] = await Promise.all([
+      const [sessions, detail, desktopWindowState] = await Promise.all([
         window.interviewAssist.listSessions(),
-        window.interviewAssist.getSessionDetail(created.id)
+        window.interviewAssist.getSessionDetail(created.id),
+        window.interviewAssist.setActiveSession(created.id)
       ])
       set({
         sessions,
         activeSessionDetail: detail,
+        desktopWindowState,
         activeNav: 'interviews',
         busy: false
       })

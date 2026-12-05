@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { useAppStore } from '@renderer/store/use-app-store'
+import { isFloatingOverlayWindow, useAppStore } from '@renderer/store/use-app-store'
+import { FloatingOverlayView } from '@renderer/components/floating/FloatingOverlayView'
 import { AppSidebar } from '@renderer/components/layout/AppSidebar'
 import { KnowledgeBasesView } from '@renderer/components/knowledge/KnowledgeBasesView'
 import { ResumesView } from '@renderer/components/resumes/ResumesView'
@@ -8,12 +9,15 @@ import { SessionWorkbenchView } from '@renderer/components/sessions/SessionWorkb
 import { SettingsView } from '@renderer/components/settings/SettingsView'
 
 export function App(): React.JSX.Element {
+  const isFloating = React.useMemo(() => isFloatingOverlayWindow(), [])
   const {
     initialized,
     busy,
     error,
+    shortcutNotice,
     activeNav,
     settings,
+    desktopWindowState,
     llmConfig,
     asrConfig,
     audioCaptureStatus,
@@ -27,7 +31,11 @@ export function App(): React.JSX.Element {
     bootstrap,
     setActiveNav,
     clearError,
+    clearShortcutNotice,
     updateSettings,
+    setWindowMode,
+    triggerScreenshotQa,
+    handleDesktopEvent,
     updateLlmConfig,
     testLlmConnection,
     updateAsrConfig,
@@ -75,9 +83,40 @@ export function App(): React.JSX.Element {
   }, [handleTranscriptStreamEvent])
 
   React.useEffect(() => {
+    if (!window.interviewAssist) return
+    return window.interviewAssist.onDesktopEvent(handleDesktopEvent)
+  }, [handleDesktopEvent])
+
+  React.useEffect(() => {
     const root = document.documentElement
     root.classList.toggle('dark', settings.theme === 'dark')
   }, [settings.theme])
+
+  if (isFloating) {
+    return (
+      <FloatingOverlayView
+        detail={activeSessionDetail}
+        settings={settings}
+        llmConfig={llmConfig}
+        asrConfig={asrConfig}
+        audioCaptureStatus={audioCaptureStatus}
+        interimTranscripts={interimTranscripts}
+        streamingQa={streamingQa}
+        busy={busy}
+        error={error}
+        shortcutNotice={shortcutNotice}
+        onClearError={clearError}
+        onClearShortcutNotice={clearShortcutNotice}
+        onReturnToMain={() => setWindowMode('main')}
+        onEndSession={endSession}
+        onQuickAnswer={quickAnswer}
+        onScreenshotQa={triggerScreenshotQa}
+        onStartAudioCapture={startAudioCapture}
+        onStopAudioCapture={stopAudioCapture}
+        onUpdateSettings={updateSettings}
+      />
+    )
+  }
 
   function renderMainContent(): React.JSX.Element {
     if (!window.interviewAssist) {
@@ -126,6 +165,7 @@ export function App(): React.JSX.Element {
             onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
             onQuickAnswer={quickAnswer}
+            onEnterFloatingMode={(sessionId) => setWindowMode('floating', sessionId)}
             onStartAudioCapture={startAudioCapture}
             onStopAudioCapture={stopAudioCapture}
           />
@@ -185,6 +225,7 @@ export function App(): React.JSX.Element {
     return (
       <SettingsView
         settings={settings}
+        desktopWindowState={desktopWindowState}
         llmConfig={llmConfig}
         asrConfig={asrConfig}
         onUpdateSettings={updateSettings}
@@ -221,6 +262,18 @@ export function App(): React.JSX.Element {
               className="font-medium underline cursor-pointer"
             >
               关闭
+            </button>
+          </div>
+        )}
+        {shortcutNotice && (
+          <div className="flex items-center justify-between border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-5 py-2 text-xs text-[var(--accent)]">
+            <span>{shortcutNotice}</span>
+            <button
+              type="button"
+              onClick={clearShortcutNotice}
+              className="font-medium underline cursor-pointer"
+            >
+              知道了
             </button>
           </div>
         )}

@@ -13,6 +13,7 @@ import {
   MessageSquareText,
   Mic,
   MicOff,
+  PictureInPicture2,
   Play,
   Radio,
   Send,
@@ -68,6 +69,7 @@ interface SessionWorkbenchViewProps {
   onResumeSession: (id: string) => Promise<void>
   onAskQuestion: (input: AskQuestionInput) => Promise<void>
   onQuickAnswer: (sessionId: string) => Promise<void>
+  onEnterFloatingMode: (sessionId: string) => Promise<void>
   onStartAudioCapture: (sessionId: string) => Promise<void>
   onStopAudioCapture: () => Promise<void>
 }
@@ -110,6 +112,7 @@ export function SessionWorkbenchView({
   onResumeSession,
   onAskQuestion,
   onQuickAnswer,
+  onEnterFloatingMode,
   onStartAudioCapture,
   onStopAudioCapture
 }: SessionWorkbenchViewProps): React.JSX.Element {
@@ -302,6 +305,18 @@ export function SessionWorkbenchView({
                 <Radio className="h-3.5 w-3.5" />
               )}
               <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
+            </Button>
+          )}
+
+          {isActive && (
+            <Button
+              variant="secondary"
+              size="sm"
+              title={`切换至悬浮模式（${settings.shortcuts.toggleFloating || '未设置快捷键'}）`}
+              onClick={() => void onEnterFloatingMode(session.id)}
+            >
+              <PictureInPicture2 className="h-3.5 w-3.5" />
+              <span>悬浮模式</span>
             </Button>
           )}
 

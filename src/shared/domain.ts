@@ -168,6 +168,83 @@ export const MIN_TRIGGER_CHAR_COUNT = 2
 export const MAX_TRIGGER_CHAR_COUNT = 20
 export const DEFAULT_MIN_TRIGGER_CHAR_COUNT = 6
 
+export const WindowModeSchema = z.enum(['main', 'floating'])
+export type WindowMode = z.infer<typeof WindowModeSchema>
+
+export const MIN_FLOATING_OPACITY = 0.35
+export const MAX_FLOATING_OPACITY = 1
+export const DEFAULT_FLOATING_OPACITY = 0.92
+export const DEFAULT_FLOATING_WIDTH = 460
+export const DEFAULT_FLOATING_HEIGHT = 540
+
+export const FloatingWindowBoundsSchema = z.object({
+  x: z.number().int().optional(),
+  y: z.number().int().optional(),
+  width: z.number().int().min(320).max(7680),
+  height: z.number().int().min(260).max(4320)
+})
+export type FloatingWindowBounds = z.infer<typeof FloatingWindowBoundsSchema>
+
+export const DEFAULT_FLOATING_BOUNDS: FloatingWindowBounds = {
+  width: DEFAULT_FLOATING_WIDTH,
+  height: DEFAULT_FLOATING_HEIGHT
+}
+
+export const ShortcutActionSchema = z.enum([
+  'quickAnswer',
+  'toggleFloating',
+  'toggleStealth',
+  'screenshotQa'
+])
+export type ShortcutAction = z.infer<typeof ShortcutActionSchema>
+
+export const GlobalShortcutsSchema = z.object({
+  quickAnswer: z.string(),
+  toggleFloating: z.string(),
+  toggleStealth: z.string(),
+  screenshotQa: z.string()
+})
+export type GlobalShortcuts = z.infer<typeof GlobalShortcutsSchema>
+
+export const DEFAULT_GLOBAL_SHORTCUTS: GlobalShortcuts = {
+  quickAnswer: 'Alt+Q',
+  toggleFloating: 'Alt+F',
+  toggleStealth: 'Alt+H',
+  screenshotQa: 'Alt+S'
+}
+
+export interface DesktopWindowState {
+  mode: WindowMode
+  hidden: boolean
+  activeSessionId: string | null
+  contentProtectionEnabled: boolean
+  alwaysOnTop: boolean
+  floatingOpacity: number
+  shortcutErrors: Partial<Record<ShortcutAction, string>>
+}
+
+export const DEFAULT_DESKTOP_WINDOW_STATE: DesktopWindowState = {
+  mode: 'main',
+  hidden: false,
+  activeSessionId: null,
+  contentProtectionEnabled: true,
+  alwaysOnTop: false,
+  floatingOpacity: DEFAULT_FLOATING_OPACITY,
+  shortcutErrors: {}
+}
+
+export interface StreamingQaSnapshot {
+  requestId: string
+  sessionId: string
+  sequenceNo: number
+  questionText: string
+  triggerType: QaTriggerType
+  sourceBadges: string[]
+  rawAnswer: string
+  briefAnswer: string
+  detailedAnswer: string
+}
+
 export const DEFAULT_TRIGGER_PHRASES: string[] = [
   '我想想',
   '我思考一下',
@@ -180,6 +257,9 @@ export const AppSettingsSchema = z.object({
   theme: ThemeModeSchema,
   contentProtectionEnabled: z.boolean(),
   alwaysOnTop: z.boolean(),
+  floatingOpacity: z.number().min(MIN_FLOATING_OPACITY).max(MAX_FLOATING_OPACITY),
+  floatingBounds: FloatingWindowBoundsSchema,
+  shortcuts: GlobalShortcutsSchema,
   answerMode: AnswerModeSchema,
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
@@ -201,6 +281,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'light',
   contentProtectionEnabled: true,
   alwaysOnTop: false,
+  floatingOpacity: DEFAULT_FLOATING_OPACITY,
+  floatingBounds: { ...DEFAULT_FLOATING_BOUNDS },
+  shortcuts: { ...DEFAULT_GLOBAL_SHORTCUTS },
   answerMode: 'standard',
   customStylePrompt: '',
   answerFontSize: 15,
@@ -212,6 +295,26 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   silenceTimeoutMs: DEFAULT_SILENCE_TIMEOUT_MS,
   minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT
 }
+
+export type DesktopEvent =
+  | {
+      type: 'windowState'
+      state: DesktopWindowState
+    }
+  | {
+      type: 'settingsChanged'
+      settings: AppSettings
+    }
+  | {
+      type: 'sessionChanged'
+      sessionId: string
+    }
+  | {
+      type: 'shortcutAction'
+      action: ShortcutAction
+      sessionId: string | null
+      message?: string
+    }
 
 export function isMicTranscriptionRequired(
   settings: Pick<AppSettings, 'transcribeMyVoice' | 'keywordTriggerEnabled'>

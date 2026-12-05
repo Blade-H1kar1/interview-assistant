@@ -8,8 +8,12 @@ import {
   CreateResumeInputSchema,
   DEFAULT_APP_SETTINGS,
   DEFAULT_DASHSCOPE_ASR_MODEL,
+  DEFAULT_FLOATING_BOUNDS,
+  DEFAULT_GLOBAL_SHORTCUTS,
   DEFAULT_LLM_BASE_URL,
   DEFAULT_TENCENT_ENGINE_MODEL,
+  FloatingWindowBoundsSchema,
+  WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
   UpdateAppSettingsInputSchema,
@@ -32,7 +36,11 @@ import {
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
   type DashscopeAsrModel,
+  type DesktopEvent,
+  type DesktopWindowState,
   type DocumentSourceType,
+  type FloatingWindowBounds,
+  type GlobalShortcuts,
   type InterviewSession,
   type InterviewSessionDetail,
   type InterviewSessionStatus,
@@ -44,7 +52,9 @@ import {
   type QaStreamEvent,
   type QaTriggerType,
   type Resume,
+  type ShortcutAction,
   type Speaker,
+  type StreamingQaSnapshot,
   type TranscriptSegment,
   type TranscriptStreamEvent,
   type UpdateAppSettingsInput,
@@ -53,7 +63,8 @@ import {
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
-  type UpdateResumeInput
+  type UpdateResumeInput,
+  type WindowMode
 } from '@shared/domain'
 import { AsrSessionManager } from './asr-session-manager'
 import { openDatabase, type SqliteDb } from './db'
@@ -80,6 +91,12 @@ export interface CreateApplicationCoreOptions {
 export interface ApplicationCore {
   getSettings(): AppSettings
   updateSettings(patch: UpdateAppSettingsInput): AppSettings
+  getDesktopWindowState(): DesktopWindowState
+  setWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState
+  setActiveSession(sessionId: string | null): DesktopWindowState
+  toggleWindowHidden(): DesktopWindowState
+  triggerScreenshotQa(sessionId?: string): void
+  onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): LlmConfigSummary
   updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
@@ -101,6 +118,7 @@ export interface ApplicationCore {
   deleteSession(id: string): void
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
+  getActiveQaStream(): StreamingQaSnapshot | null
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   listResumes(): Resume[]
   createResume(input: CreateResumeInput): Resume
@@ -413,15 +431,73 @@ function normalizeIdList(ids: string[] | undefined): string[] {
   return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)))
 }
 
+function normalizeAndValidateShortcuts(shortcuts: GlobalShortcuts): GlobalShortcuts {
+  const normalized: GlobalShortcuts = {
+    quickAnswer: shortcuts.quickAnswer.trim(),
+    toggleFloating: shortcuts.toggleFloating.trim(),
+    toggleStealth: shortcuts.toggleStealth.trim(),
+    screenshotQa: shortcuts.screenshotQa.trim()
+  }
+  const seen = new Set<string>()
+  for (const value of Object.values(normalized)) {
+    if (!value) continue
+    const key = value.toLowerCase()
+    if (seen.has(key)) {
+      throw new Error(`全局快捷键「${value}」重复，请为不同操作设置不同组合键`)
+    }
+    seen.add(key)
+  }
+  return normalized
+}
+
 export function createApplicationCore(options: CreateApplicationCoreOptions): ApplicationCore {
   const db: SqliteDb = openDatabase(options.dbPath)
   const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
+  const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
+  let activeQaStream: StreamingQaSnapshot | null = null
+  let windowMode: WindowMode = 'main'
+  let windowHidden = false
+  let activeSessionId: string | null = null
+  let shortcutErrors: Partial<Record<ShortcutAction, string>> = {}
+
+  function emitDesktopEvent(event: DesktopEvent): void {
+    for (const listener of desktopListeners) {
+      listener(event)
+    }
+  }
 
   function emitQaEvent(event: QaStreamEvent): void {
+    if (event.type === 'start') {
+      activeQaStream = {
+        requestId: event.requestId,
+        sessionId: event.sessionId,
+        sequenceNo: event.sequenceNo,
+        questionText: event.questionText,
+        triggerType: event.triggerType,
+        sourceBadges: [...event.sourceBadges],
+        rawAnswer: '',
+        briefAnswer: '',
+        detailedAnswer: ''
+      }
+    } else if (event.type === 'delta') {
+      if (activeQaStream && activeQaStream.requestId === event.requestId) {
+        activeQaStream = {
+          ...activeQaStream,
+          rawAnswer: event.rawAnswer,
+          briefAnswer: event.briefAnswer,
+          detailedAnswer: event.detailedAnswer
+        }
+      }
+    } else if (event.type === 'done' || event.type === 'error') {
+      if (activeQaStream && activeQaStream.requestId === event.requestId) {
+        activeQaStream = null
+      }
+    }
+
     for (const listener of qaListeners) {
       listener(event)
     }
@@ -446,22 +522,60 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     db.prepare('DELETE FROM app_settings WHERE key = ?').run(key)
   }
 
-  function readSettings(): AppSettings {
-    const raw = readSettingRaw(APP_SETTINGS_KEY)
-    if (!raw) return { ...DEFAULT_APP_SETTINGS }
-
-    try {
-      const parsed = JSON.parse(raw)
-      const result = AppSettingsSchema.safeParse({ ...DEFAULT_APP_SETTINGS, ...parsed })
-      return result.success ? result.data : { ...DEFAULT_APP_SETTINGS }
-    } catch {
-      return { ...DEFAULT_APP_SETTINGS }
+  function createDefaultAppSettings(): AppSettings {
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      floatingBounds: { ...DEFAULT_FLOATING_BOUNDS },
+      shortcuts: { ...DEFAULT_GLOBAL_SHORTCUTS }
     }
   }
 
-  function syncDesktopHost(settings: AppSettings): void {
+  function readSettings(): AppSettings {
+    const raw = readSettingRaw(APP_SETTINGS_KEY)
+    if (!raw) {
+      return createDefaultAppSettings()
+    }
+
+    try {
+      const parsed = JSON.parse(raw) as Partial<AppSettings>
+      const merged = {
+        ...DEFAULT_APP_SETTINGS,
+        ...parsed,
+        floatingBounds: {
+          ...DEFAULT_FLOATING_BOUNDS,
+          ...(parsed.floatingBounds ?? {})
+        },
+        shortcuts: {
+          ...DEFAULT_GLOBAL_SHORTCUTS,
+          ...(parsed.shortcuts ?? {})
+        }
+      }
+      const result = AppSettingsSchema.safeParse(merged)
+      return result.success ? result.data : createDefaultAppSettings()
+    } catch {
+      return createDefaultAppSettings()
+    }
+  }
+
+  function buildDesktopWindowState(settings = readSettings()): DesktopWindowState {
+    return {
+      mode: windowMode,
+      hidden: windowHidden,
+      activeSessionId,
+      contentProtectionEnabled: settings.contentProtectionEnabled,
+      alwaysOnTop: settings.alwaysOnTop,
+      floatingOpacity: settings.floatingOpacity,
+      shortcutErrors: { ...shortcutErrors }
+    }
+  }
+
+  function syncDesktopHost(settings: AppSettings, includeFloatingBounds = false): void {
     desktopHost.setContentProtection(settings.contentProtectionEnabled)
     desktopHost.setAlwaysOnTop(settings.alwaysOnTop)
+    desktopHost.setFloatingOpacity?.(settings.floatingOpacity)
+    if (includeFloatingBounds) {
+      desktopHost.setFloatingBounds?.(settings.floatingBounds)
+    }
   }
 
   function readLlmMeta(): StoredLlmMeta {
@@ -1025,8 +1139,187 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     triggerEngine.handleTranscriptEvent(event)
   })
 
+  function resolveTargetSessionId(explicitSessionId?: string): string | null {
+    const candidate = explicitSessionId ?? activeSessionId ?? asrSessionManager.getActiveSessionId()
+    if (!candidate) return null
+    return findSessionById(candidate) ? candidate : null
+  }
+
+  function applyWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState {
+    const validatedMode = WindowModeSchema.parse(mode)
+    if (validatedMode === 'floating') {
+      const targetId = resolveTargetSessionId(sessionId)
+      if (!targetId) {
+        throw new Error('请先打开一场进行中的面试会话再切换到悬浮模式')
+      }
+      const targetSession = requireSessionById(targetId)
+      if (targetSession.status !== 'active') {
+        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再切换到悬浮模式')
+      }
+      activeSessionId = targetId
+    } else if (sessionId !== undefined) {
+      activeSessionId = sessionId
+    }
+
+    windowMode = validatedMode
+    windowHidden = false
+    desktopHost.setWindowMode?.(windowMode)
+    desktopHost.setWindowHidden?.(false)
+    const state = buildDesktopWindowState()
+    emitDesktopEvent({ type: 'windowState', state })
+    return state
+  }
+
+  function applyToggleHidden(): DesktopWindowState {
+    windowHidden = !windowHidden
+    desktopHost.setWindowHidden?.(windowHidden)
+    const state = buildDesktopWindowState()
+    emitDesktopEvent({ type: 'windowState', state })
+    return state
+  }
+
+  async function performQuickAnswer(sessionId: string): Promise<QaRecord | null> {
+    const session = requireSessionById(sessionId)
+    if (session.status !== 'active') {
+      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
+    }
+    const extracted = triggerEngine.extractManualQuickAnswerQuestion(
+      session.id,
+      session.captureMode
+    )
+    if (!extracted) {
+      return null
+    }
+    const record = await executeQaRequest({
+      sessionId: session.id,
+      questionText: extracted.questionText,
+      triggerType: 'manual',
+      enableSkipGate: false
+    })
+    if (record) {
+      triggerEngine.recordManualTrigger(
+        session.id,
+        extracted.segmentIds[extracted.segmentIds.length - 1]
+      )
+    }
+    return record
+  }
+
+  function emitScreenshotShortcut(sessionId?: string): void {
+    const targetId = resolveTargetSessionId(sessionId)
+    emitDesktopEvent({
+      type: 'shortcutAction',
+      action: 'screenshotQa',
+      sessionId: targetId,
+      message: '截屏提问将在下一阶段接入，当前快捷键与入口已就绪'
+    })
+  }
+
+  function handleGlobalShortcut(action: ShortcutAction): void {
+    if (action === 'toggleStealth') {
+      applyToggleHidden()
+      emitDesktopEvent({
+        type: 'shortcutAction',
+        action: 'toggleStealth',
+        sessionId: resolveTargetSessionId()
+      })
+      return
+    }
+
+    if (action === 'toggleFloating') {
+      if (windowMode === 'floating') {
+        applyWindowMode('main')
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'toggleFloating',
+          sessionId: resolveTargetSessionId()
+        })
+        return
+      }
+      const targetId = resolveTargetSessionId()
+      if (!targetId) {
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'toggleFloating',
+          sessionId: null,
+          message: '请先打开一场进行中的面试会话再切换到悬浮模式'
+        })
+        return
+      }
+      try {
+        applyWindowMode('floating', targetId)
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'toggleFloating',
+          sessionId: targetId
+        })
+      } catch (err) {
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'toggleFloating',
+          sessionId: targetId,
+          message: err instanceof Error ? err.message : '切换悬浮模式失败'
+        })
+      }
+      return
+    }
+
+    if (action === 'quickAnswer') {
+      const targetId = resolveTargetSessionId()
+      if (!targetId) {
+        emitDesktopEvent({
+          type: 'shortcutAction',
+          action: 'quickAnswer',
+          sessionId: null,
+          message: '当前没有活跃的面试会话，无法执行快捷快答'
+        })
+        return
+      }
+      emitDesktopEvent({
+        type: 'shortcutAction',
+        action: 'quickAnswer',
+        sessionId: targetId
+      })
+      if (qaInFlightCount === 0) {
+        void performQuickAnswer(targetId).catch((err) => {
+          emitDesktopEvent({
+            type: 'shortcutAction',
+            action: 'quickAnswer',
+            sessionId: targetId,
+            message: err instanceof Error ? err.message : '快捷快答失败'
+          })
+        })
+      }
+      return
+    }
+
+    if (action === 'screenshotQa') {
+      emitScreenshotShortcut()
+    }
+  }
+
+  function registerShortcuts(shortcuts: GlobalShortcuts): void {
+    if (!desktopHost.registerGlobalShortcuts) {
+      shortcutErrors = {}
+      return
+    }
+    const result = desktopHost.registerGlobalShortcuts(shortcuts, handleGlobalShortcut)
+    shortcutErrors = { ...result.errors }
+  }
+
+  const unsubscribeFloatingBounds = desktopHost.onFloatingBoundsChanged?.((bounds: FloatingWindowBounds) => {
+    const parsed = FloatingWindowBoundsSchema.safeParse(bounds)
+    if (!parsed.success) return
+    const nextSettings: AppSettings = {
+      ...readSettings(),
+      floatingBounds: parsed.data
+    }
+    writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
+  })
+
   const initialSettings = readSettings()
-  syncDesktopHost(initialSettings)
+  syncDesktopHost(initialSettings, true)
+  registerShortcuts(initialSettings.shortcuts)
 
   return {
     getSettings(): AppSettings {
@@ -1035,25 +1328,67 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     updateSettings(patch: UpdateAppSettingsInput): AppSettings {
       const validatedPatch = UpdateAppSettingsInputSchema.parse(patch)
+      const currentSettings = readSettings()
       const normalizedPatch: UpdateAppSettingsInput = {
         ...validatedPatch,
         ...(validatedPatch.triggerPhrases !== undefined
           ? { triggerPhrases: normalizeTriggerPhrases(validatedPatch.triggerPhrases) }
+          : {}),
+        ...(validatedPatch.shortcuts !== undefined
+          ? { shortcuts: normalizeAndValidateShortcuts(validatedPatch.shortcuts) }
           : {})
       }
       const nextSettings: AppSettings = {
-        ...readSettings(),
+        ...currentSettings,
         ...normalizedPatch
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
-      syncDesktopHost(nextSettings)
+      syncDesktopHost(nextSettings, normalizedPatch.floatingBounds !== undefined)
+      if (normalizedPatch.shortcuts !== undefined) {
+        registerShortcuts(nextSettings.shortcuts)
+      }
       if (
         normalizedPatch.transcribeMyVoice !== undefined ||
         normalizedPatch.keywordTriggerEnabled !== undefined
       ) {
         reconcileActiveCaptureIfNeeded(isMicTranscriptionRequired(nextSettings))
       }
+      emitDesktopEvent({ type: 'settingsChanged', settings: nextSettings })
+      emitDesktopEvent({ type: 'windowState', state: buildDesktopWindowState(nextSettings) })
       return nextSettings
+    },
+
+    getDesktopWindowState(): DesktopWindowState {
+      return buildDesktopWindowState()
+    },
+
+    setWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState {
+      return applyWindowMode(mode, sessionId)
+    },
+
+    setActiveSession(sessionId: string | null): DesktopWindowState {
+      if (sessionId !== null) {
+        requireSessionById(sessionId)
+      }
+      activeSessionId = sessionId
+      const state = buildDesktopWindowState()
+      emitDesktopEvent({ type: 'windowState', state })
+      return state
+    },
+
+    toggleWindowHidden(): DesktopWindowState {
+      return applyToggleHidden()
+    },
+
+    triggerScreenshotQa(sessionId?: string): void {
+      emitScreenshotShortcut(sessionId)
+    },
+
+    onDesktopEvent(listener: (event: DesktopEvent) => void): () => void {
+      desktopListeners.add(listener)
+      return () => {
+        desktopListeners.delete(listener)
+      }
     },
 
     getLlmConfig(): LlmConfigSummary {
@@ -1307,6 +1642,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           isMicTranscriptionRequired(readSettings())
         )
       }
+      emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
       return updated
     },
 
@@ -1314,11 +1650,18 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
       }
-      return setSessionStatus(id, 'ended')
+      const ended = setSessionStatus(id, 'ended')
+      emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
+      if (windowMode === 'floating' && activeSessionId === id) {
+        applyWindowMode('main')
+      }
+      return ended
     },
 
     resumeSession(id: string): InterviewSession {
-      return setSessionStatus(id, 'active')
+      const resumed = setSessionStatus(id, 'active')
+      emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
+      return resumed
     },
 
     deleteSession(id: string): void {
@@ -1327,6 +1670,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         void asrSessionManager.stop()
       }
       db.prepare('DELETE FROM interview_sessions WHERE id = ?').run(id)
+      if (activeSessionId === id) {
+        activeSessionId = null
+        if (windowMode === 'floating') {
+          applyWindowMode('main')
+        }
+      }
+      emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
     },
 
     async askQuestion(input: AskQuestionInput): Promise<QaRecord> {
@@ -1348,30 +1698,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     async quickAnswer(sessionId: string): Promise<QaRecord | null> {
-      const session = requireSessionById(sessionId)
-      if (session.status !== 'active') {
-        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
-      }
-      const extracted = triggerEngine.extractManualQuickAnswerQuestion(
-        session.id,
-        session.captureMode
-      )
-      if (!extracted) {
-        return null
-      }
-      const record = await executeQaRequest({
-        sessionId: session.id,
-        questionText: extracted.questionText,
-        triggerType: 'manual',
-        enableSkipGate: false
-      })
-      if (record) {
-        triggerEngine.recordManualTrigger(
-          session.id,
-          extracted.segmentIds[extracted.segmentIds.length - 1]
-        )
-      }
-      return record
+      return performQuickAnswer(sessionId)
+    },
+
+    getActiveQaStream(): StreamingQaSnapshot | null {
+      return activeQaStream ? { ...activeQaStream, sourceBadges: [...activeQaStream.sourceBadges] } : null
     },
 
     onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void {
@@ -1560,6 +1891,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     close(): void {
+      unsubscribeFloatingBounds?.()
+      desktopHost.unregisterAllShortcuts?.()
       unsubscribeTriggerEngine()
       triggerEngine.reset()
       void asrSessionManager.stop()

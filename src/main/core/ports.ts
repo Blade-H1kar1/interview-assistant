@@ -4,7 +4,11 @@ import type {
   AudioChannel,
   DashscopeAsrModel,
   DocumentSourceType,
-  LlmConnectionTestResult
+  FloatingWindowBounds,
+  GlobalShortcuts,
+  LlmConnectionTestResult,
+  ShortcutAction,
+  WindowMode
 } from '@shared/domain'
 
 export interface TimerHandle {
@@ -16,9 +20,24 @@ export interface Clock {
   setTimeout?(callback: () => void, delayMs: number): TimerHandle
 }
 
+export interface ShortcutRegistrationResult {
+  registered: Partial<Record<ShortcutAction, boolean>>
+  errors: Partial<Record<ShortcutAction, string>>
+}
+
 export interface DesktopHostPort {
   setContentProtection(enabled: boolean): void
   setAlwaysOnTop(enabled: boolean): void
+  setWindowMode?(mode: WindowMode): void
+  setWindowHidden?(hidden: boolean): void
+  setFloatingOpacity?(opacity: number): void
+  setFloatingBounds?(bounds: FloatingWindowBounds): void
+  onFloatingBoundsChanged?(listener: (bounds: FloatingWindowBounds) => void): () => void
+  registerGlobalShortcuts?(
+    shortcuts: GlobalShortcuts,
+    onTrigger: (action: ShortcutAction) => void
+  ): ShortcutRegistrationResult
+  unregisterAllShortcuts?(): void
   encryptSecret(plainText: string): Buffer
   decryptSecret(cipherBuffer: Buffer): string
   pickDocumentFiles?(options?: { title?: string; multi?: boolean }): Promise<string[]>

@@ -1,8 +1,27 @@
-import type { DesktopHostPort, TimerHandle } from '../../src/main/core/ports'
+import type {
+  FloatingWindowBounds,
+  GlobalShortcuts,
+  ShortcutAction,
+  WindowMode
+} from '../../src/shared/domain'
+import type {
+  DesktopHostPort,
+  ShortcutRegistrationResult,
+  TimerHandle
+} from '../../src/main/core/ports'
 
 export class FakeDesktopHost implements DesktopHostPort {
   public contentProtectionEnabled: boolean | null = null
   public alwaysOnTop: boolean | null = null
+  public windowMode: WindowMode = 'main'
+  public windowHidden = false
+  public floatingOpacity: number | null = null
+  public floatingBounds: FloatingWindowBounds | null = null
+  public registeredShortcuts: Partial<Record<ShortcutAction, string>> = {}
+  public unregisterCount = 0
+  public failShortcuts = new Set<string>()
+  private shortcutHandler: ((action: ShortcutAction) => void) | null = null
+  private boundsListeners = new Set<(bounds: FloatingWindowBounds) => void>()
 
   setContentProtection(enabled: boolean): void {
     this.contentProtectionEnabled = enabled
@@ -10,6 +29,79 @@ export class FakeDesktopHost implements DesktopHostPort {
 
   setAlwaysOnTop(enabled: boolean): void {
     this.alwaysOnTop = enabled
+  }
+
+  setWindowMode(mode: WindowMode): void {
+    this.windowMode = mode
+  }
+
+  setWindowHidden(hidden: boolean): void {
+    this.windowHidden = hidden
+  }
+
+  setFloatingOpacity(opacity: number): void {
+    this.floatingOpacity = opacity
+  }
+
+  setFloatingBounds(bounds: FloatingWindowBounds): void {
+    this.floatingBounds = { ...bounds }
+  }
+
+  onFloatingBoundsChanged(listener: (bounds: FloatingWindowBounds) => void): () => void {
+    this.boundsListeners.add(listener)
+    return () => {
+      this.boundsListeners.delete(listener)
+    }
+  }
+
+  simulateFloatingBoundsChanged(bounds: FloatingWindowBounds): void {
+    this.floatingBounds = { ...bounds }
+    for (const listener of this.boundsListeners) {
+      listener({ ...bounds })
+    }
+  }
+
+  registerGlobalShortcuts(
+    shortcuts: GlobalShortcuts,
+    onTrigger: (action: ShortcutAction) => void
+  ): ShortcutRegistrationResult {
+    this.registeredShortcuts = {}
+    this.shortcutHandler = onTrigger
+    const registered: Partial<Record<ShortcutAction, boolean>> = {}
+    const errors: Partial<Record<ShortcutAction, string>> = {}
+
+    for (const action of Object.keys(shortcuts) as ShortcutAction[]) {
+      const accelerator = shortcuts[action].trim()
+      if (!accelerator) {
+        registered[action] = false
+        continue
+      }
+      if (this.failShortcuts.has(accelerator)) {
+        registered[action] = false
+        errors[action] = `快捷键 ${accelerator} 已被其他应用占用`
+        continue
+      }
+      this.registeredShortcuts[action] = accelerator
+      registered[action] = true
+    }
+
+    return { registered, errors }
+  }
+
+  unregisterAllShortcuts(): void {
+    this.registeredShortcuts = {}
+    this.shortcutHandler = null
+    this.unregisterCount += 1
+  }
+
+  simulateShortcutPress(accelerator: string): boolean {
+    if (!this.shortcutHandler) return false
+    const entry = (Object.entries(this.registeredShortcuts) as Array<[ShortcutAction, string]>).find(
+      ([, acc]) => acc.toLowerCase() === accelerator.trim().toLowerCase()
+    )
+    if (!entry) return false
+    this.shortcutHandler(entry[0])
+    return true
   }
 
   encryptSecret(plainText: string): Buffer {

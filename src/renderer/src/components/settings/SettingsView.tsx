@@ -1,26 +1,32 @@
 import * as React from 'react'
 import { CheckCircle2, KeyRound, Loader2, Moon, Plug, Sun, XCircle } from 'lucide-react'
-import type {
-  AppSettings,
-  AsrConfigSummary,
-  AsrConnectionTestResult,
-  LlmConfigSummary,
-  LlmConnectionTestResult,
-  ThemeMode,
-  UpdateAsrConfigInput,
-  UpdateLlmConfigInput
+import {
+  MAX_FLOATING_OPACITY,
+  MIN_FLOATING_OPACITY,
+  type AppSettings,
+  type AsrConfigSummary,
+  type AsrConnectionTestResult,
+  type DesktopWindowState,
+  type LlmConfigSummary,
+  type LlmConnectionTestResult,
+  type ThemeMode,
+  type UpdateAsrConfigInput,
+  type UpdateLlmConfigInput
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
+import { ShortcutsSettingsCard } from './ShortcutsSettingsCard'
 import { TriggerPolicySettingsCard } from './TriggerPolicySettingsCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
+import { Slider } from '@renderer/components/ui/slider'
 import { Switch } from '@renderer/components/ui/switch'
 import { cn } from '@renderer/lib/cn'
 
 interface SettingsViewProps {
   settings: AppSettings
+  desktopWindowState: DesktopWindowState
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
@@ -32,6 +38,7 @@ interface SettingsViewProps {
 
 export function SettingsView({
   settings,
+  desktopWindowState,
   llmConfig,
   asrConfig,
   onUpdateSettings,
@@ -331,7 +338,7 @@ export function SettingsView({
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-4 py-3 last:pb-0">
+              <div className="flex items-center justify-between gap-4 py-3">
                 <div>
                   <div className="text-sm font-medium text-[var(--text-primary)]">窗口置顶</div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -344,8 +351,46 @@ export function SettingsView({
                   onCheckedChange={(checked) => void onUpdateSettings({ alwaysOnTop: checked })}
                 />
               </div>
+
+              <div className="py-3 last:pb-0">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-sm font-medium text-[var(--text-primary)]">
+                      悬浮模式窗口透明度
+                    </div>
+                    <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                      调节悬浮模式窗口的不透明度并自动记住，也可在悬浮窗顶部快捷栏实时微调。
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs font-medium text-[var(--text-primary)]">
+                    {Math.round(settings.floatingOpacity * 100)}%
+                  </span>
+                </div>
+                <div className="mt-3 max-w-sm">
+                  <Slider
+                    min={Math.round(MIN_FLOATING_OPACITY * 100)}
+                    max={Math.round(MAX_FLOATING_OPACITY * 100)}
+                    step={1}
+                    value={[Math.round(settings.floatingOpacity * 100)]}
+                    onValueChange={([value]) => {
+                      if (typeof value === 'number') {
+                        void onUpdateSettings({
+                          floatingOpacity: Number((value / 100).toFixed(2))
+                        })
+                      }
+                    }}
+                  />
+                </div>
+              </div>
             </div>
           </section>
+
+          {/* Global Shortcuts */}
+          <ShortcutsSettingsCard
+            settings={settings}
+            desktopWindowState={desktopWindowState}
+            onUpdateSettings={onUpdateSettings}
+          />
         </div>
       </main>
     </div>

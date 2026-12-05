@@ -6,6 +6,7 @@ import type {
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
+  DesktopEvent,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -14,7 +15,8 @@ import type {
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
-  UpdateResumeInput
+  UpdateResumeInput,
+  WindowMode
 } from '@shared/domain'
 import { IPC_CHANNELS, type InterviewAssistApi } from '@shared/ipc'
 
@@ -22,6 +24,23 @@ const interviewAssistApi: InterviewAssistApi = {
   getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
   updateSettings: (patch: UpdateAppSettingsInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, patch),
+  getDesktopWindowState: () => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_GET_STATE),
+  setWindowMode: (mode: WindowMode, sessionId?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_WINDOW_MODE, mode, sessionId),
+  setActiveSession: (sessionId: string | null) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, sessionId),
+  toggleWindowHidden: () => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN),
+  triggerScreenshotQa: (sessionId?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, sessionId),
+  onDesktopEvent: (listener: (event: DesktopEvent) => void) => {
+    const handler = (_ipcEvent: IpcRendererEvent, payload: DesktopEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(IPC_CHANNELS.DESKTOP_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.DESKTOP_EVENT, handler)
+    }
+  },
   getLlmConfig: () => ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_GET),
   updateLlmConfig: (input: UpdateLlmConfigInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_UPDATE, input),
@@ -59,6 +78,7 @@ const interviewAssistApi: InterviewAssistApi = {
   deleteSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_DELETE, id),
   askQuestion: (input: AskQuestionInput) => ipcRenderer.invoke(IPC_CHANNELS.QA_ASK, input),
   quickAnswer: (sessionId: string) => ipcRenderer.invoke(IPC_CHANNELS.QA_QUICK_ANSWER, sessionId),
+  getActiveQaStream: () => ipcRenderer.invoke(IPC_CHANNELS.QA_GET_ACTIVE_STREAM),
   onQaStreamEvent: (listener: (event: QaStreamEvent) => void) => {
     const handler = (_ipcEvent: IpcRendererEvent, payload: QaStreamEvent): void => {
       listener(payload)

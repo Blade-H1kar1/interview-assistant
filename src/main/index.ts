@@ -7,6 +7,8 @@ import type {
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
+  DesktopEvent,
+  FloatingWindowBounds,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -15,7 +17,8 @@ import type {
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
-  UpdateResumeInput
+  UpdateResumeInput,
+  WindowMode
 } from '@shared/domain'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
@@ -25,8 +28,10 @@ import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
 
 let core: ApplicationCore | null = null
+let isQuitting = false
 let unsubscribeQaStream: (() => void) | null = null
 let unsubscribeTranscriptStream: (() => void) | null = null
+let unsubscribeDesktopEvent: (() => void) | null = null
 const desktopHost = new ElectronDesktopHost()
 const llmClient = new OpenAiLlmClient()
 const asrProvider = new RealtimeAsrProvider()
@@ -44,6 +49,14 @@ function broadcastTranscriptStreamEvent(event: TranscriptStreamEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.TRANSCRIPT_STREAM_EVENT, event)
+    }
+  }
+}
+
+function broadcastDesktopEvent(event: DesktopEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.DESKTOP_EVENT, event)
     }
   }
 }
@@ -70,6 +83,18 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_UPDATE, (_event, patch: UpdateAppSettingsInput) =>
     appCore.updateSettings(patch)
   )
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_GET_STATE, () => appCore.getDesktopWindowState())
+  ipcMain.handle(
+    IPC_CHANNELS.DESKTOP_SET_WINDOW_MODE,
+    (_event, mode: WindowMode, sessionId?: string) => appCore.setWindowMode(mode, sessionId)
+  )
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, (_event, sessionId: string | null) =>
+    appCore.setActiveSession(sessionId)
+  )
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN, () => appCore.toggleWindowHidden())
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) => {
+    appCore.triggerScreenshotQa(sessionId)
+  })
   ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_GET, () => appCore.getLlmConfig())
   ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_UPDATE, (_event, input: UpdateLlmConfigInput) =>
     appCore.updateLlmConfig(input)
@@ -113,6 +138,7 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.QA_QUICK_ANSWER, (_event, sessionId: string) =>
     appCore.quickAnswer(sessionId)
   )
+  ipcMain.handle(IPC_CHANNELS.QA_GET_ACTIVE_STREAM, () => appCore.getActiveQaStream())
   ipcMain.handle(
     IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES,
     (_event, options?: { title?: string; multi?: boolean }) =>
@@ -158,6 +184,60 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   )
 }
 
+function createFloatingWindow(options: {
+  bounds: FloatingWindowBounds
+  opacity: number
+  contentProtectionEnabled: boolean
+}): BrowserWindow {
+  const theme = core?.getSettings().theme ?? 'light'
+  const window = new BrowserWindow({
+    x: options.bounds.x,
+    y: options.bounds.y,
+    width: options.bounds.width,
+    height: options.bounds.height,
+    minWidth: 340,
+    minHeight: 280,
+    frame: false,
+    resizable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    hasShadow: true,
+    title: 'Interview Assist · 悬浮模式',
+    backgroundColor: theme === 'dark' ? '#12161d' : '#f8f7f4',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+
+  window.setContentProtection(options.contentProtectionEnabled)
+  window.setOpacity(options.opacity)
+  window.setAlwaysOnTop(true, 'screen-saver')
+
+  window.on('close', (event) => {
+    if (!isQuitting && core) {
+      event.preventDefault()
+      core.setWindowMode('main')
+    }
+  })
+
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) {
+    const targetUrl = new URL(devUrl)
+    targetUrl.searchParams.set('window', 'floating')
+    void window.loadURL(targetUrl.toString())
+  } else {
+    void window.loadFile(join(__dirname, '../renderer/index.html'), {
+      query: { window: 'floating' }
+    })
+  }
+
+  return window
+}
+
 function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
   const window = new BrowserWindow({
     width: 1220,
@@ -172,7 +252,8 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      backgroundThrottling: false
     }
   })
 
@@ -185,6 +266,7 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
 
   window.on('closed', () => {
     desktopHost.attachMainWindow(null)
+    desktopHost.destroyFloatingWindow()
   })
 
   const devUrl = process.env['ELECTRON_RENDERER_URL']
@@ -199,6 +281,7 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
 
 app.whenReady().then(() => {
   configureSystemAudioLoopback()
+  desktopHost.setFloatingWindowFactory(createFloatingWindow)
 
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
   core = createApplicationCore({
@@ -209,6 +292,7 @@ app.whenReady().then(() => {
   registerIpcHandlers(core)
   unsubscribeQaStream = core.onQaStreamEvent(broadcastQaStreamEvent)
   unsubscribeTranscriptStream = core.onTranscriptStreamEvent(broadcastTranscriptStreamEvent)
+  unsubscribeDesktopEvent = core.onDesktopEvent(broadcastDesktopEvent)
   createMainWindow(core.getSettings().theme)
 
   app.on('activate', () => {
@@ -225,10 +309,14 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  isQuitting = true
   unsubscribeQaStream?.()
   unsubscribeQaStream = null
   unsubscribeTranscriptStream?.()
   unsubscribeTranscriptStream = null
+  unsubscribeDesktopEvent?.()
+  unsubscribeDesktopEvent = null
+  desktopHost.destroyFloatingWindow()
   core?.close()
   core = null
 })

@@ -9,6 +9,8 @@ import type {
   CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
+  DesktopEvent,
+  DesktopWindowState,
   InterviewSession,
   InterviewSessionDetail,
   KnowledgeBase,
@@ -18,6 +20,7 @@ import type {
   QaRecord,
   QaStreamEvent,
   Resume,
+  StreamingQaSnapshot,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
@@ -25,12 +28,19 @@ import type {
   UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
-  UpdateResumeInput
+  UpdateResumeInput,
+  WindowMode
 } from './domain'
 
 export const IPC_CHANNELS = {
   SETTINGS_GET: 'settings:get',
   SETTINGS_UPDATE: 'settings:update',
+  DESKTOP_GET_STATE: 'desktop:getState',
+  DESKTOP_SET_WINDOW_MODE: 'desktop:setWindowMode',
+  DESKTOP_SET_ACTIVE_SESSION: 'desktop:setActiveSession',
+  DESKTOP_TOGGLE_HIDDEN: 'desktop:toggleHidden',
+  DESKTOP_TRIGGER_SCREENSHOT_QA: 'desktop:triggerScreenshotQa',
+  DESKTOP_EVENT: 'desktop:event',
   LLM_CONFIG_GET: 'llm:getConfig',
   LLM_CONFIG_UPDATE: 'llm:updateConfig',
   LLM_TEST_CONNECTION: 'llm:testConnection',
@@ -51,6 +61,7 @@ export const IPC_CHANNELS = {
   SESSIONS_DELETE: 'sessions:delete',
   QA_ASK: 'qa:ask',
   QA_QUICK_ANSWER: 'qa:quickAnswer',
+  QA_GET_ACTIVE_STREAM: 'qa:getActiveStream',
   QA_STREAM_EVENT: 'qa:streamEvent',
   DIALOG_PICK_DOCUMENT_FILES: 'dialog:pickDocumentFiles',
   RESUMES_LIST: 'resumes:list',
@@ -72,6 +83,12 @@ export const IPC_CHANNELS = {
 export interface InterviewAssistApi {
   getSettings(): Promise<AppSettings>
   updateSettings(patch: UpdateAppSettingsInput): Promise<AppSettings>
+  getDesktopWindowState(): Promise<DesktopWindowState>
+  setWindowMode(mode: WindowMode, sessionId?: string): Promise<DesktopWindowState>
+  setActiveSession(sessionId: string | null): Promise<DesktopWindowState>
+  toggleWindowHidden(): Promise<DesktopWindowState>
+  triggerScreenshotQa(sessionId?: string): Promise<void>
+  onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): Promise<LlmConfigSummary>
   updateLlmConfig(input: UpdateLlmConfigInput): Promise<LlmConfigSummary>
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
@@ -92,6 +109,7 @@ export interface InterviewAssistApi {
   deleteSession(id: string): Promise<void>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
+  getActiveQaStream(): Promise<StreamingQaSnapshot | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]>
   listResumes(): Promise<Resume[]>

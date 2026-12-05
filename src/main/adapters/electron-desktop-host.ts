@@ -1,10 +1,75 @@
-import { BrowserWindow, dialog, safeStorage } from 'electron'
-import type { DesktopHostPort } from '../core/ports'
+import { BrowserWindow, dialog, globalShortcut, safeStorage, screen } from 'electron'
+import {
+  DEFAULT_FLOATING_BOUNDS,
+  DEFAULT_FLOATING_OPACITY,
+  MAX_FLOATING_OPACITY,
+  MIN_FLOATING_OPACITY,
+  ShortcutActionSchema,
+  type FloatingWindowBounds,
+  type GlobalShortcuts,
+  type ShortcutAction,
+  type WindowMode
+} from '@shared/domain'
+import type { DesktopHostPort, ShortcutRegistrationResult } from '../core/ports'
+
+const SHORTCUT_ACTIONS: readonly ShortcutAction[] = ShortcutActionSchema.options
+
+type FloatingWindowFactory = (options: {
+  bounds: FloatingWindowBounds
+  opacity: number
+  contentProtectionEnabled: boolean
+}) => BrowserWindow
+
+function clampOpacity(value: number): number {
+  return Math.min(MAX_FLOATING_OPACITY, Math.max(MIN_FLOATING_OPACITY, value))
+}
+
+function resolveSafeFloatingBounds(bounds: FloatingWindowBounds): FloatingWindowBounds {
+  const width = Math.max(320, Math.round(bounds.width))
+  const height = Math.max(260, Math.round(bounds.height))
+
+  if (bounds.x !== undefined && bounds.y !== undefined) {
+    const displays = screen.getAllDisplays()
+    const isVisible = displays.some((display) => {
+      const area = display.workArea
+      return (
+        bounds.x! + width > area.x + 40 &&
+        bounds.x! < area.x + area.width - 40 &&
+        bounds.y! + height > area.y + 40 &&
+        bounds.y! < area.y + area.height - 40
+      )
+    })
+    if (isVisible) {
+      return { x: Math.round(bounds.x), y: Math.round(bounds.y), width, height }
+    }
+  }
+
+  const primary = screen.getPrimaryDisplay().workArea
+  return {
+    x: Math.round(primary.x + Math.max(24, primary.width - width - 32)),
+    y: Math.round(primary.y + 48),
+    width,
+    height
+  }
+}
 
 export class ElectronDesktopHost implements DesktopHostPort {
   private mainWindow: BrowserWindow | null = null
+  private floatingWindow: BrowserWindow | null = null
+  private floatingWindowFactory: FloatingWindowFactory | null = null
   private contentProtectionEnabled = true
   private alwaysOnTop = false
+  private windowMode: WindowMode = 'main'
+  private windowHidden = false
+  private floatingOpacity = DEFAULT_FLOATING_OPACITY
+  private floatingBounds: FloatingWindowBounds = { ...DEFAULT_FLOATING_BOUNDS }
+  private boundsListeners = new Set<(bounds: FloatingWindowBounds) => void>()
+  private boundsEmitTimer: ReturnType<typeof setTimeout> | null = null
+  private suppressBoundsEvents = false
+
+  setFloatingWindowFactory(factory: FloatingWindowFactory): void {
+    this.floatingWindowFactory = factory
+  }
 
   attachMainWindow(window: BrowserWindow | null): void {
     this.mainWindow = window
@@ -14,10 +79,68 @@ export class ElectronDesktopHost implements DesktopHostPort {
     }
   }
 
+  attachFloatingWindow(window: BrowserWindow | null): void {
+    this.floatingWindow = window
+    if (!this.floatingWindow || this.floatingWindow.isDestroyed()) {
+      return
+    }
+
+    this.floatingWindow.setContentProtection(this.contentProtectionEnabled)
+    this.floatingWindow.setAlwaysOnTop(true, 'screen-saver')
+    this.floatingWindow.setOpacity(this.floatingOpacity)
+
+    const scheduleEmitBounds = (): void => {
+      if (this.suppressBoundsEvents || !this.floatingWindow || this.floatingWindow.isDestroyed()) {
+        return
+      }
+      if (this.boundsEmitTimer) {
+        clearTimeout(this.boundsEmitTimer)
+      }
+      this.boundsEmitTimer = setTimeout(() => {
+        this.boundsEmitTimer = null
+        if (!this.floatingWindow || this.floatingWindow.isDestroyed()) return
+        const current = this.floatingWindow.getBounds()
+        this.floatingBounds = {
+          x: current.x,
+          y: current.y,
+          width: current.width,
+          height: current.height
+        }
+        for (const listener of this.boundsListeners) {
+          listener({ ...this.floatingBounds })
+        }
+      }, 200)
+    }
+
+    this.floatingWindow.on('moved', scheduleEmitBounds)
+    this.floatingWindow.on('resized', scheduleEmitBounds)
+    this.floatingWindow.on('closed', () => {
+      if (this.boundsEmitTimer) {
+        clearTimeout(this.boundsEmitTimer)
+        this.boundsEmitTimer = null
+      }
+      this.floatingWindow = null
+    })
+  }
+
+  destroyFloatingWindow(): void {
+    if (this.boundsEmitTimer) {
+      clearTimeout(this.boundsEmitTimer)
+      this.boundsEmitTimer = null
+    }
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      this.floatingWindow.destroy()
+    }
+    this.floatingWindow = null
+  }
+
   setContentProtection(enabled: boolean): void {
     this.contentProtectionEnabled = enabled
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.setContentProtection(enabled)
+    }
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      this.floatingWindow.setContentProtection(enabled)
     }
   }
 
@@ -26,6 +149,161 @@ export class ElectronDesktopHost implements DesktopHostPort {
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
       this.mainWindow.setAlwaysOnTop(enabled)
     }
+  }
+
+  setFloatingOpacity(opacity: number): void {
+    this.floatingOpacity = clampOpacity(opacity)
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      this.floatingWindow.setOpacity(this.floatingOpacity)
+    }
+  }
+
+  setFloatingBounds(bounds: FloatingWindowBounds): void {
+    this.floatingBounds = { ...bounds }
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      const safe = resolveSafeFloatingBounds(bounds)
+      this.suppressBoundsEvents = true
+      try {
+        this.floatingWindow.setBounds({
+          x: safe.x!,
+          y: safe.y!,
+          width: safe.width,
+          height: safe.height
+        })
+      } finally {
+        this.suppressBoundsEvents = false
+      }
+    }
+  }
+
+  onFloatingBoundsChanged(listener: (bounds: FloatingWindowBounds) => void): () => void {
+    this.boundsListeners.add(listener)
+    return () => {
+      this.boundsListeners.delete(listener)
+    }
+  }
+
+  private ensureFloatingWindow(): BrowserWindow | null {
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      return this.floatingWindow
+    }
+    if (!this.floatingWindowFactory) {
+      return null
+    }
+    const safeBounds = resolveSafeFloatingBounds(this.floatingBounds)
+    const win = this.floatingWindowFactory({
+      bounds: safeBounds,
+      opacity: this.floatingOpacity,
+      contentProtectionEnabled: this.contentProtectionEnabled
+    })
+    this.attachFloatingWindow(win)
+    return win
+  }
+
+  private showFloatingWindow(): void {
+    const floating = this.ensureFloatingWindow()
+    if (floating && !floating.isDestroyed()) {
+      floating.setContentProtection(this.contentProtectionEnabled)
+      floating.setAlwaysOnTop(true, 'screen-saver')
+      floating.setOpacity(this.floatingOpacity)
+      this.revealFloatingWhenReady(floating)
+    }
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.hide()
+    }
+  }
+
+  private revealFloatingWhenReady(floating: BrowserWindow): void {
+    if (!floating.webContents.isLoading()) {
+      floating.show()
+      floating.focus()
+      return
+    }
+    floating.once('ready-to-show', () => {
+      if (!this.windowHidden && this.windowMode === 'floating' && !floating.isDestroyed()) {
+        floating.show()
+        floating.focus()
+      }
+    })
+  }
+
+  private showMainWindow(): void {
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      this.floatingWindow.hide()
+    }
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+      return
+    }
+    if (this.mainWindow.isMinimized()) {
+      this.mainWindow.restore()
+    }
+    this.mainWindow.show()
+    this.mainWindow.focus()
+  }
+
+  private applyVisibility(): void {
+    if (this.windowHidden) {
+      if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+        this.mainWindow.hide()
+      }
+      if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+        this.floatingWindow.hide()
+      }
+      return
+    }
+
+    if (this.windowMode === 'floating') {
+      this.showFloatingWindow()
+      return
+    }
+
+    this.showMainWindow()
+  }
+
+  setWindowMode(mode: WindowMode): void {
+    this.windowMode = mode
+    this.applyVisibility()
+  }
+
+  setWindowHidden(hidden: boolean): void {
+    this.windowHidden = hidden
+    this.applyVisibility()
+  }
+
+  registerGlobalShortcuts(
+    shortcuts: GlobalShortcuts,
+    onTrigger: (action: ShortcutAction) => void
+  ): ShortcutRegistrationResult {
+    globalShortcut.unregisterAll()
+    const registered: Partial<Record<ShortcutAction, boolean>> = {}
+    const errors: Partial<Record<ShortcutAction, string>> = {}
+
+    for (const action of SHORTCUT_ACTIONS) {
+      const accelerator = shortcuts[action].trim()
+      if (!accelerator) {
+        registered[action] = false
+        continue
+      }
+      try {
+        const ok = globalShortcut.register(accelerator, () => {
+          onTrigger(action)
+        })
+        registered[action] = ok
+        if (!ok) {
+          errors[action] = `快捷键 ${accelerator} 注册失败，可能已被其他应用占用`
+        }
+      } catch (err) {
+        registered[action] = false
+        const detail = err instanceof Error ? err.message : '格式无效'
+        errors[action] = `快捷键 ${accelerator} 无效：${detail}`
+      }
+    }
+
+    return { registered, errors }
+  }
+
+  unregisterAllShortcuts(): void {
+    globalShortcut.unregisterAll()
   }
 
   encryptSecret(plainText: string): Buffer {
@@ -52,10 +330,16 @@ export class ElectronDesktopHost implements DesktopHostPort {
       properties,
       filters: [{ name: 'PDF / Markdown 文件', extensions: ['pdf', 'md'] }]
     }
-    const result =
-      this.mainWindow && !this.mainWindow.isDestroyed()
-        ? await dialog.showOpenDialog(this.mainWindow, dialogOptions)
-        : await dialog.showOpenDialog(dialogOptions)
+    const targetWindow =
+      this.windowMode === 'floating' && this.floatingWindow && !this.floatingWindow.isDestroyed()
+        ? this.floatingWindow
+        : this.mainWindow && !this.mainWindow.isDestroyed()
+          ? this.mainWindow
+          : null
+
+    const result = targetWindow
+      ? await dialog.showOpenDialog(targetWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
 
     return result.canceled ? [] : result.filePaths
   }
