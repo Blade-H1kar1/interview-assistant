@@ -241,7 +241,7 @@ export function FloatingOverlayView({
   return (
     <div className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]">
       {/* Centered Floating Pill Top Bar */}
-      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-subtle)]/90 bg-[var(--bg-surface)]/95 px-3 py-1.5 shadow-[0_6px_24px_rgba(15,23,42,0.12)] backdrop-blur-md">
+      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 backdrop-blur-md">
         <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
 
         <button
@@ -411,7 +411,7 @@ export function FloatingOverlayView({
             aria-label="上一题"
             title="上一题"
             onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
-            className="absolute left-0 top-1/2 z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] shadow-md transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+            className="absolute left-0 top-1/2 z-10 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
           >
             <ChevronLeft className="h-4 w-4" />
           </button>
@@ -423,13 +423,13 @@ export function FloatingOverlayView({
             aria-label="下一题"
             title="下一题"
             onClick={() => setSelectedIndex((idx) => Math.min(qaRecords.length - 1, idx + 1))}
-            className="absolute right-0 top-1/2 z-10 flex h-8 w-8 translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 text-[var(--text-secondary)] shadow-md transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+            className="absolute right-0 top-1/2 z-10 flex h-8 w-8 translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
           >
             <ChevronRight className="h-4 w-4" />
           </button>
         )}
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)]/90 bg-[var(--bg-canvas)]/96 shadow-[0_12px_36px_rgba(15,23,42,0.14)] backdrop-blur-md">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)]/96 backdrop-blur-md">
           {error && (
             <div
               role="alert"
