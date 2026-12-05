@@ -209,6 +209,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ error: null })
       const settings = await window.interviewAssist.updateSettings(patch)
       set({ settings })
+      if (patch.micDeviceId !== undefined) {
+        const status = get().audioCaptureStatus
+        if (status.active) {
+          await rendererAudioCapture.sync(
+            status.active,
+            status.captureMode,
+            status.transcribeMyVoice,
+            (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
+            settings.micDeviceId
+          )
+        }
+      }
     } catch (err) {
       set({ error: formatErrorMessage(err) })
     }
@@ -255,7 +267,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         status.active,
         status.captureMode,
         status.transcribeMyVoice,
-        (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes)
+        (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
+        get().settings.micDeviceId
       )
     } catch (err) {
       rendererAudioCapture.stopAll()
@@ -293,7 +306,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           event.status.active,
           event.status.captureMode,
           event.status.transcribeMyVoice,
-          (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes)
+          (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
+          get().settings.micDeviceId
         )
         .catch((err) => {
           set({ error: formatErrorMessage(err) })

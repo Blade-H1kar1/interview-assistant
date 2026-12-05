@@ -168,7 +168,8 @@ export const AppSettingsSchema = z.object({
   answerMode: AnswerModeSchema,
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
-  transcribeMyVoice: z.boolean()
+  transcribeMyVoice: z.boolean(),
+  micDeviceId: z.string()
 })
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>
@@ -183,7 +184,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   answerMode: 'standard',
   customStylePrompt: '',
   answerFontSize: 15,
-  transcribeMyVoice: false
+  transcribeMyVoice: false,
+  micDeviceId: ''
 }
 
 export interface LlmConfigSummary {

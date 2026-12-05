@@ -11,6 +11,7 @@ import type {
   UpdateLlmConfigInput
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
+import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -245,6 +246,12 @@ export function SettingsView({
             asrConfig={asrConfig}
             onUpdateAsrConfig={onUpdateAsrConfig}
             onTestAsrConnection={onTestAsrConnection}
+          />
+
+          {/* Microphone Device Selection */}
+          <MicDeviceSelectorCard
+            selectedDeviceId={settings.micDeviceId}
+            onSelectDevice={(micDeviceId) => onUpdateSettings({ micDeviceId })}
           />
 
           {/* Theme */}

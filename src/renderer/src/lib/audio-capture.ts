@@ -52,6 +52,54 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
 registerProcessor('${WORKLET_PROCESSOR_NAME}', Pcm16kResamplerProcessor)
 `
 
+export interface AudioInputDeviceOption {
+  deviceId: string
+  label: string
+}
+
+export async function listAudioInputDevices(
+  requestPermissionIfNeeded = false
+): Promise<AudioInputDeviceOption[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) {
+    return []
+  }
+
+  let devices = await navigator.mediaDevices.enumerateDevices()
+  let inputs = devices.filter((d) => d.kind === 'audioinput')
+
+  const hasHiddenLabels = inputs.length > 0 && inputs.every((d) => !d.label)
+  if (requestPermissionIfNeeded && hasHiddenLabels && navigator.mediaDevices.getUserMedia) {
+    try {
+      const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+      for (const track of tempStream.getTracks()) {
+        track.stop()
+      }
+      devices = await navigator.mediaDevices.enumerateDevices()
+      inputs = devices.filter((d) => d.kind === 'audioinput')
+    } catch {
+      // User denied or no mic available; return whatever metadata we have
+    }
+  }
+
+  const seen = new Set<string>()
+  const options: AudioInputDeviceOption[] = []
+  let unnamedIndex = 1
+
+  for (const device of inputs) {
+    if (!device.deviceId || device.deviceId === 'default' || device.deviceId === 'communications') {
+      continue
+    }
+    if (seen.has(device.deviceId)) continue
+    seen.add(device.deviceId)
+    options.push({
+      deviceId: device.deviceId,
+      label: device.label.trim() || `麦克风设备 ${unnamedIndex++}`
+    })
+  }
+
+  return options
+}
+
 interface ActiveChannelPipeline {
   stream: MediaStream
   context: AudioContext
@@ -62,18 +110,22 @@ interface ActiveChannelPipeline {
 
 async function startChannelPipeline(
   channel: AudioChannel,
-  onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+  onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+  micDeviceId?: string
 ): Promise<ActiveChannelPipeline> {
+  const micConstraints: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: 1,
+    ...(micDeviceId ? { deviceId: { ideal: micDeviceId } } : {})
+  }
+
   const stream =
     channel === 'system'
       ? await captureSystemLoopbackStream()
       : await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1
-          },
+          audio: micConstraints,
           video: false
         })
 
@@ -148,16 +200,18 @@ function stopChannelPipeline(pipeline: ActiveChannelPipeline): void {
 
 export class RendererAudioCaptureController {
   private readonly pipelines = new Map<AudioChannel, ActiveChannelPipeline>()
+  private activeMicDeviceId = ''
   private syncQueue: Promise<void> = Promise.resolve()
 
   sync(
     active: boolean,
     captureMode: CaptureMode,
     transcribeMyVoice: boolean,
-    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+    micDeviceId = ''
   ): Promise<void> {
     const task = this.syncQueue.then(() =>
-      this.applySync(active, captureMode, transcribeMyVoice, onPcm)
+      this.applySync(active, captureMode, transcribeMyVoice, onPcm, micDeviceId)
     )
     this.syncQueue = task.catch(() => {})
     return task
@@ -167,7 +221,8 @@ export class RendererAudioCaptureController {
     active: boolean,
     captureMode: CaptureMode,
     transcribeMyVoice: boolean,
-    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+    micDeviceId: string
   ): Promise<void> {
     if (!active) {
       this.stopAll()
@@ -175,6 +230,13 @@ export class RendererAudioCaptureController {
     }
 
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
+
+    // Restart mic pipeline if selected device changed while capturing
+    if (desired.has('mic') && this.pipelines.has('mic') && this.activeMicDeviceId !== micDeviceId) {
+      const existingMic = this.pipelines.get('mic')!
+      this.pipelines.delete('mic')
+      stopChannelPipeline(existingMic)
+    }
 
     for (const [channel, pipeline] of Array.from(this.pipelines.entries())) {
       if (!desired.has(channel)) {
@@ -185,8 +247,11 @@ export class RendererAudioCaptureController {
 
     for (const channel of desired) {
       if (!this.pipelines.has(channel)) {
-        const pipeline = await startChannelPipeline(channel, onPcm)
+        const pipeline = await startChannelPipeline(channel, onPcm, micDeviceId)
         this.pipelines.set(channel, pipeline)
+        if (channel === 'mic') {
+          this.activeMicDeviceId = micDeviceId
+        }
       }
     }
   }
@@ -196,6 +261,7 @@ export class RendererAudioCaptureController {
       stopChannelPipeline(pipeline)
     }
     this.pipelines.clear()
+    this.activeMicDeviceId = ''
   }
 }
 

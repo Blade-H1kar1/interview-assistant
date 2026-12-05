@@ -89,7 +89,18 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     expect(reloaded.tencent.hasSecretKey).toBe(true)
     expect(reloaded.dashscope.hasApiKey).toBe(true)
     expect(reloaded.hotwords).toEqual(['React', 'TypeScript'])
+
+    expect(restarted.getSettings().micDeviceId).toBe('')
+    restarted.updateSettings({ micDeviceId: 'usb-mic-device-001' })
+    expect(restarted.getSettings().micDeviceId).toBe('usb-mic-device-001')
     restarted.close()
+
+    const restartedAgain = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, clock }
+    })
+    expect(restartedAgain.getSettings().micDeviceId).toBe('usb-mic-device-001')
+    restartedAgain.close()
   })
 
   it('saves ASR cost in dual mode by omitting mic stream unless transcribeMyVoice is enabled, and adapts on mode switch', async () => {
