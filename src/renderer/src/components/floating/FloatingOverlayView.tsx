@@ -59,7 +59,9 @@ interface FloatingQaBodyProps {
   displayQa: StreamingQaState | QaRecord
   showingStreaming: boolean
   fontSize: number
+  questionHeaderRef: React.RefObject<HTMLDivElement | null>
   scrollRef: React.RefObject<HTMLDivElement | null>
+  answerContentRef: React.RefObject<HTMLDivElement | null>
   onScroll: () => void
 }
 
@@ -67,7 +69,9 @@ function FloatingQaBody({
   displayQa,
   showingStreaming,
   fontSize,
+  questionHeaderRef,
   scrollRef,
+  answerContentRef,
   onScroll
 }: FloatingQaBodyProps): React.JSX.Element {
   const hasBrief = Boolean(displayQa.briefAnswer)
@@ -76,7 +80,7 @@ function FloatingQaBody({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Question Header */}
-      <div className="shrink-0 px-5 pt-4 pb-3">
+      <div ref={questionHeaderRef} className="shrink-0 px-5 pt-4 pb-3">
         <div className="flex items-center gap-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--accent)]">
             <Volume2 className="h-3.5 w-3.5" />
@@ -101,44 +105,46 @@ function FloatingQaBody({
         onScroll={onScroll}
         className="floating-qa-markdown mx-4 mb-4 min-h-0 flex-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)]/70 bg-[var(--bg-surface)] px-5 py-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
       >
-        {displayQa.sourceBadges.length > 0 && (
-          <div className="mb-3 flex flex-wrap gap-1.5">
-            {displayQa.sourceBadges.map((badge) => (
-              <span
-                key={badge}
-                className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
-              >
-                <FileText className="h-3 w-3 shrink-0" />
-                <span>{badge}</span>
-              </span>
-            ))}
-          </div>
-        )}
+        <div ref={answerContentRef}>
+          {displayQa.sourceBadges.length > 0 && (
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {displayQa.sourceBadges.map((badge) => (
+                <span
+                  key={badge}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+                >
+                  <FileText className="h-3 w-3 shrink-0" />
+                  <span>{badge}</span>
+                </span>
+              ))}
+            </div>
+          )}
 
-        {hasBrief && (
-          <div>
-            <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
-          </div>
-        )}
+          {hasBrief && (
+            <div>
+              <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
+            </div>
+          )}
 
-        {detailedContent && (
-          <div
-            className={cn(
-              hasBrief && 'mt-3.5 border-t border-[var(--border-subtle)]/80 pt-3.5'
-            )}
-          >
-            {hasBrief && (
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                展开详述
-              </div>
-            )}
-            <MarkdownContent content={detailedContent} fontSize={fontSize} />
-          </div>
-        )}
+          {detailedContent && (
+            <div
+              className={cn(
+                hasBrief && 'mt-3.5 border-t border-[var(--border-subtle)]/80 pt-3.5'
+              )}
+            >
+              {hasBrief && (
+                <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                  展开详述
+                </div>
+              )}
+              <MarkdownContent content={detailedContent} fontSize={fontSize} />
+            </div>
+          )}
 
-        {showingStreaming && !displayQa.rawAnswer && (
-          <div className="text-xs text-[var(--text-muted)]">正在等待大模型首字返回…</div>
-        )}
+          {showingStreaming && !displayQa.rawAnswer && (
+            <div className="text-xs text-[var(--text-muted)]">正在等待大模型首字返回…</div>
+          )}
+        </div>
       </div>
     </div>
   )
@@ -170,7 +176,12 @@ export function FloatingOverlayView({
   const transcriptSegments = detail?.transcriptSegments ?? []
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [togglingCapture, setTogglingCapture] = React.useState(false)
+  const headerRef = React.useRef<HTMLElement | null>(null)
+  const bannersRef = React.useRef<HTMLDivElement | null>(null)
+  const questionHeaderRef = React.useRef<HTMLDivElement | null>(null)
   const answerScrollRef = React.useRef<HTMLDivElement | null>(null)
+  const answerContentRef = React.useRef<HTMLDivElement | null>(null)
+  const emptyContentRef = React.useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = React.useRef(true)
 
   const activeStreaming =
@@ -205,6 +216,63 @@ export function FloatingOverlayView({
     if (!container || !stickToBottomRef.current) return
     container.scrollTop = container.scrollHeight
   }, [activeStreaming?.rawAnswer])
+
+  // Dynamically fit floating window height to rendered content
+  React.useEffect(() => {
+    if (!window.interviewAssist?.resizeFloatingHeight) return
+
+    let rafId: number | null = null
+    const measureAndResize = (): void => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId)
+      }
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        const headerHeight = headerRef.current?.offsetHeight ?? 40
+        const bannersHeight = bannersRef.current?.offsetHeight ?? 0
+        // Outer padding (py-2 = 16px) + gap-2.5 (10px) + main border (2px)
+        const chromeHeight = headerHeight + bannersHeight + 28
+
+        let bodyHeight = 140
+        if (displayQa) {
+          const qHeaderHeight = questionHeaderRef.current?.offsetHeight ?? 72
+          const contentHeight = answerContentRef.current?.offsetHeight ?? 48
+          // Inner answer card py-4 (32px) + border (2px) + mb-4 (16px) + 4px breathing room
+          bodyHeight = qHeaderHeight + contentHeight + 54
+        } else if (emptyContentRef.current) {
+          bodyHeight = emptyContentRef.current.offsetHeight + 40
+        }
+
+        window.interviewAssist.resizeFloatingHeight(chromeHeight + bodyHeight)
+      })
+    }
+
+    measureAndResize()
+
+    const observer = new ResizeObserver(measureAndResize)
+    for (const el of [
+      headerRef.current,
+      bannersRef.current,
+      questionHeaderRef.current,
+      answerContentRef.current,
+      emptyContentRef.current
+    ]) {
+      if (el) observer.observe(el)
+    }
+
+    return () => {
+      observer.disconnect()
+      if (rafId !== null) cancelAnimationFrame(rafId)
+    }
+  }, [
+    session?.id,
+    displayQa?.questionText,
+    displayQa?.rawAnswer,
+    selectedIndex,
+    error,
+    shortcutNotice,
+    settings.answerFontSize
+  ])
 
   function handleAnswerScroll(): void {
     const container = answerScrollRef.current
@@ -244,7 +312,10 @@ export function FloatingOverlayView({
       className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]"
     >
       {/* Centered Floating Pill Top Bar */}
-      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5">
+      <header
+        ref={headerRef}
+        className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5"
+      >
         <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
 
         <button
@@ -433,45 +504,52 @@ export function FloatingOverlayView({
         )}
 
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
-          {error && (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-1.5 text-[11px] text-[var(--danger)]"
-            >
-              <span className="truncate">{error}</span>
-              <button
-                type="button"
-                onClick={onClearError}
-                className="shrink-0 font-medium underline cursor-pointer"
+          <div ref={bannersRef} className="shrink-0">
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-1.5 text-[11px] text-[var(--danger)]"
               >
-                关闭
-              </button>
-            </div>
-          )}
+                <span className="truncate">{error}</span>
+                <button
+                  type="button"
+                  onClick={onClearError}
+                  className="shrink-0 font-medium underline cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+            )}
 
-          {shortcutNotice && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-4 py-1.5 text-[11px] text-[var(--accent)]">
-              <span className="truncate">{shortcutNotice}</span>
-              <button
-                type="button"
-                onClick={onClearShortcutNotice}
-                className="shrink-0 font-medium underline cursor-pointer"
-              >
-                知道了
-              </button>
-            </div>
-          )}
+            {shortcutNotice && (
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-4 py-1.5 text-[11px] text-[var(--accent)]">
+                <span className="truncate">{shortcutNotice}</span>
+                <button
+                  type="button"
+                  onClick={onClearShortcutNotice}
+                  className="shrink-0 font-medium underline cursor-pointer"
+                >
+                  知道了
+                </button>
+              </div>
+            )}
+          </div>
 
           {!session ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              <p className="text-xs text-[var(--text-secondary)]">当前没有活跃的面试会话</p>
-              <Button variant="primary" size="sm" onClick={() => void onReturnToMain()}>
-                回到主窗口
-              </Button>
+            <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
+              <div ref={emptyContentRef} className="flex flex-col items-center gap-3">
+                <p className="text-xs text-[var(--text-secondary)]">当前没有活跃的面试会话</p>
+                <Button variant="primary" size="sm" onClick={() => void onReturnToMain()}>
+                  回到主窗口
+                </Button>
+              </div>
             </div>
           ) : !displayQa ? (
             <div className="flex flex-1 flex-col justify-center p-5">
-              <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center">
+              <div
+                ref={emptyContentRef}
+                className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center"
+              >
                 <div className="text-sm font-semibold text-[var(--text-primary)]">
                   {session.title} · 等待首个提问
                 </div>
@@ -487,7 +565,9 @@ export function FloatingOverlayView({
               displayQa={displayQa}
               showingStreaming={showingStreaming}
               fontSize={settings.answerFontSize}
+              questionHeaderRef={questionHeaderRef}
               scrollRef={answerScrollRef}
+              answerContentRef={answerContentRef}
               onScroll={handleAnswerScroll}
             />
           )}

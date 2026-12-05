@@ -95,6 +95,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) => {
     appCore.triggerScreenshotQa(sessionId)
   })
+  ipcMain.on(IPC_CHANNELS.DESKTOP_RESIZE_FLOATING_HEIGHT, (_event, height: number) => {
+    desktopHost.setFloatingContentHeight(height)
+  })
   ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_GET, () => appCore.getLlmConfig())
   ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_UPDATE, (_event, input: UpdateLlmConfigInput) =>
     appCore.updateLlmConfig(input)
@@ -195,7 +198,7 @@ function createFloatingWindow(options: {
     width: options.bounds.width,
     height: options.bounds.height,
     minWidth: 440,
-    minHeight: 280,
+    minHeight: 180,
     frame: false,
     transparent: true,
     resizable: true,

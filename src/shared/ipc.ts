@@ -40,6 +40,7 @@ export const IPC_CHANNELS = {
   DESKTOP_SET_ACTIVE_SESSION: 'desktop:setActiveSession',
   DESKTOP_TOGGLE_HIDDEN: 'desktop:toggleHidden',
   DESKTOP_TRIGGER_SCREENSHOT_QA: 'desktop:triggerScreenshotQa',
+  DESKTOP_RESIZE_FLOATING_HEIGHT: 'desktop:resizeFloatingHeight',
   DESKTOP_EVENT: 'desktop:event',
   LLM_CONFIG_GET: 'llm:getConfig',
   LLM_CONFIG_UPDATE: 'llm:updateConfig',
@@ -88,6 +89,7 @@ export interface InterviewAssistApi {
   setActiveSession(sessionId: string | null): Promise<DesktopWindowState>
   toggleWindowHidden(): Promise<DesktopWindowState>
   triggerScreenshotQa(sessionId?: string): Promise<void>
+  resizeFloatingHeight(height: number): void
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): Promise<LlmConfigSummary>
   updateLlmConfig(input: UpdateLlmConfigInput): Promise<LlmConfigSummary>

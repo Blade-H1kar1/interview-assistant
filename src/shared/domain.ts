@@ -181,7 +181,7 @@ export const FloatingWindowBoundsSchema = z.object({
   x: z.number().int().optional(),
   y: z.number().int().optional(),
   width: z.number().int().min(320).max(7680),
-  height: z.number().int().min(260).max(4320)
+  height: z.number().int().min(180).max(4320)
 })
 export type FloatingWindowBounds = z.infer<typeof FloatingWindowBoundsSchema>
 

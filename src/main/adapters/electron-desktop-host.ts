@@ -26,7 +26,7 @@ function clampOpacity(value: number): number {
 
 function resolveSafeFloatingBounds(bounds: FloatingWindowBounds): FloatingWindowBounds {
   const width = Math.max(320, Math.round(bounds.width))
-  const height = Math.max(260, Math.round(bounds.height))
+  const height = Math.max(180, Math.round(bounds.height))
 
   if (bounds.x !== undefined && bounds.y !== undefined) {
     const displays = screen.getAllDisplays()
@@ -169,6 +169,37 @@ export class ElectronDesktopHost implements DesktopHostPort {
       } finally {
         this.suppressBoundsEvents = false
       }
+    }
+  }
+
+  setFloatingContentHeight(desiredHeight: number): void {
+    if (!this.floatingWindow || this.floatingWindow.isDestroyed()) return
+    if (!Number.isFinite(desiredHeight)) return
+
+    const current = this.floatingWindow.getBounds()
+    const display = screen.getDisplayMatching(current)
+    const workArea = display.workArea
+    const maxHeight = Math.max(280, Math.min(760, Math.floor(workArea.height * 0.78)))
+    const targetHeight = Math.max(180, Math.min(maxHeight, Math.ceil(desiredHeight)))
+
+    if (Math.abs(targetHeight - current.height) < 2) return
+
+    const maxBottom = workArea.y + workArea.height
+    const nextY =
+      current.y + targetHeight > maxBottom
+        ? Math.max(workArea.y, maxBottom - targetHeight)
+        : current.y
+
+    this.suppressBoundsEvents = true
+    try {
+      this.floatingWindow.setBounds({
+        x: current.x,
+        y: nextY,
+        width: current.width,
+        height: targetHeight
+      })
+    } finally {
+      this.suppressBoundsEvents = false
     }
   }
 

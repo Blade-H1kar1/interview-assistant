@@ -32,6 +32,9 @@ const interviewAssistApi: InterviewAssistApi = {
   toggleWindowHidden: () => ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TOGGLE_HIDDEN),
   triggerScreenshotQa: (sessionId?: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, sessionId),
+  resizeFloatingHeight: (height: number) => {
+    ipcRenderer.send(IPC_CHANNELS.DESKTOP_RESIZE_FLOATING_HEIGHT, height)
+  },
   onDesktopEvent: (listener: (event: DesktopEvent) => void) => {
     const handler = (_ipcEvent: IpcRendererEvent, payload: DesktopEvent): void => {
       listener(payload)
