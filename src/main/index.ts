@@ -203,7 +203,8 @@ function createFloatingWindow(options: {
     skipTaskbar: true,
     show: false,
     hasShadow: false,
-    title: 'Interview Assist · 悬浮模式',
+    autoHideMenuBar: true,
+    title: '',
     backgroundColor: '#00000000',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -214,7 +215,6 @@ function createFloatingWindow(options: {
   })
 
   window.setContentProtection(options.contentProtectionEnabled)
-  window.setOpacity(options.opacity)
   window.setAlwaysOnTop(true, 'screen-saver')
 
   window.on('close', (event) => {

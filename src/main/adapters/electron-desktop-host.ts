@@ -87,7 +87,6 @@ export class ElectronDesktopHost implements DesktopHostPort {
 
     this.floatingWindow.setContentProtection(this.contentProtectionEnabled)
     this.floatingWindow.setAlwaysOnTop(true, 'screen-saver')
-    this.floatingWindow.setOpacity(this.floatingOpacity)
 
     const scheduleEmitBounds = (): void => {
       if (this.suppressBoundsEvents || !this.floatingWindow || this.floatingWindow.isDestroyed()) {
@@ -153,9 +152,6 @@ export class ElectronDesktopHost implements DesktopHostPort {
 
   setFloatingOpacity(opacity: number): void {
     this.floatingOpacity = clampOpacity(opacity)
-    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
-      this.floatingWindow.setOpacity(this.floatingOpacity)
-    }
   }
 
   setFloatingBounds(bounds: FloatingWindowBounds): void {
@@ -205,7 +201,6 @@ export class ElectronDesktopHost implements DesktopHostPort {
     if (floating && !floating.isDestroyed()) {
       floating.setContentProtection(this.contentProtectionEnabled)
       floating.setAlwaysOnTop(true, 'screen-saver')
-      floating.setOpacity(this.floatingOpacity)
       this.revealFloatingWhenReady(floating)
     }
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {

@@ -239,9 +239,12 @@ export function FloatingOverlayView({
       : `第 ${displayQa?.sequenceNo ?? selectedIndex + 1} 题`
 
   return (
-    <div className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]">
+    <div
+      style={{ opacity: settings.floatingOpacity }}
+      className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]"
+    >
       {/* Centered Floating Pill Top Bar */}
-      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 backdrop-blur-md">
+      <header className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5">
         <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
 
         <button
@@ -429,7 +432,7 @@ export function FloatingOverlayView({
           </button>
         )}
 
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)]/96 backdrop-blur-md">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)]">
           {error && (
             <div
               role="alert"
