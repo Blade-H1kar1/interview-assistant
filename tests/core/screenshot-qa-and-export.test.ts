@@ -181,9 +181,7 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
 
     const session = core.createSession({
       title: '某大厂 / 前端架构一面',
-      company: '星辰科技',
       position: '高级前端工程师',
-      techStack: 'TypeScript / Electron / React',
       jd: '负责桌面客户端性能与稳定性建设',
       resumeId: resume.id,
       mountedKbIds: [kb.id],
@@ -232,9 +230,7 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
     expect(file1.defaultFileName).toMatch(/\.md$/)
     expect(file1.defaultFileName).not.toMatch(/[\\/:*?"<>|]/)
     expect(file1.content).toContain('# 某大厂 / 前端架构一面')
-    expect(file1.content).toContain('星辰科技')
     expect(file1.content).toContain('高级前端工程师')
-    expect(file1.content).toContain('TypeScript / Electron / React')
     expect(file1.content).toContain('负责桌面客户端性能与稳定性建设')
     expect(file1.content).toContain('### 第 1 题：客户端性能优化怎么做？')
     expect(file1.content).toContain('### 第 2 题：请分析这张火焰图瓶颈')

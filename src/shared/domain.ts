@@ -107,10 +107,8 @@ export type UpdateKnowledgeDocumentInput = z.infer<typeof UpdateKnowledgeDocumen
 
 export interface JobContext {
   title: string
-  company: string
   position: string
   jd: string
-  techStack: string
 }
 
 export interface InterviewSession extends JobContext {
@@ -126,10 +124,8 @@ export interface InterviewSession extends JobContext {
 
 const SessionFieldsInputSchema = z.object({
   title: z.string().optional(),
-  company: z.string().optional(),
   position: z.string().optional(),
   jd: z.string().optional(),
-  techStack: z.string().optional(),
   resumeId: z.string().nullable().optional(),
   mountedKbIds: z.array(z.string()).optional(),
   captureMode: CaptureModeSchema.optional()
@@ -411,6 +407,16 @@ export interface ExportSessionMarkdownResult {
 }
 
 export type QaStreamEvent =
+  | {
+      type: 'checking'
+      requestId: string
+      sessionId: string
+    }
+  | {
+      type: 'skipped'
+      requestId: string
+      sessionId: string
+    }
   | {
       type: 'start'
       requestId: string

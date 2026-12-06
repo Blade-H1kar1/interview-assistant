@@ -219,6 +219,7 @@ describe('DashscopeAsrAdapter — Protocol Contract', () => {
     expect(runTask.payload.parameters).toEqual({
       format: 'pcm',
       sample_rate: 16000,
+      max_sentence_silence: 600,
       vocabulary_id: 'vocab-001'
     })
 

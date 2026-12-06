@@ -33,6 +33,7 @@ export function App(): React.JSX.Element {
     sessions,
     activeSessionDetail,
     streamingQa,
+    qaCheckingSessionId,
     resumes,
     knowledgeBases,
     knowledgeDocumentsByKbId,
@@ -147,6 +148,7 @@ export function App(): React.JSX.Element {
           audioCaptureStatus={audioCaptureStatus}
           interimTranscripts={interimTranscripts}
           streamingQa={streamingQa}
+          qaCheckingSessionId={qaCheckingSessionId}
           error={error}
           shortcutNotice={shortcutNotice}
           onClearError={clearError}
@@ -199,6 +201,7 @@ export function App(): React.JSX.Element {
             audioCaptureStatus={audioCaptureStatus}
             interimTranscripts={interimTranscripts}
             streamingQa={streamingQa}
+            qaCheckingSessionId={qaCheckingSessionId}
             busy={busy}
             onBack={closeSession}
             onOpenSettings={() => setActiveNav('settings')}

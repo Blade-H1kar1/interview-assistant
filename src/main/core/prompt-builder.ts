@@ -51,9 +51,7 @@ export function splitTwoSectionAnswer(
 
 function buildJobContextBlock(session: InterviewSession): string {
   const lines = [
-    session.company && `- 目标公司：${session.company}`,
     session.position && `- 目标职位：${session.position}`,
-    session.techStack && `- 技术栈/编程语言：${session.techStack}`,
     session.jd && `- 职位描述（JD）：\n${session.jd}`
   ].filter(Boolean) as string[]
 

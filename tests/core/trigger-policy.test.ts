@@ -451,10 +451,12 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     expect(llmClient.streamRequests).toHaveLength(2)
     expect(llmClient.streamRequests[1].messages[0].content).toContain('[SKIP]')
-    expect(qaEvents).toHaveLength(0)
+    expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
+    expect(core.getActiveQaStream()).toBeNull()
     expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(1)
 
     // 3. Genuine interviewer question in mic mode => passes gate, streams & persists normally
+    qaEvents.length = 0
     clock.advanceMs(4000)
     llmClient.nextChunks = [
       '### 核心要点\n- MVCC 通过 ReadView 与 Undo Log 版本链实现非阻塞读。\n\n',
@@ -470,7 +472,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     await flushMicrotasks()
 
     expect(llmClient.streamRequests).toHaveLength(3)
-    expect(qaEvents.map((e) => e.type)).toEqual(['start', 'delta', 'delta', 'done'])
+    expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'start', 'delta', 'delta', 'done'])
     const detail = core.getSessionDetail(session.id)
     expect(detail?.qaRecords).toHaveLength(2)
     expect(detail?.qaRecords[1]).toMatchObject({
@@ -575,5 +577,83 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     const duplicateAfterFinalize = await core.quickAnswer(session.id)
     expect(duplicateAfterFinalize).toBeNull()
     expect(llmClient.streamRequests).toHaveLength(3)
+  })
+
+  it('deducts elapsed interim silence on final and never fires prematurely while interim is still unfinalized', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      silenceTimeoutMs: 800,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '消除双重停顿测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // Case 1: interim stops changing at t=0, duplicate interim arrives at t=300, final arrives at t=600
+    // => remaining silence is 200ms (total 800ms from last speech change), NOT 600 + 800 = 1400ms
+    asrProvider.emitTranscript('mic', {
+      text: '线上慢SQL怎么排查和优化',
+      startMs: 1000,
+      endMs: 3000,
+      isFinal: false
+    })
+    clock.advanceMs(300)
+    // Duplicate unchanged interim must NOT reset the silence countdown
+    asrProvider.emitTranscript('mic', {
+      text: '线上慢SQL怎么排查和优化',
+      startMs: 1000,
+      endMs: 3300,
+      isFinal: false
+    })
+    clock.advanceMs(300) // t=600ms since last text change
+    asrProvider.emitTranscript('mic', {
+      text: '线上慢SQL怎么排查和优化？',
+      startMs: 1000,
+      endMs: 3600,
+      isFinal: true
+    })
+
+    clock.advanceMs(150) // t=750ms
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    clock.advanceMs(50) // t=800ms
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.qaRecords[0]?.questionText).toBe(
+      '线上慢SQL怎么排查和优化？'
+    )
+
+    // Case 2: ASR pauses interim updates for > silenceTimeoutMs mid-sentence (1500ms > 800ms)
+    // => must NOT fire prematurely on half-finished interim; triggers 200ms after full final arrives
+    clock.advanceMs(4000)
+    asrProvider.emitTranscript('mic', {
+      text: 'In诺oDB为什么推',
+      startMs: 10000,
+      endMs: 11200,
+      isFinal: false
+    })
+    clock.advanceMs(1500)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    asrProvider.emitTranscript('mic', {
+      text: 'InnoDB为什么推荐自增整形主键，不推荐UUID？',
+      startMs: 10000,
+      endMs: 13500,
+      isFinal: true
+    })
+    clock.advanceMs(150)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    clock.advanceMs(50) // 200ms post-final buffer elapsed
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(2)
+    expect(core.getSessionDetail(session.id)?.qaRecords[1]?.questionText).toBe(
+      'InnoDB为什么推荐自增整形主键，不推荐UUID？'
+    )
   })
 })

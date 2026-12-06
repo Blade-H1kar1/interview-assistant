@@ -58,9 +58,7 @@ export function formatSessionMarkdown(
   const { session, qaRecords, transcriptSegments } = detail
   const lines: string[] = [`# ${session.title}`, '', '## 岗位上下文与会话信息', '']
 
-  if (session.company) lines.push(`- **目标公司**：${session.company}`)
   if (session.position) lines.push(`- **目标职位**：${session.position}`)
-  if (session.techStack) lines.push(`- **技术栈/编程语言**：${session.techStack}`)
   lines.push(`- **采集模式**：${session.captureMode === 'dual' ? '双路模式' : '单麦模式'}`)
   lines.push(`- **创建时间**：${session.createdAt}`)
   lines.push(`- **更新时间**：${session.updatedAt}`)

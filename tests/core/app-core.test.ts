@@ -90,10 +90,8 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     const expectedTitle = `面试 ${expectedDate.getFullYear()}-${String(expectedDate.getMonth() + 1).padStart(2, '0')}-${String(expectedDate.getDate()).padStart(2, '0')} ${String(expectedDate.getHours()).padStart(2, '0')}:${String(expectedDate.getMinutes()).padStart(2, '0')}`
     expect(created.id).toBeTruthy()
     expect(created.title).toBe(expectedTitle)
-    expect(created.company).toBe('')
     expect(created.position).toBe('')
     expect(created.jd).toBe('')
-    expect(created.techStack).toBe('')
     expect(created.resumeId).toBeNull()
     expect(created.mountedKbIds).toEqual([])
     expect(created.status).toBe('active')
@@ -125,19 +123,15 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
 
     const core = createApplicationCore({ dbPath, ports: { desktopHost, clock } })
     const first = core.createSession({
-      company: 'Acme Tech',
-      position: '前端工程师',
-      techStack: 'React, TypeScript'
+      position: '前端工程师'
     })
-    expect(first.title).toBe('Acme Tech · 前端工程师')
+    expect(first.title).toBe('前端工程师')
 
     clock.advanceMs(60_000)
     const second = core.createSession({
       title: '后端架构一面',
-      company: 'Beta Cloud',
       position: '高级后端',
       jd: '负责高并发分布式系统研发',
-      techStack: 'Go, PostgreSQL',
       captureMode: 'mic'
     })
     expect(second.title).toBe('后端架构一面')
@@ -153,7 +147,7 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     })
 
     expect(updatedFirst.title).toBe('Acme 前端终面')
-    expect(updatedFirst.company).toBe('Acme Tech')
+    expect(updatedFirst.position).toBe('前端工程师')
     expect(updatedFirst.jd).toBe('Electron + React 桌面客户端架构设计')
     expect(updatedFirst.captureMode).toBe('mic')
     expect(updatedFirst.updatedAt).toBe('2026-12-05T10:02:00.000Z')

@@ -85,17 +85,38 @@ function toOpenAiMessages(messages: LlmChatMessage[]): ChatCompletionMessagePara
   })
 }
 
+const MAX_CACHED_CLIENTS = 4
+
 export class OpenAiLlmClient implements LlmClientPort {
-  private createClient(config: LlmResolvedConfig): OpenAI {
-    return new OpenAI({
-      baseURL: normalizeBaseUrl(config.baseUrl),
-      apiKey: config.apiKey || 'local-no-key',
+  private readonly clientCache = new Map<string, OpenAI>()
+
+  private getClient(config: LlmResolvedConfig): OpenAI {
+    const baseURL = normalizeBaseUrl(config.baseUrl)
+    const apiKey = config.apiKey || 'local-no-key'
+    const cacheKey = `${baseURL}\0${apiKey}`
+    const cached = this.clientCache.get(cacheKey)
+    if (cached) {
+      return cached
+    }
+
+    if (this.clientCache.size >= MAX_CACHED_CLIENTS) {
+      const oldestKey = this.clientCache.keys().next().value
+      if (oldestKey !== undefined) {
+        this.clientCache.delete(oldestKey)
+      }
+    }
+
+    const client = new OpenAI({
+      baseURL,
+      apiKey,
       maxRetries: 0
     })
+    this.clientCache.set(cacheKey, client)
+    return client
   }
 
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
-    const client = this.createClient(request)
+    const client = this.getClient(request)
     const hasImage = requestContainsImage(request.messages)
     try {
       const stream = await client.chat.completions.create(
@@ -122,7 +143,7 @@ export class OpenAiLlmClient implements LlmClientPort {
   }
 
   async testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult> {
-    const client = this.createClient(config)
+    const client = this.getClient(config)
     const startedAt = Date.now()
     try {
       await client.chat.completions.create({

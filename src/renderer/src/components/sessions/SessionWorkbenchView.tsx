@@ -65,6 +65,7 @@ interface SessionWorkbenchViewProps {
   audioCaptureStatus: AudioCaptureStatus
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
+  qaCheckingSessionId: string | null
   busy: boolean
   onBack: () => void
   onOpenSettings: () => void
@@ -149,6 +150,7 @@ export function SessionWorkbenchView({
   audioCaptureStatus,
   interimTranscripts,
   streamingQa,
+  qaCheckingSessionId,
   busy,
   onBack,
   onOpenSettings,
@@ -188,6 +190,7 @@ export function SessionWorkbenchView({
   const prevSessionIdRef = React.useRef(session.id)
 
   const activeStreaming = streamingQa && streamingQa.sessionId === session.id ? streamingQa : null
+  const isCheckingQa = Boolean(qaCheckingSessionId === session.id && !activeStreaming)
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession =
@@ -436,9 +439,7 @@ export function SessionWorkbenchView({
   const mountedKbs = knowledgeBases.filter((kb) => session.mountedKbIds.includes(kb.id))
 
   const contextItems = [
-    session.company && `公司：${session.company}`,
     session.position && `职位：${session.position}`,
-    session.techStack && `技术栈：${session.techStack}`,
     linkedResume && `简历：${linkedResume.title}`,
     mountedKbs.length > 0 && `知识库：${mountedKbs.map((kb) => kb.name).join('、')}`
   ].filter(Boolean) as string[]
@@ -807,6 +808,12 @@ export function SessionWorkbenchView({
                         <span>生成中</span>
                       </Badge>
                     )}
+                    {isCheckingQa && (
+                      <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+                        <span>识别提问中…</span>
+                      </span>
+                    )}
                   </div>
 
                   <div className="ml-auto flex items-center gap-1">
@@ -1118,7 +1125,11 @@ export function SessionWorkbenchView({
                 />
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    {activeStreaming ? '正在生成回答…' : 'Enter 发送 · Shift + Enter 换行'}
+                    {activeStreaming
+                      ? '正在生成回答…'
+                      : isCheckingQa
+                        ? '正在识别提问…'
+                        : 'Enter 发送 · Shift + Enter 换行'}
                   </span>
                   <Button
                     variant="primary"

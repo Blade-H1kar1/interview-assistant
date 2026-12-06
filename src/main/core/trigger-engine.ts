@@ -36,11 +36,20 @@ interface InterimSnapshot {
   channel: AudioChannel
   speaker: Speaker
   text: string
+  normalizedText: string
   startMs: number
   endMs: number
+  lastChangedAtMs: number
+}
+
+interface ConsumedInterimRef {
+  channel: AudioChannel
+  startMs: number
+  normalizedText: string
 }
 
 const DEFAULT_COOLDOWN_MS = 2500
+const MIN_POST_FINAL_SILENCE_BUFFER_MS = 200
 
 const SMALL_TALK_PHRASES = new Set([
   '嗯',
@@ -264,11 +273,7 @@ export class TriggerEngine {
   private lastTriggerAtMs: number | null = null
   private suppressMicKeywordFinalUntilMs: number | null = null
   private consumedSystemInterimStartMs: number | null = null
-  private lastManualConsumedInterim: {
-    channel: AudioChannel
-    startMs: number
-    normalizedText: string
-  } | null = null
+  private lastManualConsumedInterim: ConsumedInterimRef | null = null
 
   constructor(deps: TriggerEngineDeps) {
     this.deps = deps
@@ -400,12 +405,19 @@ export class TriggerEngine {
   }
 
   private handleInterim(event: Extract<TranscriptStreamEvent, { type: 'interim' }>): void {
+    const nowMs = this.deps.clock.now().getTime()
+    const normalizedText = normalizeForFilter(event.text)
+    const prev = this.latestInterims[event.channel]
+    const textChanged = !prev || prev.normalizedText !== normalizedText
+
     this.latestInterims[event.channel] = {
       channel: event.channel,
       speaker: event.speaker,
       text: event.text,
+      normalizedText,
       startMs: event.startMs,
-      endMs: event.endMs
+      endMs: event.endMs,
+      lastChangedAtMs: textChanged ? nowMs : prev.lastChangedAtMs
     }
 
     const policy = this.deps.getPolicy()
@@ -420,24 +432,28 @@ export class TriggerEngine {
         triggerPhrases: policy.triggerPhrases
       })
       if (triggered) {
-        this.suppressMicKeywordFinalUntilMs = this.deps.clock.now().getTime() + this.cooldownMs
+        this.suppressMicKeywordFinalUntilMs = nowMs + this.cooldownMs
         return
       }
     }
 
     if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
-      this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+      // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
+      this.cancelSilenceTimer()
     }
   }
 
   private handleFinal(event: Extract<TranscriptStreamEvent, { type: 'final' }>): void {
+    const prevInterim = this.latestInterims[event.channel]
     delete this.latestInterims[event.channel]
+    const finalNormalizedText = normalizeForFilter(event.segment.text)
+
     if (this.lastManualConsumedInterim?.channel === event.channel) {
       const consumed = this.lastManualConsumedInterim
       this.lastManualConsumedInterim = null
       if (
         event.segment.startMs === consumed.startMs ||
-        normalizeForFilter(event.segment.text) === consumed.normalizedText
+        finalNormalizedText === consumed.normalizedText
       ) {
         this.consumedSegmentIds.add(event.segment.id)
         return
@@ -485,7 +501,16 @@ export class TriggerEngine {
     }
 
     if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
-      this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+      const sameUtteranceAsInterim =
+        prevInterim !== undefined &&
+        (prevInterim.startMs === event.segment.startMs ||
+          prevInterim.normalizedText === finalNormalizedText)
+      const elapsedMs = sameUtteranceAsInterim
+        ? Math.max(0, nowMs - prevInterim.lastChangedAtMs)
+        : 0
+      const minBufferMs = Math.min(MIN_POST_FINAL_SILENCE_BUFFER_MS, policy.silenceTimeoutMs)
+      const remainingMs = Math.max(minBufferMs, policy.silenceTimeoutMs - elapsedMs)
+      this.armSilenceTimer(event.sessionId, remainingMs)
     }
   }
 
@@ -617,6 +642,11 @@ export class TriggerEngine {
     if (this.isInCooldown() || this.deps.isQaInFlight()) return
 
     const captureMode = this.deps.getCaptureMode()
+    const eligibleChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
+    if (this.latestInterims[eligibleChannel]?.text.trim()) {
+      return
+    }
+
     const segments = this.deps.getSessionSegments(sessionId)
     const candidates = segments.filter((seg) => {
       if (this.consumedSegmentIds.has(seg.id)) return false

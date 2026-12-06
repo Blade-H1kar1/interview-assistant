@@ -89,13 +89,27 @@ export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
   }
 }
 
+export interface LlmResponseTiming {
+  ttftMs: number | null
+  totalMs: number
+}
+
 export function appendLlmResponseLog(
   filePath: string | null,
-  result: { status: 'done'; rawAnswer: string } | { status: 'skipped' } | { status: 'error'; message: string }
+  result:
+    | { status: 'done'; rawAnswer: string; timing?: LlmResponseTiming }
+    | { status: 'skipped'; timing?: LlmResponseTiming }
+    | { status: 'error'; message: string; timing?: LlmResponseTiming }
 ): void {
   if (!filePath) return
   try {
     const lines = ['---', '', `## Response (${result.status})`, '']
+    if (result.timing) {
+      const ttftLabel =
+        result.timing.ttftMs !== null ? `${Math.max(0, Math.round(result.timing.ttftMs))}ms` : 'n/a'
+      const totalLabel = `${Math.max(0, Math.round(result.timing.totalMs))}ms`
+      lines.push(`- timing: ttft=${ttftLabel}, total=${totalLabel}`, '')
+    }
     if (result.status === 'done') {
       lines.push(result.rawAnswer)
     } else if (result.status === 'skipped') {

@@ -110,11 +110,7 @@ export function SessionListView({
         ) : (
           <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
             {sessions.map((session) => {
-              const contextParts = [
-                session.company,
-                session.position,
-                session.techStack
-              ].filter(Boolean)
+              const contextParts = [session.position].filter(Boolean)
               const isListening =
                 audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
 
@@ -152,7 +148,7 @@ export function SessionListView({
                     <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
                       {contextParts.length > 0
                         ? contextParts.join(' / ')
-                        : '未填写岗位上下文'}
+                        : ''}
                     </span>
                   </div>
 

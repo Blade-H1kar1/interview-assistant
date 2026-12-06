@@ -47,10 +47,8 @@ export function openDatabase(dbPath: string): SqliteDb {
     CREATE TABLE IF NOT EXISTS interview_sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
-      company TEXT NOT NULL DEFAULT '',
       position TEXT NOT NULL DEFAULT '',
       jd TEXT NOT NULL DEFAULT '',
-      tech_stack TEXT NOT NULL DEFAULT '',
       resume_id TEXT,
       mounted_kb_ids_json TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL DEFAULT 'active',

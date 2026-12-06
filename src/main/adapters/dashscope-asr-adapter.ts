@@ -16,11 +16,15 @@ import type {
 
 const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/'
 const CONNECT_TIMEOUT_MS = 8_000
+const DEFAULT_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 600
+const MIN_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 200
+const MAX_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 6_000
 
 export interface DashscopeRunTaskParams {
   taskId: string
   model: DashscopeAsrModel
   vocabularyId?: string
+  maxSentenceSilenceMs?: number
 }
 
 export interface DashscopeRunTaskFrame {
@@ -37,6 +41,7 @@ export interface DashscopeRunTaskFrame {
     parameters: {
       format: 'pcm'
       sample_rate: 16000
+      max_sentence_silence: number
       vocabulary_id?: string
     }
     input: Record<string, never>
@@ -62,9 +67,17 @@ export type ParsedDashscopeMessage =
   | { kind: 'ignore' }
 
 export function buildDashscopeRunTaskFrame(params: DashscopeRunTaskParams): DashscopeRunTaskFrame {
+  const rawSilence = params.maxSentenceSilenceMs ?? DEFAULT_DASHSCOPE_MAX_SENTENCE_SILENCE_MS
+  const clampedSilence = Math.max(
+    MIN_DASHSCOPE_MAX_SENTENCE_SILENCE_MS,
+    Math.min(MAX_DASHSCOPE_MAX_SENTENCE_SILENCE_MS, Math.round(rawSilence))
+  )
   const parameters: DashscopeRunTaskFrame['payload']['parameters'] = {
     format: 'pcm',
-    sample_rate: 16000
+    sample_rate: 16000,
+    max_sentence_silence: clampedSilence,
+    semantic_punctuation_enabled: true,
+    disfluency_removal_enabled: true
   }
   const vocab = params.vocabularyId?.trim()
   if (vocab) {

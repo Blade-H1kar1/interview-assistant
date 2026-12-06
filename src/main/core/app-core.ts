@@ -198,10 +198,8 @@ interface StoredAsrMeta {
 interface SessionRow {
   id: string
   title: string
-  company: string
   position: string
   jd: string
-  tech_stack: string
   resume_id: string | null
   mounted_kb_ids_json: string
   status: InterviewSessionStatus
@@ -284,17 +282,12 @@ function formatSessionAutoTitle(date: Date): string {
   return `面试 ${year}-${month}-${day} ${hours}:${minutes}`
 }
 
-function deriveSessionTitle(
-  title: string,
-  company: string,
-  position: string,
-  now: Date
-): string {
+function deriveSessionTitle(title: string, position: string, now: Date): string {
   const trimmedTitle = title.trim()
   if (trimmedTitle) return trimmedTitle
 
-  const parts = [company.trim(), position.trim()].filter(Boolean)
-  if (parts.length > 0) return parts.join(' · ')
+  const trimmedPosition = position.trim()
+  if (trimmedPosition) return trimmedPosition
 
   return formatSessionAutoTitle(now)
 }
@@ -303,10 +296,8 @@ function mapSessionRow(row: SessionRow): InterviewSession {
   return {
     id: row.id,
     title: row.title,
-    company: row.company,
     position: row.position,
     jd: row.jd,
-    techStack: row.tech_stack,
     resumeId: row.resume_id,
     mountedKbIds: parseJsonStringArray(row.mounted_kb_ids_json),
     status: row.status,
@@ -1149,6 +1140,21 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       onDelta: emitDelta
     })
 
+    if (params.enableSkipGate) {
+      emitQaEvent({
+        type: 'checking',
+        requestId,
+        sessionId: session.id
+      })
+    }
+
+    const requestStartedAtMs = clock.now().getTime()
+    let firstDeltaAtMs: number | null = null
+    const buildTiming = (): { ttftMs: number | null; totalMs: number } => ({
+      ttftMs: firstDeltaAtMs !== null ? Math.max(0, firstDeltaAtMs - requestStartedAtMs) : null,
+      totalMs: Math.max(0, clock.now().getTime() - requestStartedAtMs)
+    })
+
     let rawAnswer = ''
     qaInFlightCount += 1
     try {
@@ -1158,23 +1164,46 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           messages,
           signal: abortController.signal
         },
-        (delta) => streamController.pushDelta(delta)
+        (delta) => {
+          if (firstDeltaAtMs === null) {
+            firstDeltaAtMs = clock.now().getTime()
+          }
+          streamController.pushDelta(delta)
+        }
       )
 
       const finalized = streamController.finalize(streamedResult)
       if (finalized === null) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'skipped' })
+        appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
+        emitQaEvent({
+          type: 'skipped',
+          requestId,
+          sessionId: session.id
+        })
         return null
       }
       rawAnswer = finalized
-      appendLlmResponseLog(debugLogFilePath, { status: 'done', rawAnswer })
+      appendLlmResponseLog(debugLogFilePath, {
+        status: 'done',
+        rawAnswer,
+        timing: buildTiming()
+      })
     } catch (err) {
       if (streamController.skipped) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'skipped' })
+        appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
+        emitQaEvent({
+          type: 'skipped',
+          requestId,
+          sessionId: session.id
+        })
         return null
       }
       const message = err instanceof Error ? err.message : '大模型请求失败'
-      appendLlmResponseLog(debugLogFilePath, { status: 'error', message })
+      appendLlmResponseLog(debugLogFilePath, {
+        status: 'error',
+        message,
+        timing: buildTiming()
+      })
       emitQaEvent({
         type: 'error',
         requestId,
@@ -1748,28 +1777,24 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const now = clock.now()
       const nowIso = now.toISOString()
       const id = generateId()
-      const company = (parsed.company ?? '').trim()
       const position = (parsed.position ?? '').trim()
-      const title = deriveSessionTitle(parsed.title ?? '', company, position, now)
+      const title = deriveSessionTitle(parsed.title ?? '', position, now)
       const jd = (parsed.jd ?? '').trim()
-      const techStack = (parsed.techStack ?? '').trim()
       const resumeId = parsed.resumeId && parsed.resumeId.trim() ? parsed.resumeId.trim() : null
       const mountedKbIds = normalizeIdList(parsed.mountedKbIds)
       const captureMode: CaptureMode = parsed.captureMode ?? 'dual'
 
       db.prepare(
         `INSERT INTO interview_sessions (
-           id, title, company, position, jd, tech_stack,
+           id, title, position, jd,
            resume_id, mounted_kb_ids_json, status, capture_mode,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
       ).run(
         id,
         title,
-        company,
         position,
         jd,
-        techStack,
         resumeId,
         JSON.stringify(mountedKbIds),
         captureMode,
@@ -1786,14 +1811,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const now = clock.now()
       const nowIso = now.toISOString()
 
-      const company = parsed.company !== undefined ? parsed.company.trim() : existing.company
       const position = parsed.position !== undefined ? parsed.position.trim() : existing.position
       const title =
         parsed.title !== undefined
-          ? deriveSessionTitle(parsed.title, company, position, now)
+          ? deriveSessionTitle(parsed.title, position, now)
           : existing.title
       const jd = parsed.jd !== undefined ? parsed.jd.trim() : existing.jd
-      const techStack = parsed.techStack !== undefined ? parsed.techStack.trim() : existing.techStack
       const resumeId =
         parsed.resumeId !== undefined
           ? parsed.resumeId && parsed.resumeId.trim()
@@ -1808,15 +1831,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
       db.prepare(
         `UPDATE interview_sessions
-         SET title = ?, company = ?, position = ?, jd = ?, tech_stack = ?,
+         SET title = ?, position = ?, jd = ?,
              resume_id = ?, mounted_kb_ids_json = ?, capture_mode = ?, updated_at = ?
          WHERE id = ?`
       ).run(
         title,
-        company,
         position,
         jd,
-        techStack,
         resumeId,
         JSON.stringify(mountedKbIds),
         captureMode,

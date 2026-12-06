@@ -88,9 +88,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     const session = core.createSession({
       title: '前端架构一面',
-      company: 'Acme',
       position: '高级前端工程师',
-      techStack: 'React, TypeScript, Electron',
       jd: '负责桌面端性能优化与状态管理架构'
     })
 
@@ -109,9 +107,8 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(events.map((e) => e.type)).toEqual(['start', 'delta', 'delta', 'done'])
 
     const firstSystemPrompt = llmClient.streamRequests[0].messages[0].content
-    expect(firstSystemPrompt).toContain('Acme')
     expect(firstSystemPrompt).toContain('高级前端工程师')
-    expect(firstSystemPrompt).toContain('React, TypeScript, Electron')
+    expect(firstSystemPrompt).toContain('负责桌面端性能优化与状态管理架构')
     expect(firstSystemPrompt).toContain('同音错别字')
     expect(firstSystemPrompt).toContain('核心要点')
     expect(firstSystemPrompt).toContain('展开详述')
@@ -233,10 +230,8 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const baseSession = {
       id: 's1',
       title: '测试会话',
-      company: '',
       position: '',
       jd: '',
-      techStack: '',
       resumeId: null,
       mountedKbIds: [],
       status: 'active' as const,
@@ -325,7 +320,6 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     const session = core.createSession({
       title: '调试日志测试',
-      company: 'Acme',
       position: '前端架构师'
     })
 
@@ -342,10 +336,11 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(logContent).toContain('调试日志测试')
     expect(logContent).toContain('gpt-4o-mini')
     expect(logContent).toContain('role: system')
-    expect(logContent).toContain('Acme')
+    expect(logContent).toContain('前端架构师')
     expect(logContent).toContain('role: user')
     expect(logContent).toContain('说说浏览器的渲染流程')
     expect(logContent).toContain('## Response (done)')
+    expect(logContent).toMatch(/- timing: ttft=\d+ms, total=\d+ms/)
     expect(logContent).not.toContain('sk-super-secret-do-not-log')
 
     core.close()

@@ -41,6 +41,7 @@ interface FloatingOverlayViewProps {
   audioCaptureStatus: AudioCaptureStatus
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
+  qaCheckingSessionId: string | null
   error: string | null
   shortcutNotice: string | null
   onClearError: () => void
@@ -184,6 +185,7 @@ export function FloatingOverlayView({
   audioCaptureStatus,
   interimTranscripts,
   streamingQa,
+  qaCheckingSessionId,
   error,
   shortcutNotice,
   onClearError,
@@ -211,6 +213,7 @@ export function FloatingOverlayView({
 
   const activeStreaming =
     streamingQa && session && streamingQa.sessionId === session.id ? streamingQa : null
+  const isCheckingQa = Boolean(session && qaCheckingSessionId === session.id && !activeStreaming)
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession = Boolean(
@@ -396,6 +399,12 @@ export function FloatingOverlayView({
           <span className="truncate text-xs font-medium tabular-nums text-[var(--text-secondary)]">
             {questionCounterLabel}
           </span>
+          {isCheckingQa && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+              <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+              <span>识别中</span>
+            </span>
+          )}
         </div>
 
         {/* Right Group: Compact Utility Icons + Main Window & End Session */}

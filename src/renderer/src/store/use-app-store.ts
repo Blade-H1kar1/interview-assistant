@@ -92,6 +92,7 @@ interface AppState {
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
   streamingQa: StreamingQaState | null
+  qaCheckingSessionId: string | null
   resumes: Resume[]
   knowledgeBases: KnowledgeBase[]
   knowledgeDocumentsByKbId: Record<string, KnowledgeDocument[]>
@@ -197,6 +198,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeSessionDetail: null,
   streamingQa: null,
+  qaCheckingSessionId: null,
   resumes: [],
   knowledgeBases: [],
   knowledgeDocumentsByKbId: {},
@@ -617,8 +619,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleQaStreamEvent: (event) => {
+    if (event.type === 'checking') {
+      set({ qaCheckingSessionId: event.sessionId })
+      return
+    }
+
+    if (event.type === 'skipped') {
+      set((state) =>
+        state.qaCheckingSessionId === event.sessionId ? { qaCheckingSessionId: null } : state
+      )
+      return
+    }
+
     if (event.type === 'start') {
       set({
+        qaCheckingSessionId: null,
         streamingQa: {
           requestId: event.requestId,
           sessionId: event.sessionId,
@@ -662,7 +677,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       set({
         activeSessionDetail: nextDetail,
-        streamingQa: null
+        streamingQa: null,
+        qaCheckingSessionId: null
       })
       return
     }
@@ -670,6 +686,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (event.type === 'error') {
       set({
         streamingQa: null,
+        qaCheckingSessionId: null,
         error: event.message
       })
     }
