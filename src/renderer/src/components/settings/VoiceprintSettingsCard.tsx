@@ -7,7 +7,6 @@ import {
   FolderOpen,
   Loader2,
   Mic,
-  RefreshCw,
   Square,
   Trash2,
   Volume2
@@ -108,7 +107,10 @@ function VoiceprintModelSection({
   onImport,
   onDelete
 }: ModelSectionProps): React.JSX.Element {
-  const isDownloading = modelBusy === 'download' || downloadProgress?.status === 'downloading' || downloadProgress?.status === 'validating'
+  const isDownloading =
+    modelBusy === 'download' ||
+    downloadProgress?.status === 'downloading' ||
+    downloadProgress?.status === 'validating'
   const progressPct = downloadProgress?.percent ?? 0
   const isReady = profile.modelStatus === 'ready'
   const isUnavailable = profile.modelStatus === 'unavailable'
@@ -134,39 +136,39 @@ function VoiceprintModelSection({
 
         {!isUnavailable && (
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              variant={isReady ? 'ghost' : 'primary'}
-              size="sm"
-              disabled={disabled || modelBusy !== null}
-              onClick={onDownload}
-            >
-              {modelBusy === 'download' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : isReady ? (
-                <RefreshCw className="h-3.5 w-3.5" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>{modelBusy === 'download' ? '下载中…' : isReady ? '重下模型' : '下载模型'}</span>
-            </Button>
+            {!isReady ? (
+              <>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={disabled || isDownloading || modelBusy !== null}
+                  onClick={onDownload}
+                >
+                  {isDownloading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isDownloading ? '下载中…' : '下载模型'}</span>
+                </Button>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled || modelBusy !== null}
-              onClick={onImport}
-            >
-              {modelBusy === 'import' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderOpen className="h-3.5 w-3.5" />
-              )}
-              <span>导入模型</span>
-            </Button>
-
-            {isReady && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={disabled || isDownloading || modelBusy !== null}
+                  onClick={onImport}
+                >
+                  {modelBusy === 'import' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  )}
+                  <span>导入模型</span>
+                </Button>
+              </>
+            ) : (
               <Button
                 type="button"
                 variant="ghost"
@@ -183,7 +185,7 @@ function VoiceprintModelSection({
         )}
       </div>
 
-      {isDownloading && (
+      {isDownloading && !isReady && (
         <div className="mt-3">
           <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
             <span>

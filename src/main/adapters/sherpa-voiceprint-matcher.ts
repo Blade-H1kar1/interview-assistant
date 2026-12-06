@@ -10,11 +10,12 @@ import {
 import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../core/ports'
 
 const DEFAULT_MODEL_DOWNLOAD_URLS = [
-  `https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/${VOICEPRINT_MODEL_FILE_NAME}`,
-  `https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/${VOICEPRINT_MODEL_FILE_NAME}`
+  `https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/${VOICEPRINT_MODEL_FILE_NAME}`,
+  `https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/${VOICEPRINT_MODEL_FILE_NAME}`
 ]
 
 const MIN_VALID_MODEL_BYTES = 1_000_000
+const CONNECT_TIMEOUT_MS = 15_000
 
 interface SherpaOnlineStream {
   acceptWaveform(obj: { samples: Float32Array; sampleRate: number }): void
@@ -65,6 +66,8 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
   private moduleChecked = false
   private extractor: SherpaSpeakerEmbeddingExtractor | null = null
   private extractorError: string | null = null
+  private activeDownloadController: AbortController | null = null
+  private downloadGeneration = 0
 
   constructor(options: SherpaVoiceprintMatcherOptions) {
     this.modelPath = join(options.modelsDir, options.modelFileName ?? VOICEPRINT_MODEL_FILE_NAME)
@@ -135,8 +138,9 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       throw new Error('所选文件不是有效的 ONNX 声纹模型（文件体积过小）')
     }
 
+    this.cancelActiveDownload()
     mkdirSync(dirname(this.modelPath), { recursive: true })
-    const tmpPath = `${this.modelPath}.import.tmp`
+    const tmpPath = `${this.modelPath}.${Date.now()}.import.tmp`
     copyFileSync(sourceFilePath, tmpPath)
     return this.commitAndValidateModelFile(tmpPath)
   }
@@ -144,106 +148,165 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
   async downloadModel(
     onProgress?: (progress: VoiceprintDownloadProgress) => void
   ): Promise<VoiceprintModelStatusInfo> {
-    mkdirSync(dirname(this.modelPath), { recursive: true })
-    const tmpPath = `${this.modelPath}.download.tmp`
-    let lastError = '下载失败'
+    this.cancelActiveDownload()
+    const generation = ++this.downloadGeneration
+    const controller = new AbortController()
+    this.activeDownloadController = controller
 
-    for (const url of this.downloadUrls) {
-      try {
-        const response = await fetch(url, { redirect: 'follow' })
-        if (!response.ok || !response.body) {
-          lastError = `HTTP ${response.status}`
-          continue
-        }
-
-        const totalHeader = response.headers.get('content-length')
-        const totalBytes = totalHeader ? Number(totalHeader) || null : null
-        let receivedBytes = 0
-        let lastEmitAt = 0
-
-        onProgress?.({
-          status: 'downloading',
-          receivedBytes: 0,
-          totalBytes,
-          percent: totalBytes ? 0 : null
-        })
-
-        const reader = response.body.getReader()
-        const writeStream = createWriteStream(tmpPath)
-        try {
-          while (true) {
-            const { done, value } = await reader.read()
-            if (done) break
-            if (value && value.byteLength > 0) {
-              receivedBytes += value.byteLength
-              await new Promise<void>((resolve, reject) => {
-                writeStream.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()))
-              })
-              const now = Date.now()
-              if (now - lastEmitAt >= 100 || (totalBytes && receivedBytes >= totalBytes)) {
-                lastEmitAt = now
-                onProgress?.({
-                  status: 'downloading',
-                  receivedBytes,
-                  totalBytes,
-                  percent: totalBytes
-                    ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100))
-                    : null
-                })
-              }
-            }
-          }
-          await new Promise<void>((resolve, reject) => {
-            writeStream.end((err?: Error | null) => (err ? reject(err) : resolve()))
-          })
-        } catch (streamErr) {
-          writeStream.destroy()
-          throw streamErr
-        }
-
-        const stat = statSync(tmpPath)
-        if (stat.size < MIN_VALID_MODEL_BYTES) {
-          lastError = '下载的模型文件不完整'
-          this.safeUnlink(tmpPath)
-          continue
-        }
-
-        onProgress?.({
-          status: 'validating',
-          receivedBytes: stat.size,
-          totalBytes: stat.size,
-          percent: 100
-        })
-
-        const status = this.commitAndValidateModelFile(tmpPath)
-        onProgress?.({
-          status: 'done',
-          receivedBytes: stat.size,
-          totalBytes: stat.size,
-          percent: 100
-        })
-        return status
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err)
-        this.safeUnlink(tmpPath)
-      }
+    const emitProgress = (progress: VoiceprintDownloadProgress): void => {
+      if (generation !== this.downloadGeneration) return
+      onProgress?.(progress)
     }
 
-    onProgress?.({
-      status: 'error',
-      receivedBytes: 0,
-      totalBytes: null,
-      percent: null,
-      message: lastError
-    })
-    throw new Error(`自动下载声纹模型失败（${lastError}），可改用「导入模型」手动选择 .onnx 文件`)
+    mkdirSync(dirname(this.modelPath), { recursive: true })
+    const tmpPath = `${this.modelPath}.${generation}.download.tmp`
+    let lastError = '下载失败'
+
+    try {
+      for (const url of this.downloadUrls) {
+        if (controller.signal.aborted || generation !== this.downloadGeneration) {
+          throw new Error('下载已取消')
+        }
+
+        const attemptController = new AbortController()
+        const onParentAbort = (): void => attemptController.abort()
+        controller.signal.addEventListener('abort', onParentAbort, { once: true })
+        const timeoutHandle = setTimeout(() => attemptController.abort(), CONNECT_TIMEOUT_MS)
+
+        try {
+          const response = await fetch(url, {
+            redirect: 'follow',
+            signal: attemptController.signal
+          })
+          clearTimeout(timeoutHandle)
+
+          if (!response.ok || !response.body) {
+            lastError = `HTTP ${response.status}`
+            continue
+          }
+
+          const totalHeader = response.headers.get('content-length')
+          const totalBytes = totalHeader ? Number(totalHeader) || null : null
+          let receivedBytes = 0
+          let lastEmitAt = 0
+
+          emitProgress({
+            status: 'downloading',
+            receivedBytes: 0,
+            totalBytes,
+            percent: totalBytes ? 0 : null
+          })
+
+          const reader = response.body.getReader()
+          const writeStream = createWriteStream(tmpPath)
+          try {
+            while (true) {
+              if (controller.signal.aborted || generation !== this.downloadGeneration) {
+                await reader.cancel().catch(() => {})
+                throw new Error('下载已取消')
+              }
+              const { done, value } = await reader.read()
+              if (done) break
+              if (value && value.byteLength > 0) {
+                receivedBytes += value.byteLength
+                await new Promise<void>((resolve, reject) => {
+                  writeStream.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()))
+                })
+                const now = Date.now()
+                if (now - lastEmitAt >= 100 || (totalBytes && receivedBytes >= totalBytes)) {
+                  lastEmitAt = now
+                  emitProgress({
+                    status: 'downloading',
+                    receivedBytes,
+                    totalBytes,
+                    percent: totalBytes
+                      ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100))
+                      : null
+                  })
+                }
+              }
+            }
+            await new Promise<void>((resolve, reject) => {
+              writeStream.end((err?: Error | null) => (err ? reject(err) : resolve()))
+            })
+          } catch (streamErr) {
+            writeStream.destroy()
+            throw streamErr
+          }
+
+          if (controller.signal.aborted || generation !== this.downloadGeneration) {
+            this.safeUnlink(tmpPath)
+            throw new Error('下载已取消')
+          }
+
+          const stat = statSync(tmpPath)
+          if (stat.size < MIN_VALID_MODEL_BYTES) {
+            lastError = '下载的模型文件不完整'
+            this.safeUnlink(tmpPath)
+            continue
+          }
+
+          emitProgress({
+            status: 'validating',
+            receivedBytes: stat.size,
+            totalBytes: stat.size,
+            percent: 100
+          })
+
+          const status = this.commitAndValidateModelFile(tmpPath)
+          emitProgress({
+            status: 'done',
+            receivedBytes: stat.size,
+            totalBytes: stat.size,
+            percent: 100
+          })
+          return status
+        } catch (err) {
+          clearTimeout(timeoutHandle)
+          this.safeUnlink(tmpPath)
+          if (controller.signal.aborted || generation !== this.downloadGeneration) {
+            throw new Error('下载已取消')
+          }
+          lastError =
+            err instanceof Error && err.name === 'AbortError'
+              ? '连接超时'
+              : err instanceof Error
+                ? err.message
+                : String(err)
+        } finally {
+          controller.signal.removeEventListener('abort', onParentAbort)
+        }
+      }
+
+      emitProgress({
+        status: 'error',
+        receivedBytes: 0,
+        totalBytes: null,
+        percent: null,
+        message: lastError
+      })
+      throw new Error(`自动下载声纹模型失败（${lastError}），可改用「导入模型」手动选择 .onnx 文件`)
+    } finally {
+      if (this.activeDownloadController === controller) {
+        this.activeDownloadController = null
+      }
+    }
   }
 
   deleteModel(): VoiceprintModelStatusInfo {
+    this.cancelActiveDownload()
     this.extractor = null
     this.extractorError = null
     this.safeUnlink(this.modelPath)
     return this.getModelStatus()
+  }
+
+  private cancelActiveDownload(): void {
+    this.downloadGeneration += 1
+    if (this.activeDownloadController) {
+      this.activeDownloadController.abort()
+      this.activeDownloadController = null
+    }
   }
 
   private commitAndValidateModelFile(tmpPath: string): VoiceprintModelStatusInfo {
