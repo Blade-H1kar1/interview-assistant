@@ -1,6 +1,6 @@
 {
   "name": "interview-assistant",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "个人本地实时面试辅助客户端",
   "main": "./out/main/index.js",
   "author": "local",
