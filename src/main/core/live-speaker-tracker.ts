@@ -12,6 +12,7 @@ export type LiveSpeakerState =
       currentSpeaker: KnownSpeaker
       candidateSpeaker: KnownSpeaker
       confirmCount: number
+      hasStrongEvidence: boolean
       firstDetectedMs: number
       lastConfirmedMs: number
     }
@@ -96,10 +97,16 @@ export class LiveSpeakerTracker {
       return null
     }
 
-    return this.advance(classification.speaker, totalDurationMs)
+    return this.advance(classification.speaker, classification.confidence, totalDurationMs)
   }
 
-  private advance(detected: KnownSpeaker, totalDurationMs: number): LiveSpeakerEvent | null {
+  private advance(
+    detected: KnownSpeaker,
+    confidence: SpeakerClassification['confidence'],
+    totalDurationMs: number
+  ): LiveSpeakerEvent | null {
+    const isStrong = confidence !== 'low'
+
     if (this.state.kind === 'uninitialized') {
       this.state = {
         kind: 'locked',
@@ -123,7 +130,8 @@ export class LiveSpeakerTracker {
         return null
       }
 
-      if (this.confirmHops === 1) {
+      const requiredHops = isStrong ? this.confirmHops : this.confirmHops + 1
+      if (1 >= requiredHops) {
         const from = this.state.speaker
         const splitAtMs = Math.max(
           this.state.lastConfirmedMs,
@@ -147,6 +155,7 @@ export class LiveSpeakerTracker {
         currentSpeaker: this.state.speaker,
         candidateSpeaker: detected,
         confirmCount: 1,
+        hasStrongEvidence: isStrong,
         firstDetectedMs: totalDurationMs,
         lastConfirmedMs: this.state.lastConfirmedMs
       }
@@ -155,7 +164,9 @@ export class LiveSpeakerTracker {
 
     if (detected === this.state.candidateSpeaker) {
       const nextCount = this.state.confirmCount + 1
-      if (nextCount >= this.confirmHops) {
+      const hasStrongEvidence = this.state.hasStrongEvidence || isStrong
+      const requiredHops = hasStrongEvidence ? this.confirmHops : this.confirmHops + 1
+      if (nextCount >= requiredHops) {
         const from = this.state.currentSpeaker
         const to = this.state.candidateSpeaker
         const splitAtMs = Math.max(
@@ -177,7 +188,8 @@ export class LiveSpeakerTracker {
 
       this.state = {
         ...this.state,
-        confirmCount: nextCount
+        confirmCount: nextCount,
+        hasStrongEvidence
       }
       return null
     }

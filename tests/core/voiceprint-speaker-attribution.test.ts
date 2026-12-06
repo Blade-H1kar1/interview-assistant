@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TranscriptStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { LiveSpeakerTracker } from '../../src/main/core/live-speaker-tracker'
 import { extractActiveSpeechPcm, hasActiveSpeech } from '../../src/main/core/pcm-vad'
+import { conditionRealAudioSamples } from '../../src/main/adapters/sherpa-voiceprint-matcher'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -621,5 +623,250 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
 
     await core.stopAudioCapture()
     core.close()
+  })
+
+  it('rejects high-ZCR broadband hiss and clicks in PCM VAD while retaining normal speech', () => {
+    const makeAlternatingHissMs = (durationMs: number, amplitude: number): Buffer => {
+      const samples = Math.floor(durationMs * 16)
+      const buf = Buffer.allocUnsafe(samples * 2)
+      for (let i = 0; i < samples; i += 1) {
+        buf.writeInt16LE(i % 2 === 0 ? amplitude : -amplitude, i * 2)
+      }
+      return buf
+    }
+    const makeSinePcmMs = (durationMs: number, freqHz: number, amplitude: number): Buffer => {
+      const samples = Math.floor(durationMs * 16)
+      const buf = Buffer.allocUnsafe(samples * 2)
+      for (let i = 0; i < samples; i += 1) {
+        const val = Math.round(amplitude * Math.sin((2 * Math.PI * freqHz * i) / 16000))
+        buf.writeInt16LE(val, i * 2)
+      }
+      return buf
+    }
+
+    // Pure high-ZCR hiss (zcr = 1.0 > 0.45) is rejected by hasActiveSpeech
+    const pureHiss = makeAlternatingHissMs(1000, 4000)
+    expect(hasActiveSpeech(pureHiss, 200)).toBe(false)
+
+    // Speech (220Hz sine, zcr ~ 0.027) surrounded by loud broadband hiss keeps speech and drops hiss
+    const mixed = Buffer.concat([
+      makeAlternatingHissMs(600, 6000),
+      makeSinePcmMs(1000, 220, 3000),
+      makeAlternatingHissMs(600, 6000)
+    ])
+    const extracted = extractActiveSpeechPcm(mixed)
+    expect(extracted.totalMs).toBe(2200)
+    expect(extracted.activeMs).toBe(1040)
+    expect(hasActiveSpeech(mixed, 600)).toBe(true)
+  })
+
+  it('conditions real audio samples by removing DC offset and normalizing RMS loudness', () => {
+    const sampleRate = 16000
+    const len = sampleRate // 1 second
+    const quietWithDc = new Float32Array(len)
+    for (let i = 0; i < len; i += 1) {
+      quietWithDc[i] = 0.35 + 0.02 * Math.sin((2 * Math.PI * 220 * i) / sampleRate)
+    }
+
+    const conditioned = conditionRealAudioSamples(quietWithDc)
+    let mean = 0
+    let sumSq = 0
+    for (let i = 0; i < conditioned.length; i += 1) {
+      mean += conditioned[i]
+      sumSq += conditioned[i] * conditioned[i]
+      expect(conditioned[i]).toBeGreaterThanOrEqual(-1)
+      expect(conditioned[i]).toBeLessThanOrEqual(1)
+    }
+    mean /= conditioned.length
+    const rms = Math.sqrt(sumSq / conditioned.length)
+    expect(Math.abs(mean)).toBeLessThan(0.01)
+    expect(rms).toBeCloseTo(0.1, 2)
+  })
+
+  it('trims outlier contaminant bursts during multi-window voiceprint enrollment', () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T13:20:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, voiceprintMatcher, clock }
+    })
+
+    // 5s clip: 4s of "me" (+2000) + 1s contaminant burst (-2000)
+    const contaminatedEnroll = Buffer.concat([makePcmMs(4000, 2000), makePcmMs(1000, -2000)])
+    core.enrollVoiceprint(contaminatedEnroll, { name: '抗干扰声纹' })
+
+    const meVerify = core.verifyVoiceprint(makePcmMs(1500, 2000))
+    expect(meVerify.similarity).toBeGreaterThan(0.95)
+    expect(meVerify.matched).toBe(true)
+
+    const interviewerVerify = core.verifyVoiceprint(makePcmMs(1500, -2000))
+    expect(interviewerVerify.matched).toBe(false)
+
+    core.close()
+  })
+
+  it('learns interviewer cluster even when close to threshold and separates subsequent ambiguous windows', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T13:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = [1, 0, 0, 0]
+    core.updateVoiceprintThreshold(0.65)
+
+    // Custom extractor mapping sample value bands to close-score vectors:
+    // +2000 -> [1, 0, 0, 0] ("me")
+    // +500  -> [0.60, 0.80, 0, 0] (meSim = 0.60, within 0.05 below threshold 0.65)
+    // +700  -> [0.68, 0.7332, 0, 0] (meSim = 0.68 > 0.65, but very close to interviewer [0.60, 0.80] with sim ~ 0.995)
+    voiceprintMatcher.customExtractor = (pcm: Buffer) => {
+      const sampleCount = Math.floor(pcm.length / 2)
+      let sum = 0
+      for (let i = 0; i < sampleCount; i += 1) {
+        sum += pcm.readInt16LE(i * 2)
+      }
+      const mean = sum / sampleCount
+      if (mean >= 1500) return new Float32Array([1, 0, 0, 0])
+      if (mean >= 600) return new Float32Array([0.68, Math.sqrt(1 - 0.68 * 0.68), 0, 0])
+      return new Float32Array([0.6, 0.8, 0, 0])
+    }
+
+    const session = core.createSession({ title: '同性别近阈值自适应', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // Interviewer speaks with meSim=0.60 (<= 0.65 - 0.04 = 0.61) -> learns interviewer centroid
+    core.pushAudioPcm('mic', makePcmMs(1500, 500))
+    asrProvider.emitTranscript('mic', {
+      text: '你对并发编程里的内存屏障怎么理解？',
+      startMs: 0,
+      endMs: 1500,
+      isFinal: true
+    })
+
+    // Ambiguous interviewer window with meSim=0.68 (> threshold 0.65) -> dual-cluster margin resolves to interviewer
+    core.pushAudioPcm('mic', makePcmMs(1500, 700))
+    asrProvider.emitTranscript('mic', {
+      text: '能再展开说说可见性和有序性吗？',
+      startMs: 1500,
+      endMs: 3000,
+      isFinal: true
+    })
+
+    // Candidate speaks clearly -> still attributed as me
+    core.pushAudioPcm('mic', makePcmMs(1500, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '内存屏障通过禁止指令重排和刷新缓存来保证可见性。',
+      startMs: 3000,
+      endMs: 4500,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => s.speaker)).toEqual([
+      'interviewer',
+      'interviewer',
+      'me'
+    ])
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('uses multi-window consensus on long segments so a brief contaminant burst does not flip attribution', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T13:40:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '长片段多窗共识', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 3000ms segment: 2500ms of "me" (+2000) + 500ms contaminant burst (-2000)
+    const longSegmentPcm = Buffer.concat([makePcmMs(2500, 2000), makePcmMs(500, -2000)])
+    core.pushAudioPcm('mic', longSegmentPcm)
+    asrProvider.emitTranscript('mic', {
+      text: '我在这个高并发项目里主要负责核心链路性能优化和压测兜底。',
+      startMs: 0,
+      endMs: 3000,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments).toHaveLength(1)
+    expect(detail.transcriptSegments[0].speaker).toBe('me')
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('requires an extra confirmation hop for low-confidence flips in LiveSpeakerTracker while keeping strong flips fast', () => {
+    const responses: Array<{ speaker: 'me' | 'interviewer'; confidence: 'high' | 'medium' | 'low' }> = [
+      { speaker: 'me', confidence: 'high' }, // lock at 1100ms
+      { speaker: 'interviewer', confidence: 'low' }, // pendingFlip 1/3 at 1450ms
+      { speaker: 'interviewer', confidence: 'low' }, // pendingFlip 2/3 at 1800ms (must NOT flip yet)
+      { speaker: 'interviewer', confidence: 'low' }, // flipped at 2150ms (3rd consecutive low hop)
+      { speaker: 'me', confidence: 'low' }, // pendingFlip 1/3 at 2500ms
+      { speaker: 'me', confidence: 'medium' } // flipped at 2850ms (medium upgrades to normal 2 hops)
+    ]
+    let idx = 0
+    const tracker = new LiveSpeakerTracker({
+      classifyWindow: () => {
+        const next = responses[idx]
+        idx += 1
+        return {
+          speaker: next.speaker,
+          meSimilarity: next.speaker === 'me' ? 0.7 : 0.4,
+          interviewerSimilarity: null,
+          confidence: next.confidence
+        }
+      },
+      windowMs: 1100,
+      hopMs: 350,
+      confirmHops: 2,
+      minSpeechMs: 200
+    })
+
+    const slice = () => makePcmMs(1100, 2000)
+    expect(tracker.evaluate(1100, slice)).toEqual({ type: 'locked', speaker: 'me', atMs: 1100 })
+    expect(tracker.evaluate(1450, slice)).toBeNull()
+    expect(tracker.evaluate(1800, slice)).toBeNull()
+    expect(tracker.getCurrentSpeaker()).toBe('me')
+
+    const lowFlip = tracker.evaluate(2150, slice)
+    expect(lowFlip?.type).toBe('flipped')
+    if (lowFlip?.type === 'flipped') {
+      expect(lowFlip.from).toBe('me')
+      expect(lowFlip.to).toBe('interviewer')
+    }
+
+    expect(tracker.evaluate(2500, slice)).toBeNull()
+    const strongFlip = tracker.evaluate(2850, slice)
+    expect(strongFlip?.type).toBe('flipped')
+    if (strongFlip?.type === 'flipped') {
+      expect(strongFlip.from).toBe('interviewer')
+      expect(strongFlip.to).toBe('me')
+    }
   })
 })

@@ -16,6 +16,11 @@ const DEFAULT_MODEL_DOWNLOAD_URLS = [
 
 const MIN_VALID_MODEL_BYTES = 1_000_000
 const CONNECT_TIMEOUT_MS = 15_000
+const HPF_ALPHA = 0.969
+const TARGET_RMS = 0.1
+const MIN_NORM_RMS = 1e-4
+const MIN_NORM_GAIN = 0.25
+const MAX_NORM_GAIN = 8.0
 
 interface SherpaOnlineStream {
   acceptWaveform(obj: { samples: Float32Array; sampleRate: number }): void
@@ -47,6 +52,36 @@ function pcm16LeToFloat32(pcm: Buffer): Float32Array {
     samples[i] = pcm.readInt16LE(i * 2) / 32768
   }
   return samples
+}
+
+export function conditionRealAudioSamples(samples: Float32Array): Float32Array {
+  const len = samples.length
+  if (len === 0) return new Float32Array(0)
+
+  const filtered = new Float32Array(len)
+  let prevX = samples[0]
+  let prevY = 0
+  let sumSq = 0
+
+  for (let i = 0; i < len; i += 1) {
+    const x = samples[i]
+    const y = HPF_ALPHA * (prevY + x - prevX)
+    filtered[i] = y
+    prevX = x
+    prevY = y
+    sumSq += y * y
+  }
+
+  const rms = Math.sqrt(sumSq / len)
+  if (rms > MIN_NORM_RMS) {
+    const gain = Math.max(MIN_NORM_GAIN, Math.min(MAX_NORM_GAIN, TARGET_RMS / rms))
+    for (let i = 0; i < len; i += 1) {
+      const scaled = filtered[i] * gain
+      filtered[i] = scaled > 1 ? 1 : scaled < -1 ? -1 : scaled
+    }
+  }
+
+  return filtered
 }
 
 export interface SherpaVoiceprintMatcherOptions {
@@ -116,7 +151,7 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
     const extractor = this.ensureExtractor()
     if (!extractor) return null
 
-    const samples = pcm16LeToFloat32(pcm16kMono)
+    const samples = conditionRealAudioSamples(pcm16LeToFloat32(pcm16kMono))
     const stream = extractor.createStream()
     stream.acceptWaveform({ samples, sampleRate: VOICEPRINT_SAMPLE_RATE })
     stream.inputFinished()

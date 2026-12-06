@@ -9,6 +9,7 @@ const ADAPTIVE_NOISE_FLOOR_MULTIPLIER = 2.0
 const ADAPTIVE_PEAK_GATE_RATIO = 0.25
 const HANGOVER_FRAMES = 1
 const MIN_FALLBACK_ACTIVE_MS = 200
+const MAX_SPEECH_ZCR = 0.45
 
 export interface ActiveSpeechExtractionResult {
   pcm: Buffer
@@ -37,6 +38,23 @@ function computeFrameRms(pcm: Buffer, byteOffset: number, byteLength: number): n
   return Math.sqrt(sumSq / sampleCount) / 32768
 }
 
+function computeFrameZcr(pcm: Buffer, byteOffset: number, byteLength: number): number {
+  const sampleCount = Math.floor(byteLength / 2)
+  if (sampleCount <= 1) return 0
+
+  let crossings = 0
+  let prev = pcm.readInt16LE(byteOffset)
+  for (let i = 1; i < sampleCount; i += 1) {
+    const curr = pcm.readInt16LE(byteOffset + i * 2)
+    if ((prev >= 0 && curr < 0) || (prev < 0 && curr >= 0)) {
+      crossings += 1
+    }
+    prev = curr
+  }
+
+  return crossings / (sampleCount - 1)
+}
+
 function analyzeFrames(pcm16kMono: Buffer): FrameAnalysis {
   const totalMs = Math.floor(pcm16kMono.length / VOICEPRINT_PCM_BYTES_PER_MS)
   const frameCount = Math.floor(pcm16kMono.length / FRAME_BYTES)
@@ -51,11 +69,15 @@ function analyzeFrames(pcm16kMono: Buffer): FrameAnalysis {
   }
 
   const rmsValues = new Float64Array(frameCount)
+  const zcrValues = new Float64Array(frameCount)
   let peakRms = 0
   for (let i = 0; i < frameCount; i += 1) {
-    const rms = computeFrameRms(pcm16kMono, i * FRAME_BYTES, FRAME_BYTES)
+    const byteOffset = i * FRAME_BYTES
+    const rms = computeFrameRms(pcm16kMono, byteOffset, FRAME_BYTES)
+    const zcr = computeFrameZcr(pcm16kMono, byteOffset, FRAME_BYTES)
     rmsValues[i] = rms
-    if (rms > peakRms) {
+    zcrValues[i] = zcr
+    if (zcr <= MAX_SPEECH_ZCR && rms > peakRms) {
       peakRms = rms
     }
   }
@@ -76,7 +98,7 @@ function analyzeFrames(pcm16kMono: Buffer): FrameAnalysis {
 
   const rawActive = new Uint8Array(frameCount)
   for (let i = 0; i < frameCount; i += 1) {
-    if (rmsValues[i] >= threshold) {
+    if (rmsValues[i] >= threshold && zcrValues[i] <= MAX_SPEECH_ZCR) {
       rawActive[i] = 1
     }
   }
