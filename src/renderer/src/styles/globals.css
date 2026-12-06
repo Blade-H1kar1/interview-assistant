@@ -96,7 +96,6 @@ body,
   padding: 0;
   background-color: var(--bg-sidebar);
   color: var(--text-primary);
-  font-size: 13px;
   font-family:
     'Inter Variable',
     'Inter',
@@ -107,6 +106,10 @@ body,
     sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  font-size: 13px;
 }
 
 /* Precision minimalist scrollbar matching Light & Dark palettes */
