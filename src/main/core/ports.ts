@@ -107,11 +107,18 @@ export interface AsrResolvedConfig {
   hotwords: string[]
 }
 
+export interface AsrWordTiming {
+  text: string
+  startMs: number
+  endMs: number
+}
+
 export interface AsrTranscriptCallbackEvent {
   text: string
   startMs: number
   endMs: number
   isFinal: boolean
+  words?: AsrWordTiming[]
 }
 
 export interface AsrStreamSession {

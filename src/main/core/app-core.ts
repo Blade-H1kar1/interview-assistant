@@ -859,6 +859,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     persistFinalSegment: insertTranscriptSegment,
     attributeMicSegment: (pcmSlice, startMs, endMs) =>
       voiceprintService.attributeSpeaker(pcmSlice, startMs, endMs),
+    classifyMicWindow: (pcmSlice, minDurationMs) =>
+      voiceprintService.classifyPcmWindow(pcmSlice, minDurationMs),
+    onSessionReset: () => voiceprintService.resetSessionAdaptation(),
     clock
   })
 

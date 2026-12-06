@@ -1,0 +1,192 @@
+import type { Speaker } from '@shared/domain'
+import { hasActiveSpeech } from './pcm-vad'
+import type { SpeakerClassification } from './voiceprint-service'
+
+export type KnownSpeaker = 'me' | 'interviewer'
+
+export type LiveSpeakerState =
+  | { kind: 'uninitialized' }
+  | { kind: 'locked'; speaker: KnownSpeaker; lastConfirmedMs: number }
+  | {
+      kind: 'pendingFlip'
+      currentSpeaker: KnownSpeaker
+      candidateSpeaker: KnownSpeaker
+      confirmCount: number
+      firstDetectedMs: number
+      lastConfirmedMs: number
+    }
+
+export type LiveSpeakerEvent =
+  | { type: 'locked'; speaker: KnownSpeaker; atMs: number }
+  | { type: 'flipped'; from: KnownSpeaker; to: KnownSpeaker; splitAtMs: number }
+
+export interface LiveSpeakerTrackerOptions {
+  classifyWindow: (pcmSlice: Buffer, minDurationMs: number) => SpeakerClassification | null
+  windowMs?: number
+  hopMs?: number
+  confirmHops?: number
+  minSpeechMs?: number
+}
+
+const DEFAULT_WINDOW_MS = 1100
+const DEFAULT_HOP_MS = 350
+const DEFAULT_CONFIRM_HOPS = 2
+const DEFAULT_MIN_SPEECH_MS = 600
+
+export class LiveSpeakerTracker {
+  private readonly classifyWindow: LiveSpeakerTrackerOptions['classifyWindow']
+  private readonly windowMs: number
+  private readonly hopMs: number
+  private readonly confirmHops: number
+  private readonly minSpeechMs: number
+
+  private state: LiveSpeakerState = { kind: 'uninitialized' }
+  private lastEvaluatedMs: number | null = null
+
+  constructor(options: LiveSpeakerTrackerOptions) {
+    this.classifyWindow = options.classifyWindow
+    this.windowMs = options.windowMs ?? DEFAULT_WINDOW_MS
+    this.hopMs = options.hopMs ?? DEFAULT_HOP_MS
+    this.confirmHops = Math.max(1, options.confirmHops ?? DEFAULT_CONFIRM_HOPS)
+    this.minSpeechMs = options.minSpeechMs ?? DEFAULT_MIN_SPEECH_MS
+  }
+
+  getState(): LiveSpeakerState {
+    return this.state
+  }
+
+  getCurrentSpeaker(nowAudioMs?: number, maxStaleMs?: number): Speaker {
+    if (this.state.kind === 'uninitialized') {
+      return 'unknown'
+    }
+    if (
+      nowAudioMs !== undefined &&
+      maxStaleMs !== undefined &&
+      nowAudioMs - this.state.lastConfirmedMs > maxStaleMs
+    ) {
+      return 'unknown'
+    }
+    return this.state.kind === 'locked' ? this.state.speaker : this.state.currentSpeaker
+  }
+
+  reset(): void {
+    this.state = { kind: 'uninitialized' }
+    this.lastEvaluatedMs = null
+  }
+
+  evaluate(
+    totalDurationMs: number,
+    sliceByMs: (startMs: number, endMs: number) => Buffer
+  ): LiveSpeakerEvent | null {
+    if (totalDurationMs < this.windowMs) {
+      return null
+    }
+    if (this.lastEvaluatedMs !== null && totalDurationMs - this.lastEvaluatedMs < this.hopMs) {
+      return null
+    }
+
+    this.lastEvaluatedMs = totalDurationMs
+    const slice = sliceByMs(totalDurationMs - this.windowMs, totalDurationMs)
+    if (!hasActiveSpeech(slice, this.minSpeechMs)) {
+      return null
+    }
+
+    const classification = this.classifyWindow(slice, this.minSpeechMs)
+    if (!classification || classification.speaker === 'unknown') {
+      return null
+    }
+
+    return this.advance(classification.speaker, totalDurationMs)
+  }
+
+  private advance(detected: KnownSpeaker, totalDurationMs: number): LiveSpeakerEvent | null {
+    if (this.state.kind === 'uninitialized') {
+      this.state = {
+        kind: 'locked',
+        speaker: detected,
+        lastConfirmedMs: totalDurationMs
+      }
+      return {
+        type: 'locked',
+        speaker: detected,
+        atMs: totalDurationMs
+      }
+    }
+
+    if (this.state.kind === 'locked') {
+      if (detected === this.state.speaker) {
+        this.state = {
+          kind: 'locked',
+          speaker: detected,
+          lastConfirmedMs: totalDurationMs
+        }
+        return null
+      }
+
+      if (this.confirmHops === 1) {
+        const from = this.state.speaker
+        const splitAtMs = Math.max(
+          this.state.lastConfirmedMs,
+          totalDurationMs - Math.floor(this.windowMs / 2)
+        )
+        this.state = {
+          kind: 'locked',
+          speaker: detected,
+          lastConfirmedMs: totalDurationMs
+        }
+        return {
+          type: 'flipped',
+          from,
+          to: detected,
+          splitAtMs
+        }
+      }
+
+      this.state = {
+        kind: 'pendingFlip',
+        currentSpeaker: this.state.speaker,
+        candidateSpeaker: detected,
+        confirmCount: 1,
+        firstDetectedMs: totalDurationMs,
+        lastConfirmedMs: this.state.lastConfirmedMs
+      }
+      return null
+    }
+
+    if (detected === this.state.candidateSpeaker) {
+      const nextCount = this.state.confirmCount + 1
+      if (nextCount >= this.confirmHops) {
+        const from = this.state.currentSpeaker
+        const to = this.state.candidateSpeaker
+        const splitAtMs = Math.max(
+          this.state.lastConfirmedMs,
+          this.state.firstDetectedMs - Math.floor(this.windowMs / 2)
+        )
+        this.state = {
+          kind: 'locked',
+          speaker: to,
+          lastConfirmedMs: totalDurationMs
+        }
+        return {
+          type: 'flipped',
+          from,
+          to,
+          splitAtMs
+        }
+      }
+
+      this.state = {
+        ...this.state,
+        confirmCount: nextCount
+      }
+      return null
+    }
+
+    this.state = {
+      kind: 'locked',
+      speaker: this.state.currentSpeaker,
+      lastConfirmedMs: totalDurationMs
+    }
+    return null
+  }
+}

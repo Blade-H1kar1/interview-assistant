@@ -276,6 +276,69 @@ describe('DashscopeAsrAdapter — Protocol Contract', () => {
     })
   })
 
+  it('parses DashScope sentence.words into event.words when present and omits it when empty', () => {
+    const withWords = parseDashscopeAsrMessage(
+      JSON.stringify({
+        header: { event: 'result-generated', task_id: 'task-words' },
+        payload: {
+          output: {
+            sentence: {
+              begin_time: 100,
+              end_time: 1800,
+              text: '请介绍一下Redis持久化？',
+              sentence_end: true,
+              words: [
+                { begin_time: 100, end_time: 600, text: '请介绍一下' },
+                { begin_time: 600, end_time: 1100, text: 'Redis' },
+                { begin_time: 1100, end_time: 1800, text: '持久化', punctuation: '？' }
+              ]
+            }
+          }
+        }
+      })
+    )
+    expect(withWords).toEqual({
+      kind: 'transcript',
+      event: {
+        text: '请介绍一下Redis持久化？',
+        startMs: 100,
+        endMs: 1800,
+        isFinal: true,
+        words: [
+          { text: '请介绍一下', startMs: 100, endMs: 600 },
+          { text: 'Redis', startMs: 600, endMs: 1100 },
+          { text: '持久化？', startMs: 1100, endMs: 1800 }
+        ]
+      }
+    })
+
+    const withEmptyWords = parseDashscopeAsrMessage(
+      JSON.stringify({
+        header: { event: 'result-generated', task_id: 'task-empty-words' },
+        payload: {
+          output: {
+            sentence: {
+              begin_time: 100,
+              end_time: 900,
+              text: '你好',
+              sentence_end: false,
+              words: []
+            }
+          }
+        }
+      })
+    )
+    expect(withEmptyWords).toEqual({
+      kind: 'transcript',
+      event: {
+        text: '你好',
+        startMs: 100,
+        endMs: 900,
+        isFinal: false
+      }
+    })
+  })
+
   it('authenticates via bearer header, runs duplex stream, and tests connection', async () => {
     let capturedAuthHeader: string | undefined
     let receivedFinish = false

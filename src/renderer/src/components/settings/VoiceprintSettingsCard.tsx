@@ -36,11 +36,91 @@ import { cn } from '@renderer/lib/cn'
 const CALIBRATION_WINDOW_BYTES = Math.floor(1600 * VOICEPRINT_PCM_BYTES_PER_MS)
 const CALIBRATION_MIN_BYTES = Math.floor(VOICEPRINT_MIN_SEGMENT_MS * VOICEPRINT_PCM_BYTES_PER_MS)
 const CALIBRATION_INTERVAL_MS = 500
+const CALIBRATION_MAX_SAMPLES = 40
+const CALIBRATION_MIN_RECOMMEND_SAMPLES = 2
 
 const ENROLLMENT_PROMPT =
   '你好，我是一名软件工程师，平时负责核心系统的架构设计与性能优化，很高兴今天能参加这场技术面试，希望和大家深入交流项目实践。'
 
 type CapturePhase = 'idle' | 'enrolling' | 'submitting' | 'calibrating'
+type CalibrationSampleRole = 'observe' | 'me' | 'other'
+
+interface CalibrationSampleStats {
+  meScores: number[]
+  otherScores: number[]
+}
+
+interface ScoreSummary {
+  count: number
+  min: number
+  max: number
+  avg: number
+}
+
+type ThresholdRecommendation =
+  | { kind: 'insufficient' }
+  | { kind: 'overlap'; meAvg: number; otherAvg: number }
+  | { kind: 'ready'; threshold: number }
+
+const EMPTY_CALIBRATION_SAMPLES: CalibrationSampleStats = {
+  meScores: [],
+  otherScores: []
+}
+
+const CALIBRATION_ROLE_OPTIONS: { value: CalibrationSampleRole; label: string }[] = [
+  { value: 'observe', label: '仅观察' },
+  { value: 'me', label: '记录「我」' },
+  { value: 'other', label: '记录「面试官」' }
+]
+
+function summarizeScores(scores: number[]): ScoreSummary | null {
+  if (scores.length === 0) return null
+  let min = scores[0]
+  let max = scores[0]
+  let sum = 0
+  for (const score of scores) {
+    if (score < min) min = score
+    if (score > max) max = score
+    sum += score
+  }
+  return {
+    count: scores.length,
+    min,
+    max,
+    avg: sum / scores.length
+  }
+}
+
+function computeThresholdRecommendation(
+  meSummary: ScoreSummary | null,
+  otherSummary: ScoreSummary | null
+): ThresholdRecommendation {
+  if (
+    !meSummary ||
+    !otherSummary ||
+    meSummary.count < CALIBRATION_MIN_RECOMMEND_SAMPLES ||
+    otherSummary.count < CALIBRATION_MIN_RECOMMEND_SAMPLES
+  ) {
+    return { kind: 'insufficient' }
+  }
+  if (meSummary.avg <= otherSummary.avg) {
+    return { kind: 'overlap', meAvg: meSummary.avg, otherAvg: otherSummary.avg }
+  }
+  const midpoint = (meSummary.avg + otherSummary.avg) / 2
+  const clamped = Math.max(
+    MIN_VOICEPRINT_THRESHOLD,
+    Math.min(MAX_VOICEPRINT_THRESHOLD, midpoint)
+  )
+  return {
+    kind: 'ready',
+    threshold: Number(clamped.toFixed(2))
+  }
+}
+
+function formatScoreRange(summary: ScoreSummary | null): string {
+  if (!summary) return '—'
+  return `${summary.min.toFixed(2)} – ${summary.max.toFixed(2)} · 均值 ${summary.avg.toFixed(2)}`
+}
 
 function concatUint8Arrays(chunks: Uint8Array[]): Uint8Array {
   let total = 0
@@ -273,6 +353,136 @@ function EnrollmentActions({
   )
 }
 
+interface CalibrationSamplingPanelProps {
+  role: CalibrationSampleRole
+  samples: CalibrationSampleStats
+  onRoleChange: (role: CalibrationSampleRole) => void
+  onClearSamples: () => void
+  onApplyThreshold: (threshold: number) => void
+}
+
+function getCalibrationRoleActiveClass(role: CalibrationSampleRole): string {
+  if (role === 'me') {
+    return 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
+  }
+  if (role === 'other') {
+    return 'bg-[var(--accent-soft)] text-[var(--accent)]'
+  }
+  return 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+}
+
+function CalibrationSamplingPanel({
+  role,
+  samples,
+  onRoleChange,
+  onClearSamples,
+  onApplyThreshold
+}: CalibrationSamplingPanelProps): React.JSX.Element {
+  const meSummary = summarizeScores(samples.meScores)
+  const otherSummary = summarizeScores(samples.otherScores)
+  const hasSamples = samples.meScores.length > 0 || samples.otherScores.length > 0
+  const recommendation = computeThresholdRecommendation(meSummary, otherSummary)
+
+  return (
+    <div className="mt-3 space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="校准采样模式"
+          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+        >
+          {CALIBRATION_ROLE_OPTIONS.map((option) => {
+            const active = role === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onRoleChange(option.value)}
+                className={cn(
+                  'rounded px-2 py-1 text-[11px] font-medium transition-colors duration-[120ms] cursor-pointer',
+                  active
+                    ? getCalibrationRoleActiveClass(option.value)
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                {option.label}
+              </button>
+            )
+          })}
+        </div>
+
+        {hasSamples && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onClearSamples}
+            className="h-6 px-2 text-[11px] text-[var(--text-muted)]"
+          >
+            清空采样
+          </Button>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
+              <span>我</span>
+            </span>
+            <span className="tabular-nums text-[var(--text-muted)]">
+              {meSummary ? `${meSummary.count} 次` : '未采样'}
+            </span>
+          </div>
+          <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+            {formatScoreRange(meSummary)}
+          </div>
+        </div>
+
+        <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              <span>面试官</span>
+            </span>
+            <span className="tabular-nums text-[var(--text-muted)]">
+              {otherSummary ? `${otherSummary.count} 次` : '未采样'}
+            </span>
+          </div>
+          <div className="mt-1 font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+            {formatScoreRange(otherSummary)}
+          </div>
+        </div>
+      </div>
+
+      {recommendation.kind === 'overlap' && (
+        <div className="rounded-md bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]">
+          「我」与「面试官」样本均值重叠（{recommendation.meAvg.toFixed(2)} /{' '}
+          {recommendation.otherAvg.toFixed(2)}），建议在更安静的环境中重新录入声纹模板
+        </div>
+      )}
+
+      {recommendation.kind === 'ready' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+          <span className="text-[11px] text-[var(--text-secondary)]">
+            已采集双方样本，推荐取均值中点作为判定阈值
+          </span>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={() => onApplyThreshold(recommendation.threshold)}
+          >
+            应用推荐阈值（{recommendation.threshold.toFixed(2)}）
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface VoiceprintSettingsCardProps {
   profile: VoiceprintProfileSummary
   downloadProgress: VoiceprintDownloadProgress | null
@@ -307,11 +517,16 @@ export function VoiceprintSettingsCard({
   const [templateName, setTemplateName] = React.useState('')
   const [enrollElapsedMs, setEnrollElapsedMs] = React.useState(0)
   const [liveMatch, setLiveMatch] = React.useState<VoiceprintMatchResult | null>(null)
+  const [calibrationRole, setCalibrationRole] = React.useState<CalibrationSampleRole>('observe')
+  const [calibrationSamples, setCalibrationSamples] = React.useState<CalibrationSampleStats>(
+    EMPTY_CALIBRATION_SAMPLES
+  )
   const [modelBusy, setModelBusy] = React.useState<'download' | 'import' | 'delete' | null>(null)
   const [localError, setLocalError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<string | null>(null)
 
   const phaseRef = React.useRef<CapturePhase>('idle')
+  const calibrationRoleRef = React.useRef<CalibrationSampleRole>('observe')
   const stopMicRef = React.useRef<(() => void) | null>(null)
   const enrollChunksRef = React.useRef<Uint8Array[]>([])
   const enrollBytesRef = React.useRef(0)
@@ -326,6 +541,16 @@ export function VoiceprintSettingsCard({
     phaseRef.current = next
     setPhase(next)
   }, [])
+
+  const handleCalibrationRoleChange = React.useCallback((nextRole: CalibrationSampleRole) => {
+    calibrationRoleRef.current = nextRole
+    setCalibrationRole(nextRole)
+  }, [])
+
+  const resetCalibrationSamples = React.useCallback(() => {
+    setCalibrationSamples(EMPTY_CALIBRATION_SAMPLES)
+    handleCalibrationRoleChange('observe')
+  }, [handleCalibrationRoleChange])
 
   const stopActiveCapture = React.useCallback(() => {
     if (calibTimerRef.current !== null) {
@@ -362,6 +587,7 @@ export function VoiceprintSettingsCard({
     try {
       const saved = await onEnroll(merged, templateName.trim() ? { name: templateName.trim() } : undefined)
       setTemplateName('')
+      resetCalibrationSamples()
       setNotice(`声纹模板「${saved.name}」已保存并设为当前启用`)
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '声纹录入失败，请重试')
@@ -369,7 +595,7 @@ export function VoiceprintSettingsCard({
       setCapturePhase('idle')
       setEnrollElapsedMs(0)
     }
-  }, [onEnroll, setCapturePhase, templateName])
+  }, [onEnroll, resetCalibrationSamples, setCapturePhase, templateName])
 
   async function handleStartEnrollment(): Promise<void> {
     stopActiveCapture()
@@ -426,6 +652,7 @@ export function VoiceprintSettingsCard({
       const resolvedName = templateName.trim() || stripFileExtension(file.name)
       const saved = await onEnroll(pcm, resolvedName ? { name: resolvedName } : undefined)
       setTemplateName('')
+      resetCalibrationSamples()
       setNotice(`已从音频导入声纹模板「${saved.name}」并设为当前启用`)
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '导入录音文件失败')
@@ -475,7 +702,22 @@ export function VoiceprintSettingsCard({
         calibInFlightRef.current = true
         void onVerify(slice)
           .then((result) => {
+            if (phaseRef.current !== 'calibrating') return
             setLiveMatch(result)
+            const activeRole = calibrationRoleRef.current
+            if (activeRole === 'me') {
+              setCalibrationSamples((prev) => ({
+                ...prev,
+                meScores: [...prev.meScores, result.similarity].slice(-CALIBRATION_MAX_SAMPLES)
+              }))
+            } else if (activeRole === 'other') {
+              setCalibrationSamples((prev) => ({
+                ...prev,
+                otherScores: [...prev.otherScores, result.similarity].slice(
+                  -CALIBRATION_MAX_SAMPLES
+                )
+              }))
+            }
           })
           .catch((err) => {
             setLocalError(err instanceof Error ? err.message : '相似度测试失败')
@@ -496,6 +738,7 @@ export function VoiceprintSettingsCard({
     setLocalError(null)
     setNotice(null)
     setLiveMatch(null)
+    resetCalibrationSamples()
     try {
       const updated = await onSelect(profileId)
       setNotice(`已切换至声纹模板「${updated.name}」`)
@@ -508,6 +751,7 @@ export function VoiceprintSettingsCard({
     if (profileId === profile.activeProfileId) {
       stopActiveCapture()
       setLiveMatch(null)
+      resetCalibrationSamples()
     }
     setLocalError(null)
     setNotice(null)
@@ -516,6 +760,17 @@ export function VoiceprintSettingsCard({
       setNotice('已删除声纹模板')
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : '删除声纹模板失败')
+    }
+  }
+
+  async function handleApplyRecommendedThreshold(threshold: number): Promise<void> {
+    setLocalError(null)
+    setNotice(null)
+    try {
+      await onUpdateThreshold(threshold)
+      setNotice(`已应用推荐判定阈值 ${threshold.toFixed(2)}`)
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : '更新判定阈值失败')
     }
   }
 
@@ -557,6 +812,7 @@ export function VoiceprintSettingsCard({
     setLocalError(null)
     setNotice(null)
     setLiveMatch(null)
+    resetCalibrationSamples()
     try {
       await onDeleteModel()
       setNotice('已删除本地声纹模型，可随时重新下载或导入')
@@ -576,6 +832,8 @@ export function VoiceprintSettingsCard({
   const similarityPct = liveMatch ? Math.max(0, Math.min(100, Math.round(liveMatch.similarity * 100))) : 0
   const thresholdPct = Math.round(profile.threshold * 100)
   const liveMatched = liveMatch !== null && liveMatch.similarity >= profile.threshold
+  const hasCalibrationSamples =
+    calibrationSamples.meScores.length > 0 || calibrationSamples.otherScores.length > 0
 
   return (
     <section>
@@ -821,6 +1079,18 @@ export function VoiceprintSettingsCard({
                     style={{ left: `${thresholdPct}%` }}
                   />
                 </div>
+
+                {(phase === 'calibrating' || hasCalibrationSamples) && (
+                  <CalibrationSamplingPanel
+                    role={calibrationRole}
+                    samples={calibrationSamples}
+                    onRoleChange={handleCalibrationRoleChange}
+                    onClearSamples={() => setCalibrationSamples(EMPTY_CALIBRATION_SAMPLES)}
+                    onApplyThreshold={(threshold) =>
+                      void handleApplyRecommendedThreshold(threshold)
+                    }
+                  />
+                )}
               </div>
             </div>
           </div>

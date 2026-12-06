@@ -438,8 +438,12 @@ export class TriggerEngine {
     }
 
     if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
-      // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
-      this.cancelSilenceTimer()
+      if (captureMode === 'mic' && event.channel === 'mic' && event.speaker === 'me') {
+        this.triggerPendingInterviewerOnMeTakeover(event.sessionId)
+      } else {
+        // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
+        this.cancelSilenceTimer()
+      }
     }
   }
 
@@ -502,6 +506,7 @@ export class TriggerEngine {
 
     if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
       if (captureMode === 'mic' && event.segment.speaker === 'me') {
+        this.triggerPendingInterviewerOnMeTakeover(event.sessionId)
         this.cancelSilenceTimer()
         return
       }
@@ -639,17 +644,34 @@ export class TriggerEngine {
     )
   }
 
+  private triggerPendingInterviewerOnMeTakeover(sessionId: string): void {
+    if (this.activeSessionId !== sessionId) return
+    const policy = this.deps.getPolicy()
+    if (!policy.silenceTriggerEnabled) return
+    if (this.deps.getCaptureMode() !== 'mic') return
+    this.tryDispatchSilenceCandidates(sessionId, 'mic', policy)
+  }
+
   private handleSilenceTimeout(sessionId: string): void {
     if (this.activeSessionId !== sessionId) return
     const policy = this.deps.getPolicy()
     if (!policy.silenceTriggerEnabled) return
-    if (this.isInCooldown() || this.deps.isQaInFlight()) return
 
     const captureMode = this.deps.getCaptureMode()
     const eligibleChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
     if (this.latestInterims[eligibleChannel]?.text.trim()) {
       return
     }
+
+    this.tryDispatchSilenceCandidates(sessionId, captureMode, policy)
+  }
+
+  private tryDispatchSilenceCandidates(
+    sessionId: string,
+    captureMode: CaptureMode,
+    policy: TriggerPolicyConfig
+  ): boolean {
+    if (this.isInCooldown() || this.deps.isQaInFlight()) return false
 
     const segments = this.deps.getSessionSegments(sessionId)
     const candidates = segments.filter((seg) => {
@@ -661,26 +683,27 @@ export class TriggerEngine {
       return seg.speaker !== 'me'
     })
 
-    if (candidates.length === 0) return
+    if (candidates.length === 0) return false
 
     const questionText = candidates.map((s) => s.text.trim()).filter(Boolean).join(' ')
     if (isPureSmallTalk(questionText)) {
       for (const seg of candidates) {
         this.silenceSkippedSegmentIds.add(seg.id)
       }
-      return
+      return false
     }
     if (countEffectiveChars(questionText) < policy.minTriggerCharCount) {
-      return
+      return false
     }
 
     if (captureMode === 'mic' && !hasQuestionFeature(questionText)) {
       for (const seg of candidates) {
         this.silenceSkippedSegmentIds.add(seg.id)
       }
-      return
+      return false
     }
 
+    this.cancelSilenceTimer()
     for (const seg of candidates) {
       this.consumedSegmentIds.add(seg.id)
     }
@@ -691,5 +714,6 @@ export class TriggerEngine {
       triggerType: 'silence',
       enableSkipGate: captureMode === 'mic'
     })
+    return true
   }
 }

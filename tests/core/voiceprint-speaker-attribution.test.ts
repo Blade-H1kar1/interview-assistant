@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TranscriptStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { extractActiveSpeechPcm, hasActiveSpeech } from '../../src/main/core/pcm-vad'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -404,6 +405,221 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
     expect(downloaded.modelStatus).toBe('ready')
     expect(progressEvents).toEqual([50, 100, 100])
 
+    core.close()
+  })
+
+  it('trims silence with PCM energy VAD while preserving constant active speech and quiet fallback', () => {
+    // 1. Trims leading/trailing silence with 20ms hangover on each side
+    const padded = Buffer.concat([makePcmMs(600, 0), makePcmMs(1000, 2000), makePcmMs(600, 0)])
+    const trimmed = extractActiveSpeechPcm(padded)
+    expect(trimmed.totalMs).toBe(2200)
+    expect(trimmed.activeMs).toBe(1040)
+    expect(trimmed.pcm.length).toBe(1040 * 32)
+    expect(hasActiveSpeech(padded, 600)).toBe(true)
+
+    // 2. Constant-amplitude active speech is preserved untouched (adaptive gate must not drop it)
+    const constantLoud = makePcmMs(2000, 2000)
+    expect(extractActiveSpeechPcm(constantLoud).pcm.length).toBe(constantLoud.length)
+    const constantMid = makePcmMs(1500, 500)
+    expect(extractActiveSpeechPcm(constantMid).pcm.length).toBe(constantMid.length)
+
+    // 3. Adaptive noise gate trims low background noise when clip has dynamic speech range
+    const noisySpeech = Buffer.concat([
+      makePcmMs(600, 300), // low noise floor (~0.009 > 0.006)
+      makePcmMs(1000, 4000), // loud speech (~0.122)
+      makePcmMs(600, 300)
+    ])
+    const denoised = extractActiveSpeechPcm(noisySpeech)
+    expect(denoised.activeMs).toBe(1040)
+
+    // 4. Pure silence falls back to original buffer in extractActiveSpeechPcm but fails hasActiveSpeech
+    const silence = makePcmMs(1000, 0)
+    const fallback = extractActiveSpeechPcm(silence)
+    expect(fallback.pcm.length).toBe(silence.length)
+    expect(fallback.activeMs).toBe(1000)
+    expect(hasActiveSpeech(silence, 200)).toBe(false)
+  })
+
+  it('adapts to interviewer voiceprint in-session for ambiguous samples and resets on restart', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T13:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = [1, 0, 0, 0], threshold = 0.55
+
+    const session = core.createSession({ title: '双参考自适应测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // Before learning interviewer centroid, ambiguous sample (+500 -> [0.6, 0.8, 0, 0], meSim=0.60 >= 0.55) -> me
+    core.pushAudioPcm('mic', makePcmMs(1500, 500))
+    asrProvider.emitTranscript('mic', {
+      text: '自适应前的模糊片段',
+      startMs: 0,
+      endMs: 1500,
+      isFinal: true
+    })
+
+    // High-confidence interviewer sample (-2000 -> [0, 1, 0, 0], meSim=0.0 <= 0.47) teaches centroid
+    core.pushAudioPcm('mic', makePcmMs(1500, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '请你讲讲分布式事务的两阶段提交原理',
+      startMs: 1500,
+      endMs: 3000,
+      isFinal: true
+    })
+
+    // Same ambiguous sample (+500 -> [0.6, 0.8, 0, 0]): intSim=0.80 > meSim+0.03 (0.63) -> interviewer
+    core.pushAudioPcm('mic', makePcmMs(1500, 500))
+    asrProvider.emitTranscript('mic', {
+      text: '自适应后的模糊片段',
+      startMs: 3000,
+      endMs: 4500,
+      isFinal: true
+    })
+
+    let detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => s.speaker)).toEqual(['me', 'interviewer', 'interviewer'])
+
+    // Restarting capture resets session adaptation -> ambiguous sample reverts to me
+    await core.stopAudioCapture()
+    clock.advanceMs(5000)
+    await core.startAudioCapture(session.id)
+
+    core.pushAudioPcm('mic', makePcmMs(1500, 500))
+    asrProvider.emitTranscript('mic', {
+      text: '重启会话后的模糊片段',
+      startMs: 0,
+      endMs: 1500,
+      isFinal: true
+    })
+
+    detail = core.getSessionDetail(session.id)!
+    const afterRestart = detail.transcriptSegments.find((s) => s.text === '重启会话后的模糊片段')
+    expect(afterRestart?.speaker).toBe('me')
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('attributes live interim transcripts and splits mid-utterance speaker flips with word-timing and prefix tail reconciliation', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T13:10:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '实时流式切分测试', captureMode: 'mic' })
+    const events: TranscriptStreamEvent[] = []
+    core.onTranscriptStreamEvent((e) => events.push(e))
+    await core.startAudioCapture(session.id)
+
+    // Part 1: Mid-utterance flip with DashScope word-timing tail reconciliation
+    // Interim arrives before 1100ms lock -> unknown, then audio reaches 1100ms -> live lock re-emits interim as interviewer
+    core.pushAudioPcm('mic', makePcmMs(600, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下',
+      startMs: 0,
+      endMs: 600,
+      isFinal: false
+    })
+    core.pushAudioPcm('mic', makePcmMs(600, -2000)) // total 1200ms -> locks as interviewer
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制',
+      startMs: 0,
+      endMs: 1800,
+      isFinal: false
+    })
+    core.pushAudioPcm('mic', makePcmMs(600, -2000)) // total 1800ms -> still interviewer
+
+    const interviewerInterims = events.filter(
+      (e): e is Extract<TranscriptStreamEvent, { type: 'interim' }> =>
+        e.type === 'interim' && e.speaker === 'interviewer'
+    )
+    expect(interviewerInterims.length).toBeGreaterThanOrEqual(2)
+
+    // Candidate ("me") immediately takes over without pause -> 350ms hops detect & confirm flip
+    for (let i = 0; i < 6; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    }
+
+    // Subsequent interim after flip strips committed interviewer prefix and tags as "me"
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制，好的我来回答RDB和AOF',
+      startMs: 0,
+      endMs: 3900,
+      isFinal: false
+    })
+    const meInterims = events.filter(
+      (e): e is Extract<TranscriptStreamEvent, { type: 'interim' }> =>
+        e.type === 'interim' && e.speaker === 'me'
+    )
+    expect(meInterims.length).toBeGreaterThanOrEqual(1)
+    expect(meInterims[meInterims.length - 1].text).toBe('好的我来回答RDB和AOF')
+
+    // Final arrives with DashScope word timings -> reconciles tail cleanly
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制，好的我来回答RDB和AOF的区别。',
+      startMs: 0,
+      endMs: 3900,
+      isFinal: true,
+      words: [
+        { text: '请介绍一下', startMs: 0, endMs: 800 },
+        { text: 'Redis持久化机制，', startMs: 800, endMs: 1800 },
+        { text: '好的我来回答', startMs: 2200, endMs: 3100 },
+        { text: 'RDB和AOF的区别。', startMs: 3100, endMs: 3900 }
+      ]
+    })
+
+    // Part 2: Mid-utterance flip WITHOUT word timings (prefix fallback)
+    const offsetMs = 3900
+    for (let i = 0; i < 6; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(350, -2000))
+    }
+    asrProvider.emitTranscript('mic', {
+      text: '那AOF重写怎么触发？',
+      startMs: offsetMs,
+      endMs: offsetMs + 2100,
+      isFinal: false
+    })
+    for (let i = 0; i < 6; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    }
+    asrProvider.emitTranscript('mic', {
+      text: '那AOF重写怎么触发？通过BGREWRITEAOF触发后台子进程重写。',
+      startMs: offsetMs,
+      endMs: offsetMs + 4200,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => ({ speaker: s.speaker, text: s.text }))).toEqual([
+      { speaker: 'interviewer', text: '请介绍一下Redis持久化机制' },
+      { speaker: 'me', text: '好的我来回答RDB和AOF的区别。' },
+      { speaker: 'interviewer', text: '那AOF重写怎么触发？' },
+      { speaker: 'me', text: '通过BGREWRITEAOF触发后台子进程重写。' }
+    ])
+
+    await core.stopAudioCapture()
     core.close()
   })
 })

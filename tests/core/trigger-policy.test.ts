@@ -7,6 +7,7 @@ import { createApplicationCore, type ApplicationCore } from '../../src/main/core
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
+import { FakeVoiceprintMatcher } from '../fakes/fake-voiceprint-matcher'
 
 const tempDirs: string[] = []
 const openCores: ApplicationCore[] = []
@@ -655,5 +656,103 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(core.getSessionDetail(session.id)?.qaRecords[1]?.questionText).toBe(
       'InnoDB为什么推荐自增整形主键，不推荐UUID？'
     )
+  })
+
+  it('auto-triggers pending interviewer question immediately in single-mic mode when candidate takes over without pausing', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const llmClient = new FakeLlmClient()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T14:00:00.000Z')
+
+    const makePcmMs = (durationMs: number, sampleValue: number): Buffer => {
+      const samples = Math.floor(durationMs * 16)
+      const buf = Buffer.allocUnsafe(samples * 2)
+      for (let i = 0; i < samples; i += 1) {
+        buf.writeInt16LE(sampleValue, i * 2)
+      }
+      return buf
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+    })
+    openCores.push(core)
+    core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      silenceTimeoutMs: 1800,
+      minTriggerCharCount: 6
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '单麦抢答触发测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Candidate speaks alone first -> must NOT trigger
+    for (let i = 0; i < 4; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(400, 2000))
+    }
+    asrProvider.emitTranscript('mic', {
+      text: '为什么我们要拆分微服务呢，我先简单介绍一下背景',
+      startMs: 0,
+      endMs: 1600,
+      isFinal: true
+    })
+    clock.advanceMs(2000)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // 2. Interviewer asks a question and candidate immediately takes over (no 1800ms silence wait!)
+    llmClient.nextChunks = ['## 精简要点\n- 通过跳表与哈希表组合实现\n## 详细展开\nRedis ZSet 兼顾范围查询与点查。']
+    for (let i = 0; i < 5; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(400, -2000))
+    }
+    asrProvider.emitTranscript('mic', {
+      text: '请问 Redis ZSet 底层为什么同时使用跳表和哈希表？',
+      startMs: 1600,
+      endMs: 3600,
+      isFinal: true
+    })
+
+    // Only 100ms later (far shorter than silenceTimeoutMs=1800ms), candidate starts speaking ("me" interim)
+    clock.advanceMs(100)
+    for (let i = 0; i < 6; i += 1) {
+      core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    }
+    asrProvider.emitTranscript('mic', {
+      text: '好的，这个问题我从数据结构角度来回答',
+      startMs: 3600,
+      endMs: 5700,
+      isFinal: false
+    })
+    await flushMicrotasks()
+
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(String(llmClient.streamRequests[0].messages[0].content)).toContain('[SKIP]')
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(1)
+    expect(detail.qaRecords[0]).toMatchObject({
+      triggerType: 'silence',
+      questionText: '请问 Redis ZSet 底层为什么同时使用跳表和哈希表？'
+    })
+
+    // Finalizing candidate's answer must NOT double-trigger
+    asrProvider.emitTranscript('mic', {
+      text: '好的，这个问题我从数据结构角度来回答',
+      startMs: 3600,
+      endMs: 5700,
+      isFinal: true
+    })
+    clock.advanceMs(2500)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
   })
 })

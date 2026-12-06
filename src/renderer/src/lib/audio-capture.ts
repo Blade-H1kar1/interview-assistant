@@ -111,12 +111,13 @@ interface ActiveChannelPipeline {
 async function startChannelPipeline(
   channel: AudioChannel,
   onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
-  micDeviceId?: string
+  micDeviceId?: string,
+  disableMicProcessing = false
 ): Promise<ActiveChannelPipeline> {
   const micConstraints: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
+    echoCancellation: !disableMicProcessing,
+    noiseSuppression: !disableMicProcessing,
+    autoGainControl: !disableMicProcessing,
     channelCount: 1,
     ...(micDeviceId ? { deviceId: { ideal: micDeviceId } } : {})
   }
@@ -201,6 +202,7 @@ function stopChannelPipeline(pipeline: ActiveChannelPipeline): void {
 export class RendererAudioCaptureController {
   private readonly pipelines = new Map<AudioChannel, ActiveChannelPipeline>()
   private activeMicDeviceId = ''
+  private activeMicProcessingDisabled: boolean | null = null
   private syncQueue: Promise<void> = Promise.resolve()
 
   sync(
@@ -230,27 +232,43 @@ export class RendererAudioCaptureController {
     }
 
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
+    const disableMicProcessing = captureMode === 'mic'
 
-    // Restart mic pipeline if selected device changed while capturing
-    if (desired.has('mic') && this.pipelines.has('mic') && this.activeMicDeviceId !== micDeviceId) {
+    // Restart mic pipeline if selected device or processing mode changed while capturing
+    if (
+      desired.has('mic') &&
+      this.pipelines.has('mic') &&
+      (this.activeMicDeviceId !== micDeviceId ||
+        this.activeMicProcessingDisabled !== disableMicProcessing)
+    ) {
       const existingMic = this.pipelines.get('mic')!
       this.pipelines.delete('mic')
       stopChannelPipeline(existingMic)
+      this.activeMicProcessingDisabled = null
     }
 
     for (const [channel, pipeline] of Array.from(this.pipelines.entries())) {
       if (!desired.has(channel)) {
         this.pipelines.delete(channel)
         stopChannelPipeline(pipeline)
+        if (channel === 'mic') {
+          this.activeMicProcessingDisabled = null
+        }
       }
     }
 
     for (const channel of desired) {
       if (!this.pipelines.has(channel)) {
-        const pipeline = await startChannelPipeline(channel, onPcm, micDeviceId)
+        const pipeline = await startChannelPipeline(
+          channel,
+          onPcm,
+          micDeviceId,
+          channel === 'mic' ? disableMicProcessing : false
+        )
         this.pipelines.set(channel, pipeline)
         if (channel === 'mic') {
           this.activeMicDeviceId = micDeviceId
+          this.activeMicProcessingDisabled = disableMicProcessing
         }
       }
     }
@@ -262,6 +280,7 @@ export class RendererAudioCaptureController {
     }
     this.pipelines.clear()
     this.activeMicDeviceId = ''
+    this.activeMicProcessingDisabled = null
   }
 }
 
@@ -279,7 +298,8 @@ export async function startMicPcmCapture(
   const pipeline = await startChannelPipeline(
     'mic',
     (_channel, pcmBytes) => onPcm(pcmBytes),
-    micDeviceId
+    micDeviceId,
+    true
   )
   let stopped = false
   return () => {

@@ -11,7 +11,8 @@ import type {
   AsrResolvedConfig,
   AsrStreamCallbacks,
   AsrStreamSession,
-  AsrTranscriptCallbackEvent
+  AsrTranscriptCallbackEvent,
+  AsrWordTiming
 } from '../core/ports'
 
 const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/'
@@ -112,6 +113,13 @@ export function buildDashscopeFinishTaskFrame(taskId: string): DashscopeFinishTa
   }
 }
 
+interface RawDashscopeWord {
+  begin_time?: number
+  end_time?: number
+  text?: string
+  punctuation?: string
+}
+
 interface RawDashscopePayload {
   header?: {
     event?: string
@@ -125,9 +133,27 @@ interface RawDashscopePayload {
         end_time?: number | null
         text?: string
         sentence_end?: boolean
+        words?: RawDashscopeWord[]
       }
     }
   }
+}
+
+function parseDashscopeWords(rawWords: RawDashscopeWord[] | undefined): AsrWordTiming[] | undefined {
+  if (!Array.isArray(rawWords) || rawWords.length === 0) return undefined
+  const words: AsrWordTiming[] = []
+  for (const item of rawWords) {
+    if (!item || typeof item.text !== 'string') continue
+    const text = `${item.text}${typeof item.punctuation === 'string' ? item.punctuation : ''}`
+    if (!text) continue
+    const startMs = typeof item.begin_time === 'number' && Number.isFinite(item.begin_time) ? item.begin_time : 0
+    const endMs =
+      typeof item.end_time === 'number' && Number.isFinite(item.end_time) && item.end_time >= startMs
+        ? item.end_time
+        : startMs
+    words.push({ text, startMs, endMs })
+  }
+  return words.length > 0 ? words : undefined
 }
 
 export function parseDashscopeAsrMessage(rawData: string): ParsedDashscopeMessage {
@@ -161,13 +187,15 @@ export function parseDashscopeAsrMessage(rawData: string): ParsedDashscopeMessag
       typeof sentence?.end_time === 'number' && sentence.end_time >= startMs
         ? sentence.end_time
         : startMs
+    const words = parseDashscopeWords(sentence?.words)
     return {
       kind: 'transcript',
       event: {
         text,
         startMs,
         endMs,
-        isFinal: Boolean(sentence?.sentence_end)
+        isFinal: Boolean(sentence?.sentence_end),
+        ...(words ? { words } : {})
       }
     }
   }
