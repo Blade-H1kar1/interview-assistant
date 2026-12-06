@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_VOICEPRINT_THRESHOLD,
   UpdateVoiceprintThresholdInputSchema,
@@ -5,13 +6,16 @@ import {
   VOICEPRINT_MIN_SEGMENT_MS,
   VOICEPRINT_PCM_BYTES_PER_MS,
   type Speaker,
+  type VoiceprintDownloadProgress,
+  type VoiceprintEnrollOptions,
   type VoiceprintMatchResult,
+  type VoiceprintProfileItem,
   type VoiceprintProfileSummary
 } from '@shared/domain'
 import type { SqliteDb } from './db'
 import type { Clock, VoiceprintMatcherPort, VoiceprintModelStatusInfo } from './ports'
 
-const DEFAULT_PROFILE_ID = 'default'
+const ACTIVE_PROFILE_SETTING_KEY = 'voiceprint_active_id'
 const DEFAULT_PROFILE_NAME = '我的声纹模板'
 
 interface VoiceprintProfileRow {
@@ -71,50 +75,75 @@ export interface VoiceprintServiceDeps {
   db: SqliteDb
   matcher?: VoiceprintMatcherPort
   clock: Clock
+  generateId?: () => string
 }
 
 export class VoiceprintService {
   private readonly db: SqliteDb
   private readonly matcher?: VoiceprintMatcherPort
   private readonly clock: Clock
-  private cachedProfile: CachedVoiceprintProfile | null = null
+  private readonly generateId: () => string
+
+  private profilesById = new Map<string, CachedVoiceprintProfile>()
+  private activeProfileId: string | null = null
   private loaded = false
 
   constructor(deps: VoiceprintServiceDeps) {
     this.db = deps.db
     this.matcher = deps.matcher
     this.clock = deps.clock
+    this.generateId = deps.generateId ?? randomUUID
   }
 
   getProfileSummary(): VoiceprintProfileSummary {
-    const profile = this.loadProfile()
+    this.ensureLoaded()
+    const active = this.getActiveProfile()
     const modelInfo = this.getModelStatusInfo()
+    const profiles = this.listProfileItems()
+
     return {
-      enrolled: Boolean(profile),
-      name: profile?.name ?? DEFAULT_PROFILE_NAME,
-      threshold: profile?.threshold ?? DEFAULT_VOICEPRINT_THRESHOLD,
-      embeddingDim: profile?.embedding.length ?? 0,
-      updatedAt: profile?.updatedAt ?? null,
+      enrolled: Boolean(active),
+      activeProfileId: active?.id ?? null,
+      profiles,
+      name: active?.name ?? DEFAULT_PROFILE_NAME,
+      threshold: active?.threshold ?? DEFAULT_VOICEPRINT_THRESHOLD,
+      embeddingDim: active?.embedding.length ?? 0,
+      updatedAt: active?.updatedAt ?? null,
       modelStatus: modelInfo.status,
       modelPath: modelInfo.modelPath,
+      modelSizeBytes: modelInfo.sizeBytes ?? null,
       ...(modelInfo.error ? { modelError: modelInfo.error } : {})
     }
   }
 
-  enroll(pcmData: Uint8Array | Buffer): VoiceprintProfileSummary {
+  enroll(
+    pcmData: Uint8Array | Buffer,
+    options?: VoiceprintEnrollOptions
+  ): VoiceprintProfileSummary {
+    this.ensureLoaded()
     const pcm = toBuffer(pcmData)
     const durationMs = pcmDurationMs(pcm.length)
+    const minSec = Math.round(VOICEPRINT_ENROLL_MIN_MS / 1000)
     if (durationMs < VOICEPRINT_ENROLL_MIN_MS) {
-      throw new Error(`声纹录入音频时长不足 8 秒（当前 ${(durationMs / 1000).toFixed(1)} 秒），请继续朗读`)
+      throw new Error(
+        `声纹音频时长不足 ${minSec} 秒（当前 ${(durationMs / 1000).toFixed(1)} 秒），请继续录入或选择更长音频`
+      )
     }
 
     const matcher = this.requireReadyMatcher()
     const embedding = matcher.extractEmbedding(pcm)
     if (!embedding || embedding.length === 0) {
-      throw new Error('未能从录音中提取有效声纹特征，请靠近麦克风并保持清晰朗读')
+      throw new Error('未能从音频中提取有效声纹特征，请确保声音清晰')
     }
 
-    const existing = this.loadProfile()
+    const targetId = options?.profileId?.trim() || null
+    const existing = targetId ? this.profilesById.get(targetId) ?? null : null
+    const id = existing ? existing.id : targetId ?? this.generateId()
+    const trimmedName = options?.name?.trim()
+    const name =
+      trimmedName ||
+      existing?.name ||
+      this.deriveNextProfileName()
     const threshold = existing?.threshold ?? DEFAULT_VOICEPRINT_THRESHOLD
     const updatedAt = this.clock.now().toISOString()
     const blob = float32ToBuffer(embedding)
@@ -129,52 +158,75 @@ export class VoiceprintService {
            threshold = excluded.threshold,
            updated_at = excluded.updated_at`
       )
-      .run(DEFAULT_PROFILE_ID, DEFAULT_PROFILE_NAME, blob, threshold, updatedAt)
+      .run(id, name, blob, threshold, updatedAt)
 
-    this.cachedProfile = {
-      id: DEFAULT_PROFILE_ID,
-      name: DEFAULT_PROFILE_NAME,
+    this.profilesById.set(id, {
+      id,
+      name,
       embedding: new Float32Array(embedding),
       threshold,
       updatedAt
-    }
-    this.loaded = true
+    })
+    this.setActiveProfileId(id)
 
     return this.getProfileSummary()
   }
 
-  updateThreshold(threshold: number): VoiceprintProfileSummary {
+  selectProfile(profileId: string): VoiceprintProfileSummary {
+    this.ensureLoaded()
+    const target = this.profilesById.get(profileId)
+    if (!target) {
+      throw new Error('未找到指定的声纹模板')
+    }
+    this.setActiveProfileId(target.id)
+    return this.getProfileSummary()
+  }
+
+  updateThreshold(threshold: number, profileId?: string): VoiceprintProfileSummary {
+    this.ensureLoaded()
     const parsed = UpdateVoiceprintThresholdInputSchema.parse({ threshold })
     const rounded = Number(parsed.threshold.toFixed(2))
-    const existing = this.loadProfile()
-    if (!existing) {
-      throw new Error('尚未录入个人声纹模板，请先完成录入后再微调判定阈值')
+    const target = profileId ? this.profilesById.get(profileId) ?? null : this.getActiveProfile()
+    if (!target) {
+      throw new Error('尚未录入声纹模板，请先完成录入后再微调判定阈值')
     }
 
     const updatedAt = this.clock.now().toISOString()
     this.db
       .prepare('UPDATE voiceprint_profiles SET threshold = ?, updated_at = ? WHERE id = ?')
-      .run(rounded, updatedAt, DEFAULT_PROFILE_ID)
+      .run(rounded, updatedAt, target.id)
 
-    this.cachedProfile = {
-      ...existing,
+    this.profilesById.set(target.id, {
+      ...target,
       threshold: rounded,
       updatedAt
-    }
+    })
     return this.getProfileSummary()
   }
 
-  deleteProfile(): VoiceprintProfileSummary {
-    this.db.prepare('DELETE FROM voiceprint_profiles WHERE id = ?').run(DEFAULT_PROFILE_ID)
-    this.cachedProfile = null
-    this.loaded = true
+  deleteProfile(profileId?: string): VoiceprintProfileSummary {
+    this.ensureLoaded()
+    const targetId = profileId ?? this.activeProfileId
+    if (!targetId || !this.profilesById.has(targetId)) {
+      return this.getProfileSummary()
+    }
+
+    this.db.prepare('DELETE FROM voiceprint_profiles WHERE id = ?').run(targetId)
+    this.profilesById.delete(targetId)
+
+    if (this.activeProfileId === targetId) {
+      const remaining = this.listProfileItems()
+      this.setActiveProfileId(remaining[0]?.id ?? null)
+    }
+
     return this.getProfileSummary()
   }
 
   verify(pcmData: Uint8Array | Buffer): VoiceprintMatchResult {
-    const profile = this.loadProfile()
+    this.ensureLoaded()
+    const profile = this.getActiveProfile()
     if (!profile) {
-      throw new Error('尚未录入个人声纹模板，请先录入后再测试相似度')
+      throw new Error('尚未录入声纹模板，请先录入后再测试相似度')
     }
 
     const pcm = toBuffer(pcmData)
@@ -208,16 +260,27 @@ export class VoiceprintService {
     return this.getProfileSummary()
   }
 
-  async downloadModel(): Promise<VoiceprintProfileSummary> {
+  async downloadModel(
+    onProgress?: (progress: VoiceprintDownloadProgress) => void
+  ): Promise<VoiceprintProfileSummary> {
     if (!this.matcher?.downloadModel) {
       throw new Error('当前环境不支持自动下载声纹模型')
     }
-    await this.matcher.downloadModel()
+    await this.matcher.downloadModel(onProgress)
+    return this.getProfileSummary()
+  }
+
+  deleteModel(): VoiceprintProfileSummary {
+    if (!this.matcher?.deleteModel) {
+      throw new Error('当前环境不支持删除声纹模型')
+    }
+    this.matcher.deleteModel()
     return this.getProfileSummary()
   }
 
   attributeSpeaker(pcmSlice: Buffer, startMs: number, endMs: number): Speaker {
-    const profile = this.loadProfile()
+    this.ensureLoaded()
+    const profile = this.getActiveProfile()
     if (!profile || !this.matcher) {
       return 'unknown'
     }
@@ -247,31 +310,94 @@ export class VoiceprintService {
     }
   }
 
-  private loadProfile(): CachedVoiceprintProfile | null {
-    if (this.loaded) {
-      return this.cachedProfile
-    }
-    const row = this.db
-      .prepare('SELECT id, name, embedding_blob, threshold, updated_at FROM voiceprint_profiles WHERE id = ?')
-      .get(DEFAULT_PROFILE_ID) as VoiceprintProfileRow | undefined
+  private ensureLoaded(): void {
+    if (this.loaded) return
     this.loaded = true
-    if (!row || !row.embedding_blob) {
-      this.cachedProfile = null
+    this.profilesById.clear()
+
+    const rows = this.db
+      .prepare(
+        'SELECT id, name, embedding_blob, threshold, updated_at FROM voiceprint_profiles ORDER BY updated_at DESC'
+      )
+      .all() as unknown as VoiceprintProfileRow[]
+
+    for (const row of rows) {
+      if (!row.embedding_blob) continue
+      const embedding = bufferToFloat32(row.embedding_blob)
+      if (embedding.length === 0) continue
+      this.profilesById.set(row.id, {
+        id: row.id,
+        name: row.name,
+        embedding,
+        threshold: Number(row.threshold),
+        updatedAt: row.updated_at
+      })
+    }
+
+    const savedActiveId = this.readActiveProfileId()
+    if (savedActiveId && this.profilesById.has(savedActiveId)) {
+      this.activeProfileId = savedActiveId
+    } else {
+      const first = this.listProfileItems()[0]
+      this.activeProfileId = first?.id ?? null
+    }
+  }
+
+  private getActiveProfile(): CachedVoiceprintProfile | null {
+    if (!this.activeProfileId) return null
+    return this.profilesById.get(this.activeProfileId) ?? null
+  }
+
+  private listProfileItems(): VoiceprintProfileItem[] {
+    return Array.from(this.profilesById.values())
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        threshold: item.threshold,
+        embeddingDim: item.embedding.length,
+        updatedAt: item.updatedAt
+      }))
+  }
+
+  private deriveNextProfileName(): string {
+    if (this.profilesById.size === 0) {
+      return DEFAULT_PROFILE_NAME
+    }
+    const existingNames = new Set(Array.from(this.profilesById.values()).map((p) => p.name))
+    let index = this.profilesById.size + 1
+    while (existingNames.has(`声纹模板 ${index}`)) {
+      index += 1
+    }
+    return `声纹模板 ${index}`
+  }
+
+  private readActiveProfileId(): string | null {
+    const row = this.db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(ACTIVE_PROFILE_SETTING_KEY) as { value_json?: string } | undefined
+    if (!row?.value_json) return null
+    try {
+      const parsed = JSON.parse(row.value_json)
+      return typeof parsed === 'string' && parsed ? parsed : null
+    } catch {
       return null
     }
-    const embedding = bufferToFloat32(row.embedding_blob)
-    if (embedding.length === 0) {
-      this.cachedProfile = null
-      return null
+  }
+
+  private setActiveProfileId(id: string | null): void {
+    this.activeProfileId = id
+    if (!id) {
+      this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(ACTIVE_PROFILE_SETTING_KEY)
+      return
     }
-    this.cachedProfile = {
-      id: row.id,
-      name: row.name,
-      embedding,
-      threshold: Number(row.threshold),
-      updatedAt: row.updated_at
-    }
-    return this.cachedProfile
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json)
+         VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+      )
+      .run(ACTIVE_PROFILE_SETTING_KEY, JSON.stringify(id))
   }
 
   private getModelStatusInfo(): VoiceprintModelStatusInfo {
@@ -279,7 +405,8 @@ export class VoiceprintService {
       return {
         status: 'unavailable',
         modelPath: '',
-        error: '当前运行环境未初始化本地声纹推理引擎'
+        sizeBytes: null,
+        error: '本地声纹推理引擎未就绪'
       }
     }
     return this.matcher.getModelStatus()
@@ -287,11 +414,11 @@ export class VoiceprintService {
 
   private requireReadyMatcher(): VoiceprintMatcherPort {
     if (!this.matcher) {
-      throw new Error('当前运行环境未初始化本地声纹推理引擎')
+      throw new Error('本地声纹推理引擎未就绪')
     }
     const info = this.matcher.getModelStatus()
     if (info.status !== 'ready') {
-      throw new Error(info.error || '本地声纹模型尚未就绪，请先下载或导入 CAM++ 模型文件')
+      throw new Error(info.error || '本地声纹模型尚未就绪，请先下载或导入模型文件')
     }
     return this.matcher
   }

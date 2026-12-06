@@ -15,6 +15,8 @@ import {
   type ThemeMode,
   type UpdateAsrConfigInput,
   type UpdateLlmConfigInput,
+  type VoiceprintDownloadProgress,
+  type VoiceprintEnrollOptions,
   type VoiceprintMatchResult,
   type VoiceprintProfileSummary
 } from '@shared/domain'
@@ -37,17 +39,26 @@ interface SettingsViewProps {
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   voiceprintProfile: VoiceprintProfileSummary
+  voiceprintDownloadProgress: VoiceprintDownloadProgress | null
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   onTestLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
-  onEnrollVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintProfileSummary>
-  onDeleteVoiceprint: () => Promise<VoiceprintProfileSummary>
-  onUpdateVoiceprintThreshold: (threshold: number) => Promise<VoiceprintProfileSummary>
+  onEnrollVoiceprint: (
+    pcmData: Uint8Array,
+    options?: VoiceprintEnrollOptions
+  ) => Promise<VoiceprintProfileSummary>
+  onSelectVoiceprint: (profileId: string) => Promise<VoiceprintProfileSummary>
+  onDeleteVoiceprint: (profileId?: string) => Promise<VoiceprintProfileSummary>
+  onUpdateVoiceprintThreshold: (
+    threshold: number,
+    profileId?: string
+  ) => Promise<VoiceprintProfileSummary>
   onVerifyVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintMatchResult>
   onImportVoiceprintModel: () => Promise<VoiceprintProfileSummary | null>
   onDownloadVoiceprintModel: () => Promise<VoiceprintProfileSummary>
+  onDeleteVoiceprintModel: () => Promise<VoiceprintProfileSummary>
 }
 
 type SettingsSectionId = 'llm' | 'asr' | 'mic' | 'voiceprint' | 'trigger' | 'shortcuts' | 'appearance'
@@ -68,17 +79,20 @@ export function SettingsView({
   llmConfig,
   asrConfig,
   voiceprintProfile,
+  voiceprintDownloadProgress,
   onUpdateSettings,
   onUpdateLlmConfig,
   onTestLlmConnection,
   onUpdateAsrConfig,
   onTestAsrConnection,
   onEnrollVoiceprint,
+  onSelectVoiceprint,
   onDeleteVoiceprint,
   onUpdateVoiceprintThreshold,
   onVerifyVoiceprint,
   onImportVoiceprintModel,
-  onDownloadVoiceprintModel
+  onDownloadVoiceprintModel,
+  onDeleteVoiceprintModel
 }: SettingsViewProps): React.JSX.Element {
   const [activeSection, setActiveSection] = React.useState<SettingsSectionId>('llm')
   const [baseUrl, setBaseUrl] = React.useState(llmConfig.baseUrl)
@@ -394,13 +408,16 @@ export function SettingsView({
             >
               <VoiceprintSettingsCard
                 profile={voiceprintProfile}
+                downloadProgress={voiceprintDownloadProgress}
                 micDeviceId={settings.micDeviceId}
                 onEnroll={onEnrollVoiceprint}
+                onSelect={onSelectVoiceprint}
                 onDelete={onDeleteVoiceprint}
                 onUpdateThreshold={onUpdateVoiceprintThreshold}
                 onVerify={onVerifyVoiceprint}
                 onImportModel={onImportVoiceprintModel}
                 onDownloadModel={onDownloadVoiceprintModel}
+                onDeleteModel={onDeleteVoiceprintModel}
               />
             </div>
 

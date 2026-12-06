@@ -288,3 +288,43 @@ export async function startMicPcmCapture(
     stopChannelPipeline(pipeline)
   }
 }
+
+/**
+ * Decodes a user-selected audio file (WAV, MP3, M4A, OGG, FLAC, WebM, etc.)
+ * into 16kHz / 16-bit signed LE / mono PCM bytes using Chromium's Web Audio decoder.
+ */
+export async function decodeAudioFileToPcm16k(
+  file: File
+): Promise<{ pcm: Uint8Array; durationMs: number }> {
+  const arrayBuffer = await file.arrayBuffer()
+  const decodeCtx = new AudioContext()
+  let decoded: AudioBuffer
+  try {
+    decoded = await decodeCtx.decodeAudioData(arrayBuffer.slice(0))
+  } catch {
+    throw new Error('无法解码该音频文件，请改用 WAV、MP3、M4A、OGG 或 FLAC 格式')
+  } finally {
+    void decodeCtx.close().catch(() => {})
+  }
+
+  const targetRate = 16000
+  const targetLength = Math.max(1, Math.ceil(decoded.duration * targetRate))
+  const offline = new OfflineAudioContext(1, targetLength, targetRate)
+  const source = offline.createBufferSource()
+  source.buffer = decoded
+  source.connect(offline.destination)
+  source.start(0)
+
+  const rendered = await offline.startRendering()
+  const mono = rendered.getChannelData(0)
+  const int16 = new Int16Array(mono.length)
+  for (let i = 0; i < mono.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, mono[i]))
+    int16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff
+  }
+
+  return {
+    pcm: new Uint8Array(int16.buffer),
+    durationMs: Math.round(decoded.duration * 1000)
+  }
+}

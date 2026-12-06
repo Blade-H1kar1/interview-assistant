@@ -39,6 +39,8 @@ import {
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
+  type VoiceprintDownloadProgress,
+  type VoiceprintEnrollOptions,
   type VoiceprintMatchResult,
   type VoiceprintProfileSummary,
   type WindowMode
@@ -91,6 +93,7 @@ interface AppState {
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   voiceprintProfile: VoiceprintProfileSummary
+  voiceprintDownloadProgress: VoiceprintDownloadProgress | null
   audioCaptureStatus: AudioCaptureStatus
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   sessions: InterviewSession[]
@@ -112,12 +115,21 @@ interface AppState {
   testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   testAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
-  enrollVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintProfileSummary>
-  deleteVoiceprint: () => Promise<VoiceprintProfileSummary>
-  updateVoiceprintThreshold: (threshold: number) => Promise<VoiceprintProfileSummary>
+  enrollVoiceprint: (
+    pcmData: Uint8Array,
+    options?: VoiceprintEnrollOptions
+  ) => Promise<VoiceprintProfileSummary>
+  selectVoiceprint: (profileId: string) => Promise<VoiceprintProfileSummary>
+  deleteVoiceprint: (profileId?: string) => Promise<VoiceprintProfileSummary>
+  updateVoiceprintThreshold: (
+    threshold: number,
+    profileId?: string
+  ) => Promise<VoiceprintProfileSummary>
   verifyVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintMatchResult>
   importVoiceprintModelFromDialog: () => Promise<VoiceprintProfileSummary | null>
   downloadVoiceprintModel: () => Promise<VoiceprintProfileSummary>
+  deleteVoiceprintModel: () => Promise<VoiceprintProfileSummary>
+  handleVoiceprintDownloadProgress: (progress: VoiceprintDownloadProgress) => void
   startAudioCapture: (sessionId: string) => Promise<void>
   stopAudioCapture: () => Promise<void>
   handleTranscriptStreamEvent: (event: TranscriptStreamEvent) => void
@@ -204,6 +216,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   llmConfig: DEFAULT_LLM_CONFIG,
   asrConfig: DEFAULT_ASR_CONFIG,
   voiceprintProfile: DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
+  voiceprintDownloadProgress: null,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
   interimTranscripts: {},
   sessions: [],
@@ -901,20 +914,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  enrollVoiceprint: async (pcmData) => {
-    const profile = await window.interviewAssist.enrollVoiceprint(pcmData)
+  enrollVoiceprint: async (pcmData, options) => {
+    const profile = await window.interviewAssist.enrollVoiceprint(pcmData, options)
     set({ voiceprintProfile: profile })
     return profile
   },
 
-  deleteVoiceprint: async () => {
-    const profile = await window.interviewAssist.deleteVoiceprint()
+  selectVoiceprint: async (profileId) => {
+    const profile = await window.interviewAssist.selectVoiceprint(profileId)
     set({ voiceprintProfile: profile })
     return profile
   },
 
-  updateVoiceprintThreshold: async (threshold) => {
-    const profile = await window.interviewAssist.updateVoiceprintThreshold(threshold)
+  deleteVoiceprint: async (profileId) => {
+    const profile = await window.interviewAssist.deleteVoiceprint(profileId)
+    set({ voiceprintProfile: profile })
+    return profile
+  },
+
+  updateVoiceprintThreshold: async (threshold, profileId) => {
+    const profile = await window.interviewAssist.updateVoiceprintThreshold(threshold, profileId)
     set({ voiceprintProfile: profile })
     return profile
   },
@@ -932,8 +951,35 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   downloadVoiceprintModel: async () => {
-    const profile = await window.interviewAssist.downloadVoiceprintModel()
-    set({ voiceprintProfile: profile })
+    set({
+      voiceprintDownloadProgress: {
+        status: 'downloading',
+        receivedBytes: 0,
+        totalBytes: null,
+        percent: 0
+      }
+    })
+    try {
+      const profile = await window.interviewAssist.downloadVoiceprintModel()
+      set({ voiceprintProfile: profile, voiceprintDownloadProgress: null })
+      return profile
+    } catch (err) {
+      set({ voiceprintDownloadProgress: null })
+      throw err
+    }
+  },
+
+  deleteVoiceprintModel: async () => {
+    const profile = await window.interviewAssist.deleteVoiceprintModel()
+    set({ voiceprintProfile: profile, voiceprintDownloadProgress: null })
     return profile
+  },
+
+  handleVoiceprintDownloadProgress: (progress) => {
+    if (progress.status === 'done' || progress.status === 'error') {
+      set({ voiceprintDownloadProgress: null })
+      return
+    }
+    set({ voiceprintDownloadProgress: progress })
   }
 }))

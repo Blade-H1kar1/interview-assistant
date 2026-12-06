@@ -29,6 +29,7 @@ export function App(): React.JSX.Element {
     llmConfig,
     asrConfig,
     voiceprintProfile,
+    voiceprintDownloadProgress,
     audioCaptureStatus,
     interimTranscripts,
     sessions,
@@ -51,11 +52,14 @@ export function App(): React.JSX.Element {
     updateAsrConfig,
     testAsrConnection,
     enrollVoiceprint,
+    selectVoiceprint,
     deleteVoiceprint,
     updateVoiceprintThreshold,
     verifyVoiceprint,
     importVoiceprintModelFromDialog,
     downloadVoiceprintModel,
+    deleteVoiceprintModel,
+    handleVoiceprintDownloadProgress,
     startAudioCapture,
     stopAudioCapture,
     handleTranscriptStreamEvent,
@@ -103,6 +107,11 @@ export function App(): React.JSX.Element {
     if (!window.interviewAssist) return
     return window.interviewAssist.onDesktopEvent(handleDesktopEvent)
   }, [handleDesktopEvent])
+
+  React.useEffect(() => {
+    if (!window.interviewAssist) return
+    return window.interviewAssist.onVoiceprintDownloadProgress(handleVoiceprintDownloadProgress)
+  }, [handleVoiceprintDownloadProgress])
 
   React.useEffect(() => {
     const root = document.documentElement
@@ -285,17 +294,20 @@ export function App(): React.JSX.Element {
         llmConfig={llmConfig}
         asrConfig={asrConfig}
         voiceprintProfile={voiceprintProfile}
+        voiceprintDownloadProgress={voiceprintDownloadProgress}
         onUpdateSettings={updateSettings}
         onUpdateLlmConfig={updateLlmConfig}
         onTestLlmConnection={testLlmConnection}
         onUpdateAsrConfig={updateAsrConfig}
         onTestAsrConnection={testAsrConnection}
         onEnrollVoiceprint={enrollVoiceprint}
+        onSelectVoiceprint={selectVoiceprint}
         onDeleteVoiceprint={deleteVoiceprint}
         onUpdateVoiceprintThreshold={updateVoiceprintThreshold}
         onVerifyVoiceprint={verifyVoiceprint}
         onImportVoiceprintModel={importVoiceprintModelFromDialog}
         onDownloadVoiceprintModel={downloadVoiceprintModel}
+        onDeleteVoiceprintModel={deleteVoiceprintModel}
       />
     )
   }

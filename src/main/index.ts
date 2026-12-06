@@ -20,6 +20,8 @@ import type {
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
   UpdateResumeInput,
+  VoiceprintDownloadProgress,
+  VoiceprintEnrollOptions,
   WindowMode
 } from '@shared/domain'
 import { IPC_CHANNELS } from '@shared/ipc'
@@ -85,6 +87,14 @@ function broadcastDesktopEvent(event: DesktopEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) {
       win.webContents.send(IPC_CHANNELS.DESKTOP_EVENT, event)
+    }
+  }
+}
+
+function broadcastVoiceprintDownloadProgress(progress: VoiceprintDownloadProgress): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_PROGRESS, progress)
     }
   }
 }
@@ -232,12 +242,21 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     desktopHost.pickVoiceprintModelFile()
   )
   ipcMain.handle(IPC_CHANNELS.VOICEPRINT_GET_PROFILE, () => appCore.getVoiceprintProfile())
-  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_ENROLL, (_event, pcmData: Uint8Array) =>
-    appCore.enrollVoiceprint(pcmData)
+  ipcMain.handle(
+    IPC_CHANNELS.VOICEPRINT_ENROLL,
+    (_event, pcmData: Uint8Array, options?: VoiceprintEnrollOptions) =>
+      appCore.enrollVoiceprint(pcmData, options)
   )
-  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DELETE, () => appCore.deleteVoiceprint())
-  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD, (_event, threshold: number) =>
-    appCore.updateVoiceprintThreshold(threshold)
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_SELECT, (_event, profileId: string) =>
+    appCore.selectVoiceprint(profileId)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DELETE, (_event, profileId?: string) =>
+    appCore.deleteVoiceprint(profileId)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD,
+    (_event, threshold: number, profileId?: string) =>
+      appCore.updateVoiceprintThreshold(threshold, profileId)
   )
   ipcMain.handle(IPC_CHANNELS.VOICEPRINT_VERIFY, (_event, pcmData: Uint8Array) =>
     appCore.verifyVoiceprint(pcmData)
@@ -245,7 +264,10 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.VOICEPRINT_IMPORT_MODEL, (_event, filePath: string) =>
     appCore.importVoiceprintModel(filePath)
   )
-  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL, () => appCore.downloadVoiceprintModel())
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL, () =>
+    appCore.downloadVoiceprintModel(broadcastVoiceprintDownloadProgress)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DELETE_MODEL, () => appCore.deleteVoiceprintModel())
 }
 
 function createFloatingWindow(options: {

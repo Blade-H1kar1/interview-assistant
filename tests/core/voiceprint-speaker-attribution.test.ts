@@ -50,12 +50,14 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
     expect(initial.modelStatus).toBe('ready')
     expect(initial.threshold).toBe(0.55)
 
-    // Reject enrollment audio shorter than 8 seconds
-    expect(() => core.enrollVoiceprint(makePcmMs(3000, 2000))).toThrow(/8/)
+    // Reject enrollment audio shorter than 3 seconds
+    expect(() => core.enrollVoiceprint(makePcmMs(2000, 2000))).toThrow(/3/)
 
-    // Enroll 8.5s of "me" audio
-    const enrolled = core.enrollVoiceprint(makePcmMs(8500, 2000))
+    // Enroll 4s of "me" audio (flexible user-controlled duration)
+    const enrolled = core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '办公室麦克风' })
     expect(enrolled.enrolled).toBe(true)
+    expect(enrolled.name).toBe('办公室麦克风')
+    expect(enrolled.profiles).toHaveLength(1)
     expect(enrolled.embeddingDim).toBe(4)
     expect(enrolled.updatedAt).toBe('2026-12-06T12:00:00.000Z')
 
@@ -327,9 +329,11 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
       dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
     })
 
-    core.enrollVoiceprint(makePcmMs(8500, 2000))
+    const enrolled = core.enrollVoiceprint(makePcmMs(8500, 2000))
     core.updateVoiceprintThreshold(0.68)
-    const reEnrolled = core.enrollVoiceprint(makePcmMs(9000, 2000))
+    const reEnrolled = core.enrollVoiceprint(makePcmMs(9000, 2000), {
+      profileId: enrolled.activeProfileId!
+    })
     expect(reEnrolled.threshold).toBe(0.68)
 
     const session = core.createSession({ title: '异常处理测试', captureMode: 'mic' })
@@ -351,6 +355,55 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
     expect(detail.transcriptSegments[0].speaker).toBe('unknown')
 
     await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('supports multiple named voiceprint profiles, active switching, model deletion and progress download', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:50:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, voiceprintMatcher, clock }
+    })
+
+    // Create two profiles (e.g. mic recording + imported audio file)
+    const first = core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '笔记本麦克风' })
+    const firstId = first.activeProfileId!
+    clock.advanceMs(1000)
+    const second = core.enrollVoiceprint(makePcmMs(5000, -2000), { name: '导入录音样本' })
+    const secondId = second.activeProfileId!
+
+    expect(second.profiles).toHaveLength(2)
+    expect(second.activeProfileId).toBe(secondId)
+    expect(core.verifyVoiceprint(makePcmMs(1500, -2000)).matched).toBe(true)
+    expect(core.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(false)
+
+    // Switch back to first profile
+    const switched = core.selectVoiceprint(firstId)
+    expect(switched.activeProfileId).toBe(firstId)
+    expect(switched.name).toBe('笔记本麦克风')
+    expect(core.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(true)
+
+    // Deleting active profile falls back to remaining profile
+    const afterDelete = core.deleteVoiceprint(firstId)
+    expect(afterDelete.profiles).toHaveLength(1)
+    expect(afterDelete.activeProfileId).toBe(secondId)
+
+    // Delete model & re-download with progress
+    const deletedModel = core.deleteVoiceprintModel()
+    expect(deletedModel.modelStatus).toBe('missing')
+    expect(deletedModel.modelSizeBytes).toBeNull()
+
+    const progressEvents: number[] = []
+    const downloaded = await core.downloadVoiceprintModel((p) => {
+      if (p.percent !== null) progressEvents.push(p.percent)
+    })
+    expect(downloaded.modelStatus).toBe('ready')
+    expect(progressEvents).toEqual([50, 100, 100])
+
     core.close()
   })
 })

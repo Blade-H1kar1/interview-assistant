@@ -2,9 +2,11 @@ import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync }
 import { createWriteStream } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { Readable } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
-import { VOICEPRINT_MODEL_FILE_NAME, VOICEPRINT_SAMPLE_RATE } from '@shared/domain'
+import {
+  VOICEPRINT_MODEL_FILE_NAME,
+  VOICEPRINT_SAMPLE_RATE,
+  type VoiceprintDownloadProgress
+} from '@shared/domain'
 import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../core/ports'
 
 const DEFAULT_MODEL_DOWNLOAD_URLS = [
@@ -84,6 +86,7 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       return {
         status: 'missing',
         modelPath: this.modelPath,
+        sizeBytes: null,
         error: '尚未准备本地声纹模型文件'
       }
     }
@@ -92,13 +95,15 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       return {
         status: 'unavailable',
         modelPath: this.modelPath,
+        sizeBytes: this.readModelFileSize(),
         error: this.extractorError
       }
     }
 
     return {
       status: 'ready',
-      modelPath: this.modelPath
+      modelPath: this.modelPath,
+      sizeBytes: this.readModelFileSize()
     }
   }
 
@@ -136,7 +141,9 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
     return this.commitAndValidateModelFile(tmpPath)
   }
 
-  async downloadModel(): Promise<VoiceprintModelStatusInfo> {
+  async downloadModel(
+    onProgress?: (progress: VoiceprintDownloadProgress) => void
+  ): Promise<VoiceprintModelStatusInfo> {
     mkdirSync(dirname(this.modelPath), { recursive: true })
     const tmpPath = `${this.modelPath}.download.tmp`
     let lastError = '下载失败'
@@ -145,15 +152,54 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       try {
         const response = await fetch(url, { redirect: 'follow' })
         if (!response.ok || !response.body) {
-          lastError = `HTTP ${response.status} (${url})`
+          lastError = `HTTP ${response.status}`
           continue
         }
 
+        const totalHeader = response.headers.get('content-length')
+        const totalBytes = totalHeader ? Number(totalHeader) || null : null
+        let receivedBytes = 0
+        let lastEmitAt = 0
+
+        onProgress?.({
+          status: 'downloading',
+          receivedBytes: 0,
+          totalBytes,
+          percent: totalBytes ? 0 : null
+        })
+
+        const reader = response.body.getReader()
         const writeStream = createWriteStream(tmpPath)
-        await pipeline(
-          Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream),
-          writeStream
-        )
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (value && value.byteLength > 0) {
+              receivedBytes += value.byteLength
+              await new Promise<void>((resolve, reject) => {
+                writeStream.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()))
+              })
+              const now = Date.now()
+              if (now - lastEmitAt >= 100 || (totalBytes && receivedBytes >= totalBytes)) {
+                lastEmitAt = now
+                onProgress?.({
+                  status: 'downloading',
+                  receivedBytes,
+                  totalBytes,
+                  percent: totalBytes
+                    ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100))
+                    : null
+                })
+              }
+            }
+          }
+          await new Promise<void>((resolve, reject) => {
+            writeStream.end((err?: Error | null) => (err ? reject(err) : resolve()))
+          })
+        } catch (streamErr) {
+          writeStream.destroy()
+          throw streamErr
+        }
 
         const stat = statSync(tmpPath)
         if (stat.size < MIN_VALID_MODEL_BYTES) {
@@ -162,14 +208,42 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
           continue
         }
 
-        return this.commitAndValidateModelFile(tmpPath)
+        onProgress?.({
+          status: 'validating',
+          receivedBytes: stat.size,
+          totalBytes: stat.size,
+          percent: 100
+        })
+
+        const status = this.commitAndValidateModelFile(tmpPath)
+        onProgress?.({
+          status: 'done',
+          receivedBytes: stat.size,
+          totalBytes: stat.size,
+          percent: 100
+        })
+        return status
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err)
         this.safeUnlink(tmpPath)
       }
     }
 
-    throw new Error(`自动下载声纹模型失败（${lastError}），可改用「导入本地模型」手动选择 .onnx 文件`)
+    onProgress?.({
+      status: 'error',
+      receivedBytes: 0,
+      totalBytes: null,
+      percent: null,
+      message: lastError
+    })
+    throw new Error(`自动下载声纹模型失败（${lastError}），可改用「导入模型」手动选择 .onnx 文件`)
+  }
+
+  deleteModel(): VoiceprintModelStatusInfo {
+    this.extractor = null
+    this.extractorError = null
+    this.safeUnlink(this.modelPath)
+    return this.getModelStatus()
   }
 
   private commitAndValidateModelFile(tmpPath: string): VoiceprintModelStatusInfo {
@@ -207,6 +281,15 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       debug: 0,
       provider: 'cpu'
     })
+  }
+
+  private readModelFileSize(): number | null {
+    if (!existsSync(this.modelPath)) return null
+    try {
+      return statSync(this.modelPath).size
+    } catch {
+      return null
+    }
   }
 
   private hasValidModelFile(): boolean {

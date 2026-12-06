@@ -73,6 +73,8 @@ import {
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
+  type VoiceprintDownloadProgress,
+  type VoiceprintEnrollOptions,
   type VoiceprintMatchResult,
   type VoiceprintProfileSummary,
   type WindowMode
@@ -161,12 +163,19 @@ export interface ApplicationCore {
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
   deleteKnowledgeDocument(id: string): void
   getVoiceprintProfile(): VoiceprintProfileSummary
-  enrollVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintProfileSummary
-  deleteVoiceprint(): VoiceprintProfileSummary
-  updateVoiceprintThreshold(threshold: number): VoiceprintProfileSummary
+  enrollVoiceprint(
+    pcmData: Uint8Array | Buffer,
+    options?: VoiceprintEnrollOptions
+  ): VoiceprintProfileSummary
+  selectVoiceprint(profileId: string): VoiceprintProfileSummary
+  deleteVoiceprint(profileId?: string): VoiceprintProfileSummary
+  updateVoiceprintThreshold(threshold: number, profileId?: string): VoiceprintProfileSummary
   verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult
   importVoiceprintModel(filePath: string): Promise<VoiceprintProfileSummary>
-  downloadVoiceprintModel(): Promise<VoiceprintProfileSummary>
+  downloadVoiceprintModel(
+    onProgress?: (progress: VoiceprintDownloadProgress) => void
+  ): Promise<VoiceprintProfileSummary>
+  deleteVoiceprintModel(): VoiceprintProfileSummary
   close(): void
 }
 
@@ -499,7 +508,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   const { desktopHost, llmClient, asrProvider, documentParser, voiceprintMatcher } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
-  const voiceprintService = new VoiceprintService({ db, matcher: voiceprintMatcher, clock })
+  const voiceprintService = new VoiceprintService({
+    db,
+    matcher: voiceprintMatcher,
+    clock,
+    generateId
+  })
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
@@ -2197,16 +2211,23 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return voiceprintService.getProfileSummary()
     },
 
-    enrollVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintProfileSummary {
-      return voiceprintService.enroll(pcmData)
+    enrollVoiceprint(
+      pcmData: Uint8Array | Buffer,
+      options?: VoiceprintEnrollOptions
+    ): VoiceprintProfileSummary {
+      return voiceprintService.enroll(pcmData, options)
     },
 
-    deleteVoiceprint(): VoiceprintProfileSummary {
-      return voiceprintService.deleteProfile()
+    selectVoiceprint(profileId: string): VoiceprintProfileSummary {
+      return voiceprintService.selectProfile(profileId)
     },
 
-    updateVoiceprintThreshold(threshold: number): VoiceprintProfileSummary {
-      return voiceprintService.updateThreshold(threshold)
+    deleteVoiceprint(profileId?: string): VoiceprintProfileSummary {
+      return voiceprintService.deleteProfile(profileId)
+    },
+
+    updateVoiceprintThreshold(threshold: number, profileId?: string): VoiceprintProfileSummary {
+      return voiceprintService.updateThreshold(threshold, profileId)
     },
 
     verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult {
@@ -2217,8 +2238,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return voiceprintService.importModelFile(filePath)
     },
 
-    downloadVoiceprintModel(): Promise<VoiceprintProfileSummary> {
-      return voiceprintService.downloadModel()
+    downloadVoiceprintModel(
+      onProgress?: (progress: VoiceprintDownloadProgress) => void
+    ): Promise<VoiceprintProfileSummary> {
+      return voiceprintService.downloadModel(onProgress)
+    },
+
+    deleteVoiceprintModel(): VoiceprintProfileSummary {
+      return voiceprintService.deleteModel()
     },
 
     close(): void {

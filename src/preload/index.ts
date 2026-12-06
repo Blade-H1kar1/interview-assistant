@@ -17,6 +17,8 @@ import type {
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
   UpdateResumeInput,
+  VoiceprintDownloadProgress,
+  VoiceprintEnrollOptions,
   WindowMode
 } from '@shared/domain'
 import { IPC_CHANNELS, type InterviewAssistApi } from '@shared/ipc'
@@ -126,16 +128,29 @@ const interviewAssistApi: InterviewAssistApi = {
   deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),
   pickVoiceprintModelFile: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE),
   getVoiceprintProfile: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_GET_PROFILE),
-  enrollVoiceprint: (pcmData: Uint8Array) =>
-    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_ENROLL, pcmData),
-  deleteVoiceprint: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DELETE),
-  updateVoiceprintThreshold: (threshold: number) =>
-    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD, threshold),
+  enrollVoiceprint: (pcmData: Uint8Array, options?: VoiceprintEnrollOptions) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_ENROLL, pcmData, options),
+  selectVoiceprint: (profileId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_SELECT, profileId),
+  deleteVoiceprint: (profileId?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DELETE, profileId),
+  updateVoiceprintThreshold: (threshold: number, profileId?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD, threshold, profileId),
   verifyVoiceprint: (pcmData: Uint8Array) =>
     ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_VERIFY, pcmData),
   importVoiceprintModel: (filePath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_IMPORT_MODEL, filePath),
-  downloadVoiceprintModel: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL)
+  downloadVoiceprintModel: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL),
+  deleteVoiceprintModel: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DELETE_MODEL),
+  onVoiceprintDownloadProgress: (listener: (progress: VoiceprintDownloadProgress) => void) => {
+    const handler = (_ipcEvent: IpcRendererEvent, payload: VoiceprintDownloadProgress): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_PROGRESS, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_PROGRESS, handler)
+    }
+  }
 }
 
 contextBridge.exposeInMainWorld('interviewAssist', interviewAssistApi)

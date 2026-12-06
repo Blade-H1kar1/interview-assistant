@@ -31,6 +31,8 @@ import type {
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
   UpdateResumeInput,
+  VoiceprintDownloadProgress,
+  VoiceprintEnrollOptions,
   VoiceprintMatchResult,
   VoiceprintProfileSummary,
   WindowMode
@@ -89,11 +91,14 @@ export const IPC_CHANNELS = {
   DIALOG_PICK_VOICEPRINT_MODEL_FILE: 'dialog:pickVoiceprintModelFile',
   VOICEPRINT_GET_PROFILE: 'voiceprint:getProfile',
   VOICEPRINT_ENROLL: 'voiceprint:enroll',
+  VOICEPRINT_SELECT: 'voiceprint:select',
   VOICEPRINT_DELETE: 'voiceprint:delete',
   VOICEPRINT_UPDATE_THRESHOLD: 'voiceprint:updateThreshold',
   VOICEPRINT_VERIFY: 'voiceprint:verify',
   VOICEPRINT_IMPORT_MODEL: 'voiceprint:importModel',
-  VOICEPRINT_DOWNLOAD_MODEL: 'voiceprint:downloadModel'
+  VOICEPRINT_DOWNLOAD_MODEL: 'voiceprint:downloadModel',
+  VOICEPRINT_DELETE_MODEL: 'voiceprint:deleteModel',
+  VOICEPRINT_DOWNLOAD_PROGRESS: 'voiceprint:downloadProgress'
 } as const
 
 export interface InterviewAssistApi {
@@ -148,10 +153,16 @@ export interface InterviewAssistApi {
   deleteKnowledgeDocument(id: string): Promise<void>
   pickVoiceprintModelFile(): Promise<string | null>
   getVoiceprintProfile(): Promise<VoiceprintProfileSummary>
-  enrollVoiceprint(pcmData: Uint8Array): Promise<VoiceprintProfileSummary>
-  deleteVoiceprint(): Promise<VoiceprintProfileSummary>
-  updateVoiceprintThreshold(threshold: number): Promise<VoiceprintProfileSummary>
+  enrollVoiceprint(
+    pcmData: Uint8Array,
+    options?: VoiceprintEnrollOptions
+  ): Promise<VoiceprintProfileSummary>
+  selectVoiceprint(profileId: string): Promise<VoiceprintProfileSummary>
+  deleteVoiceprint(profileId?: string): Promise<VoiceprintProfileSummary>
+  updateVoiceprintThreshold(threshold: number, profileId?: string): Promise<VoiceprintProfileSummary>
   verifyVoiceprint(pcmData: Uint8Array): Promise<VoiceprintMatchResult>
   importVoiceprintModel(filePath: string): Promise<VoiceprintProfileSummary>
   downloadVoiceprintModel(): Promise<VoiceprintProfileSummary>
+  deleteVoiceprintModel(): Promise<VoiceprintProfileSummary>
+  onVoiceprintDownloadProgress(listener: (progress: VoiceprintDownloadProgress) => void): () => void
 }

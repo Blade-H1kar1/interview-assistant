@@ -1,3 +1,4 @@
+import type { VoiceprintDownloadProgress } from '@shared/domain'
 import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../../src/main/core/ports'
 
 /**
@@ -11,7 +12,8 @@ import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../../src
 export class FakeVoiceprintMatcher implements VoiceprintMatcherPort {
   public modelStatus: VoiceprintModelStatusInfo = {
     status: 'ready',
-    modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+    modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+    sizeBytes: 28_000_000
   }
 
   public extractedBuffers: Buffer[] = []
@@ -55,15 +57,31 @@ export class FakeVoiceprintMatcher implements VoiceprintMatcherPort {
   async importModelFile(sourceFilePath: string): Promise<VoiceprintModelStatusInfo> {
     this.modelStatus = {
       status: 'ready',
-      modelPath: sourceFilePath
+      modelPath: sourceFilePath,
+      sizeBytes: 28_000_000
     }
     return this.getModelStatus()
   }
 
-  async downloadModel(): Promise<VoiceprintModelStatusInfo> {
+  async downloadModel(
+    onProgress?: (progress: VoiceprintDownloadProgress) => void
+  ): Promise<VoiceprintModelStatusInfo> {
+    onProgress?.({ status: 'downloading', receivedBytes: 14_000_000, totalBytes: 28_000_000, percent: 50 })
+    onProgress?.({ status: 'validating', receivedBytes: 28_000_000, totalBytes: 28_000_000, percent: 100 })
     this.modelStatus = {
       status: 'ready',
-      modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+      modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+      sizeBytes: 28_000_000
+    }
+    onProgress?.({ status: 'done', receivedBytes: 28_000_000, totalBytes: 28_000_000, percent: 100 })
+    return this.getModelStatus()
+  }
+
+  deleteModel(): VoiceprintModelStatusInfo {
+    this.modelStatus = {
+      status: 'missing',
+      modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx',
+      sizeBytes: null
     }
     return this.getModelStatus()
   }

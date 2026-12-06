@@ -8,6 +8,7 @@ import type {
   GlobalShortcuts,
   LlmConnectionTestResult,
   ShortcutAction,
+  VoiceprintDownloadProgress,
   VoiceprintModelStatus,
   WindowMode
 } from '@shared/domain'
@@ -135,6 +136,7 @@ export interface AsrProviderPort {
 export interface VoiceprintModelStatusInfo {
   status: VoiceprintModelStatus
   modelPath: string
+  sizeBytes?: number | null
   error?: string
 }
 
@@ -142,7 +144,10 @@ export interface VoiceprintMatcherPort {
   getModelStatus(): VoiceprintModelStatusInfo
   extractEmbedding(pcm16kMono: Buffer): Float32Array | null
   importModelFile?(sourceFilePath: string): Promise<VoiceprintModelStatusInfo>
-  downloadModel?(): Promise<VoiceprintModelStatusInfo>
+  downloadModel?(
+    onProgress?: (progress: VoiceprintDownloadProgress) => void
+  ): Promise<VoiceprintModelStatusInfo>
+  deleteModel?(): VoiceprintModelStatusInfo
 }
 
 export interface ExternalPorts {

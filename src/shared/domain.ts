@@ -599,8 +599,9 @@ export const VOICEPRINT_SAMPLE_RATE = 16_000
 export const VOICEPRINT_BYTES_PER_SAMPLE = 2
 export const VOICEPRINT_PCM_BYTES_PER_MS = (VOICEPRINT_SAMPLE_RATE * VOICEPRINT_BYTES_PER_SAMPLE) / 1000
 export const VOICEPRINT_MIN_SEGMENT_MS = 1200
-export const VOICEPRINT_ENROLL_MIN_MS = 8000
-export const VOICEPRINT_ENROLL_TARGET_MS = 10000
+export const VOICEPRINT_ENROLL_MIN_MS = 3000
+export const VOICEPRINT_ENROLL_RECOMMENDED_MS = 10000
+export const VOICEPRINT_ENROLL_MAX_MS = 60000
 export const MIN_VOICEPRINT_THRESHOLD = 0.3
 export const MAX_VOICEPRINT_THRESHOLD = 0.85
 export const DEFAULT_VOICEPRINT_THRESHOLD = 0.55
@@ -608,25 +609,52 @@ export const DEFAULT_VOICEPRINT_THRESHOLD = 0.55
 export const VoiceprintModelStatusSchema = z.enum(['ready', 'missing', 'unavailable'])
 export type VoiceprintModelStatus = z.infer<typeof VoiceprintModelStatusSchema>
 
+export interface VoiceprintProfileItem {
+  id: string
+  name: string
+  threshold: number
+  embeddingDim: number
+  updatedAt: string
+}
+
+export interface VoiceprintEnrollOptions {
+  name?: string
+  profileId?: string
+}
+
+export interface VoiceprintDownloadProgress {
+  status: 'downloading' | 'validating' | 'done' | 'error'
+  receivedBytes: number
+  totalBytes: number | null
+  percent: number | null
+  message?: string
+}
+
 export interface VoiceprintProfileSummary {
   enrolled: boolean
+  activeProfileId: string | null
+  profiles: VoiceprintProfileItem[]
   name: string
   threshold: number
   embeddingDim: number
   updatedAt: string | null
   modelStatus: VoiceprintModelStatus
   modelPath: string
+  modelSizeBytes: number | null
   modelError?: string
 }
 
 export const DEFAULT_VOICEPRINT_PROFILE_SUMMARY: VoiceprintProfileSummary = {
   enrolled: false,
+  activeProfileId: null,
+  profiles: [],
   name: '我的声纹模板',
   threshold: DEFAULT_VOICEPRINT_THRESHOLD,
   embeddingDim: 0,
   updatedAt: null,
   modelStatus: 'missing',
-  modelPath: ''
+  modelPath: '',
+  modelSizeBytes: null
 }
 
 export interface VoiceprintMatchResult {
