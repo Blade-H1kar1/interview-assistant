@@ -1,11 +1,7 @@
 import * as React from 'react'
 import {
-  BookOpen,
   Edit3,
-  Eye,
-  FileText,
   FileUp,
-  FolderPlus,
   Plus,
   Save,
   Trash2
@@ -39,6 +35,7 @@ import {
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
+import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
 
 interface KnowledgeBasesViewProps {
@@ -204,103 +201,86 @@ export function KnowledgeBasesView({
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-6">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5">
         <div className="flex min-w-0 items-baseline gap-3">
-          <h1 className="shrink-0 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h1 className="shrink-0 text-[14px] font-semibold tracking-tight text-[var(--text-primary)]">
             知识库
           </h1>
           <p className="truncate text-xs text-[var(--text-muted)]">
-            按主题分组管理知识文档，面试问答时按相关性自动引用
+            按主题管理备考资料，面试问答时按相关性自动引用
           </p>
         </div>
 
         <Button variant="primary" size="sm" disabled={busy} onClick={openCreateKbModal}>
-          <FolderPlus className="h-3.5 w-3.5" />
+          <Plus className="h-3.5 w-3.5" />
           <span>新建知识库</span>
         </Button>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Column 1: Knowledge Base Groups */}
-        <aside className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 text-xs font-semibold text-[var(--text-primary)]">
-            <span>知识库分组</span>
-            <span className="text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
+        <aside className="flex w-52 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">全部知识库</span>
+            <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
               {knowledgeBases.length}
             </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2">
+          <div className="flex-1 overflow-y-auto p-1.5">
             {knowledgeBases.length === 0 ? (
-              <div className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无知识库，可按技术方向或项目主题新建分组。
+              <div className="px-2.5 py-4 text-xs leading-relaxed text-[var(--text-muted)]">
+                暂无知识库，点击右上角新建主题分组
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {knowledgeBases.map((kb) => {
                   const active = selectedKb?.id === kb.id
                   return (
                     <div
                       key={kb.id}
                       className={cn(
-                        'group rounded-md border px-2.5 py-2 transition-colors duration-150',
+                        'group flex h-9 items-center justify-between gap-1 rounded-md px-2.5 transition-colors duration-[120ms]',
                         active
-                          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
-                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
+                          ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/70 hover:text-[var(--text-primary)]'
                       )}
                     >
-                      <div className="flex items-start justify-between gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedKbId(kb.id)}
-                          className="min-w-0 flex-1 text-left cursor-pointer"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <BookOpen
-                              className={cn(
-                                'h-3.5 w-3.5 shrink-0',
-                                active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-                              )}
-                            />
-                            <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                              {kb.name}
-                            </span>
-                          </div>
-                          {kb.description && (
-                            <p className="mt-1 line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                              {kb.description}
-                            </p>
-                          )}
-                          <div className="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
-                            <span>{kb.documentCount} 篇</span>
-                            <span>·</span>
-                            <span>{kb.totalCharCount} 字</span>
-                          </div>
-                        </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedKbId(kb.id)}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <span className="truncate text-[13px] font-medium">{kb.name}</span>
+                        <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--text-muted)] group-hover:hidden">
+                          {kb.documentCount}
+                        </span>
+                      </button>
 
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex focus-within:flex">
+                        <SimpleTooltip label="编辑知识库">
                           <Button
                             variant="ghost"
                             size="icon"
-                            title="重命名知识库"
-                            aria-label="重命名知识库"
+                            aria-label="编辑知识库"
                             onClick={() => openEditKbModal(kb)}
                             className="h-6 w-6"
                           >
                             <Edit3 className="h-3 w-3" />
                           </Button>
+                        </SimpleTooltip>
+                        <SimpleTooltip label="删除知识库">
                           <Button
                             variant="ghost"
                             size="icon"
-                            title="删除知识库"
                             aria-label="删除知识库"
                             onClick={() => setDeletingKb(kb)}
-                            className="h-6 w-6"
+                            className="h-6 w-6 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                           >
-                            <Trash2 className="h-3 w-3 text-[var(--danger)]" />
+                            <Trash2 className="h-3 w-3" />
                           </Button>
-                        </div>
+                        </SimpleTooltip>
                       </div>
                     </div>
                   )
@@ -312,209 +292,220 @@ export function KnowledgeBasesView({
 
         {/* Column 2 & 3: Documents + Editor */}
         {!selectedKb ? (
-          <main className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] p-8">
-            <div className="max-w-md rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
-              <h2 className="text-sm font-semibold text-[var(--text-primary)]">还没有知识库</h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+          <main className="flex flex-1 items-center justify-center p-8">
+            <div className="max-w-md text-center">
+              <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">还没有知识库</h2>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                 将八股笔记、项目复盘与高频题解按主题归档，面试会话中可按需挂载。
               </p>
               <Button variant="primary" size="sm" className="mt-4" onClick={openCreateKbModal}>
-                <FolderPlus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" />
                 <span>新建知识库</span>
               </Button>
             </div>
           </main>
         ) : (
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
-            <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <h2 className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                  {selectedKb.name}
-                </h2>
-                <Badge tone="neutral" className="shrink-0">
-                  {selectedKb.totalCharCount <= KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
-                    ? '全文直注'
-                    : '智能检索'}
-                </Badge>
-                {selectedKb.description && (
-                  <span className="truncate text-xs text-[var(--text-muted)]">
-                    · {selectedKb.description}
+          <div className="flex min-w-0 flex-1 overflow-hidden">
+            {/* Column 2: Document List */}
+            <div className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                    {selectedKb.name}
                   </span>
-                )}
-              </div>
-
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => setCreateDocOpen(true)}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>新建文档</span>
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void handleImportDocs()}
-                >
-                  <FileUp className="h-3.5 w-3.5" />
-                  <span>导入文件</span>
-                </Button>
-              </div>
-            </div>
-
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              {/* Document list */}
-              <div className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-                <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 text-[11px] font-semibold text-[var(--text-muted)]">
-                  <span>知识文档</span>
-                  <span className="tabular-nums">{docs.length}</span>
+                  <SimpleTooltip
+                    label={
+                      selectedKb.totalCharCount <= KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
+                        ? '总字数在直注阈值内，提问时全文参考'
+                        : '按问题相关性自动检索匹配片段'
+                    }
+                  >
+                    <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+                      {selectedKb.totalCharCount <= KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
+                        ? '直注'
+                        : '检索'}
+                    </span>
+                  </SimpleTooltip>
                 </div>
-                <div className="flex-1 overflow-y-auto p-2">
-                  {docs.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
-                      暂无知识文档，点击右上角导入文件或新建文档。
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      {docs.map((doc) => {
-                        const active = selectedDoc?.id === doc.id
-                        return (
-                          <div
-                            key={doc.id}
-                            className={cn(
-                              'group flex items-start justify-between gap-1.5 rounded-md border px-2.5 py-2 transition-colors duration-150',
-                              active
-                                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
-                                : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
-                            )}
+
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => setCreateDocOpen(true)}
+                    className="h-6 px-1.5 text-[11px]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>新建</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void handleImportDocs()}
+                    className="h-6 px-1.5 text-[11px]"
+                  >
+                    <FileUp className="h-3 w-3" />
+                    <span>导入</span>
+                  </Button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto">
+                {docs.length === 0 ? (
+                  <div className="px-3.5 py-5 text-xs leading-relaxed text-[var(--text-muted)]">
+                    暂无知识文档，点击上方新建或导入文件
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {docs.map((doc) => {
+                      const active = selectedDoc?.id === doc.id
+                      return (
+                        <div
+                          key={doc.id}
+                          className={cn(
+                            'group flex items-start justify-between gap-1.5 px-3.5 py-2.5 transition-colors duration-[120ms]',
+                            active
+                              ? 'bg-[var(--bg-surface-hover)]'
+                              : 'hover:bg-[var(--bg-surface-hover)]/70'
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDocId(doc.id)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
                           >
-                            <button
-                              type="button"
-                              onClick={() => setSelectedDocId(doc.id)}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            <div
+                              className={cn(
+                                'truncate text-[13px] font-medium',
+                                active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
+                              )}
                             >
-                              <div className="flex items-center gap-1.5">
-                                <FileText
-                                  className={cn(
-                                    'h-3.5 w-3.5 shrink-0',
-                                    active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-                                  )}
-                                />
-                                <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                                  {doc.title}
-                                </span>
-                              </div>
-                              <div className="mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
-                                <span>{SOURCE_TYPE_LABEL[doc.sourceType]}</span>
-                                <span>·</span>
-                                <span>{doc.charCount} 字</span>
-                              </div>
-                            </button>
+                              {doc.title}
+                            </div>
+                            <div className="mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
+                              <span>{SOURCE_TYPE_LABEL[doc.sourceType]}</span>
+                              <span>·</span>
+                              <span>{doc.charCount} 字</span>
+                            </div>
+                          </button>
+                          <SimpleTooltip label="删除知识文档">
                             <Button
                               variant="ghost"
                               size="icon"
-                              title="删除知识文档"
                               aria-label="删除知识文档"
                               onClick={() => setDeletingDoc(doc)}
-                              className="h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                              className="h-6 w-6 opacity-0 transition-opacity duration-[120ms] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
                             >
-                              <Trash2 className="h-3 w-3 text-[var(--danger)]" />
+                              <Trash2 className="h-3 w-3" />
                             </Button>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Document editor */}
-              <div className="flex min-w-0 flex-1 flex-col p-5">
-                {!selectedDoc ? (
-                  <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
-                    选择左侧知识文档预览或编辑内容
-                  </div>
-                ) : (
-                  <>
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex min-w-0 flex-1 items-center gap-2">
-                        <Input
-                          value={draftTitle}
-                          onChange={(e) => {
-                            setDraftTitle(e.target.value)
-                            setSavedHint(false)
-                          }}
-                          placeholder="知识文档标题"
-                          className="max-w-sm font-medium"
-                        />
-                        <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
-                          {SOURCE_TYPE_LABEL[selectedDoc.sourceType]}
-                        </Badge>
-                        <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-[var(--text-muted)]">
-                          {draftContent.trim().length} 字
-                        </span>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {savedHint && (
-                          <span className="whitespace-nowrap text-xs text-[var(--status-active-text)]">
-                            已保存
-                          </span>
-                        )}
-                        <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setDocViewMode('preview')}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                              docViewMode === 'preview'
-                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            )}
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            <span>预览</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDocViewMode('edit')}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
-                              docViewMode === 'edit'
-                                ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                            )}
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            <span>编辑</span>
-                          </button>
+                          </SimpleTooltip>
                         </div>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          disabled={busy || !isDocDirty}
-                          onClick={() => void handleSaveDoc()}
-                        >
-                          <Save className="h-3.5 w-3.5" />
-                          <span>保存</span>
-                        </Button>
-                      </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Column 3: Document Preview & Editor */}
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+              {!selectedDoc ? (
+                <div className="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
+                  选择左侧知识文档预览或编辑内容
+                </div>
+              ) : (
+                <>
+                  <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <input
+                        value={draftTitle}
+                        onChange={(e) => {
+                          setDraftTitle(e.target.value)
+                          setSavedHint(false)
+                        }}
+                        placeholder="知识文档标题"
+                        aria-label="知识文档标题"
+                        className="min-w-0 max-w-sm flex-1 truncate rounded-md border border-transparent bg-transparent px-1.5 py-1 text-[13px] font-semibold text-[var(--text-primary)] transition-colors duration-[120ms] hover:border-[var(--border-subtle)] focus:border-[var(--accent)] focus:bg-[var(--bg-subtle)] focus:outline-none"
+                      />
+                      <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+                        {SOURCE_TYPE_LABEL[selectedDoc.sourceType]}
+                      </Badge>
+                      <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-[var(--text-muted)]">
+                        {draftContent.trim().length} 字
+                      </span>
                     </div>
 
-                    {docViewMode === 'preview' ? (
-                      <div className="mt-4 min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                    <div className="flex shrink-0 items-center gap-2">
+                      {savedHint && (
+                        <span className="whitespace-nowrap text-xs text-[var(--status-active-text)]">
+                          已保存
+                        </span>
+                      )}
+                      <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setDocViewMode('preview')}
+                          className={cn(
+                            'rounded px-2.5 py-0.5 text-xs font-medium transition-colors duration-[120ms] cursor-pointer',
+                            docViewMode === 'preview'
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          )}
+                        >
+                          预览
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDocViewMode('edit')}
+                          className={cn(
+                            'rounded px-2.5 py-0.5 text-xs font-medium transition-colors duration-[120ms] cursor-pointer',
+                            docViewMode === 'edit'
+                              ? 'bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          )}
+                        >
+                          编辑
+                        </button>
+                      </div>
+                      <Button
+                        variant={isDocDirty ? 'primary' : 'secondary'}
+                        size="sm"
+                        disabled={busy || !isDocDirty}
+                        onClick={() => void handleSaveDoc()}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        <span>保存</span>
+                      </Button>
+                      <SimpleTooltip label="删除知识文档">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="删除当前知识文档"
+                          onClick={() => setDeletingDoc(selectedDoc)}
+                          className="hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </SimpleTooltip>
+                    </div>
+                  </div>
+
+                  {docViewMode === 'preview' ? (
+                    <div className="min-h-0 flex-1 overflow-y-auto px-8 py-6">
+                      <div className="max-w-[720px]">
                         {draftContent.trim() ? (
                           <MarkdownContent content={draftContent} fontSize={14} />
                         ) : (
                           <p className="text-xs text-[var(--text-muted)]">
-                            暂无内容，切换至「编辑」补充文档。
+                            暂无内容，切换至「编辑」补充文档
                           </p>
                         )}
                       </div>
-                    ) : (
+                    </div>
+                  ) : (
+                    <div className="flex min-h-0 flex-1 flex-col p-5">
                       <Textarea
                         value={draftContent}
                         onChange={(e) => {
@@ -522,12 +513,12 @@ export function KnowledgeBasesView({
                           setSavedHint(false)
                         }}
                         placeholder="编辑知识文档正文，支持 Markdown 格式…"
-                        className="mt-4 min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
+                        className="min-h-0 flex-1 resize-none bg-[var(--bg-subtle)] font-mono text-xs leading-relaxed"
                       />
-                    )}
-                  </>
-                )}
-              </div>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           </div>
         )}
@@ -564,7 +555,7 @@ export function KnowledgeBasesView({
                 rows={3}
                 value={kbDesc}
                 onChange={(e) => setKbDesc(e.target.value)}
-                placeholder="简要说明该知识库包含的备考范围..."
+                placeholder="简要说明该知识库包含的备考范围…"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
@@ -605,7 +596,7 @@ export function KnowledgeBasesView({
                 rows={10}
                 value={newDocContent}
                 onChange={(e) => setNewDocContent(e.target.value)}
-                placeholder="输入 Markdown 或纯文本笔记..."
+                placeholder="输入 Markdown 或纯文本笔记…"
               />
             </div>
             <div className="flex justify-end gap-2 pt-2">
