@@ -1,13 +1,12 @@
 import * as React from 'react'
 import {
-  ChevronDown,
-  ChevronRight,
   Edit3,
   Plus,
   Trash2,
   Zap
 } from 'lucide-react'
 import type {
+  AudioCaptureStatus,
   CreateInterviewSessionInput,
   InterviewSession,
   KnowledgeBase,
@@ -32,6 +31,7 @@ interface SessionListViewProps {
   sessions: InterviewSession[]
   resumes: Resume[]
   knowledgeBases: KnowledgeBase[]
+  audioCaptureStatus: AudioCaptureStatus
   busy: boolean
   onQuickStart: () => Promise<void>
   onCreateSession: (input: NonNullable<CreateInterviewSessionInput>) => Promise<void>
@@ -55,6 +55,7 @@ export function SessionListView({
   sessions,
   resumes,
   knowledgeBases,
+  audioCaptureStatus,
   busy,
   onQuickStart,
   onCreateSession,
@@ -65,36 +66,6 @@ export function SessionListView({
   const [createOpen, setCreateOpen] = React.useState(false)
   const [editingSession, setEditingSession] = React.useState<InterviewSession | null>(null)
   const [deletingSession, setDeletingSession] = React.useState<InterviewSession | null>(null)
-  const [collapsedGroups, setCollapsedGroups] = React.useState<Record<'active' | 'ended', boolean>>(
-    {
-      active: false,
-      ended: false
-    }
-  )
-
-  const activeSessions = React.useMemo(
-    () => sessions.filter((s) => s.status === 'active'),
-    [sessions]
-  )
-  const endedSessions = React.useMemo(
-    () => sessions.filter((s) => s.status !== 'active'),
-    [sessions]
-  )
-
-  const groups = (
-    [
-      { key: 'active' as const, label: '进行中', items: activeSessions },
-      { key: 'ended' as const, label: '已结束', items: endedSessions }
-    ] satisfies Array<{
-      key: 'active' | 'ended'
-      label: string
-      items: InterviewSession[]
-    }>
-  ).filter((group) => group.items.length > 0)
-
-  function toggleGroup(key: 'active' | 'ended'): void {
-    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
-  }
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -125,7 +96,7 @@ export function SessionListView({
           <div className="mx-auto mt-20 max-w-md px-6 text-center">
             <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">还没有面试会话</h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-              数据仅存于本机，支持随时结束复盘与续面。可直接快速开始，或先补充岗位上下文。
+              数据仅存于本机，随时可重新打开查看或继续提问。可直接快速开始，或先补充岗位上下文。
             </p>
             <div className="mt-5 flex justify-center gap-2">
               <Button variant="secondary" size="sm" disabled={busy} onClick={() => setCreateOpen(true)}>
@@ -137,126 +108,94 @@ export function SessionListView({
             </div>
           </div>
         ) : (
-          <div>
-            {groups.map((group) => {
-              const collapsed = collapsedGroups[group.key]
-              const isActiveGroup = group.key === 'active'
+          <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
+            {sessions.map((session) => {
+              const contextParts = [
+                session.company,
+                session.position,
+                session.techStack
+              ].filter(Boolean)
+              const isListening =
+                audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
+
               return (
-                <section key={group.key} aria-label={group.label}>
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(group.key)}
-                    className="flex h-9 w-full items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 text-left transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                  >
-                    {collapsed ? (
-                      <ChevronRight className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    )}
+                <div
+                  key={session.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void onOpenSession(session.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      void onOpenSession(session.id)
+                    }
+                  }}
+                  className="group flex h-10 items-center justify-between gap-4 px-5 transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] cursor-pointer focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-none"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <span
                       className={cn(
-                        'h-2 w-2 rounded-full',
-                        isActiveGroup
-                          ? 'bg-[var(--status-active-text)]'
-                          : 'bg-[var(--text-muted)]/60'
+                        'h-2 w-2 shrink-0 rounded-full',
+                        isListening
+                          ? 'bg-[var(--status-active-text)] animate-pulse'
+                          : 'bg-[var(--text-muted)]/45'
                       )}
                     />
-                    <span className="text-xs font-medium text-[var(--text-secondary)]">
-                      {group.label}
+                    <span className="shrink-0 max-w-[45%] truncate text-[13px] font-medium text-[var(--text-primary)]">
+                      {session.title}
                     </span>
-                    <span className="text-xs tabular-nums text-[var(--text-muted)]">
-                      {group.items.length}
+                    {isListening && (
+                      <Badge tone="active" className="shrink-0">
+                        监听中
+                      </Badge>
+                    )}
+                    <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
+                      {contextParts.length > 0
+                        ? contextParts.join(' / ')
+                        : '未填写岗位上下文'}
                     </span>
-                  </button>
+                  </div>
 
-                  {!collapsed && (
-                    <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
-                      {group.items.map((session) => {
-                        const contextParts = [
-                          session.company,
-                          session.position,
-                          session.techStack
-                        ].filter(Boolean)
-                        const isActive = session.status === 'active'
-
-                        return (
-                          <div
-                            key={session.id}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => void onOpenSession(session.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault()
-                                void onOpenSession(session.id)
-                              }
-                            }}
-                            className="group flex h-10 items-center justify-between gap-4 px-5 transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] cursor-pointer focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-none"
-                          >
-                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                              <span
-                                className={cn(
-                                  'h-2 w-2 shrink-0 rounded-full',
-                                  isActive
-                                    ? 'bg-[var(--status-active-text)]'
-                                    : 'bg-[var(--text-muted)]/60'
-                                )}
-                              />
-                              <span className="shrink-0 max-w-[45%] truncate text-[13px] font-medium text-[var(--text-primary)]">
-                                {session.title}
-                              </span>
-                              <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
-                                {contextParts.length > 0
-                                  ? contextParts.join(' / ')
-                                  : '未填写岗位上下文'}
-                              </span>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-2">
-                              <Badge tone="neutral">
-                                {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
-                              </Badge>
-                              <Badge tone="neutral">{session.qaCount} 题</Badge>
-                              <span className="w-[82px] text-right font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                                {formatDateTime(session.updatedAt)}
-                              </span>
-                              <div className="flex w-14 items-center justify-end gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">
-                                <SimpleTooltip label="编辑岗位上下文">
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="编辑岗位上下文"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setEditingSession(session)
-                                    }}
-                                    className="h-6 w-6"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </SimpleTooltip>
-                                <SimpleTooltip label="删除面试会话">
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    aria-label="删除面试会话"
-                                    onClick={(e) => {
-                                      e.stopPropagation()
-                                      setDeletingSession(session)
-                                    }}
-                                    className="h-6 w-6 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </Button>
-                                </SimpleTooltip>
-                              </div>
-                            </div>
-                          </div>
-                        )
-                      })}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Badge tone="neutral">
+                      {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
+                    </Badge>
+                    <Badge tone="neutral">{session.qaCount} 题</Badge>
+                    <span className="w-[82px] text-right font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                      {formatDateTime(session.updatedAt)}
+                    </span>
+                    <div className="flex w-14 items-center justify-end gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">
+                      <SimpleTooltip label="编辑岗位上下文">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="编辑岗位上下文"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingSession(session)
+                          }}
+                          className="h-6 w-6"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </Button>
+                      </SimpleTooltip>
+                      <SimpleTooltip label="删除面试会话">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="删除面试会话"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setDeletingSession(session)
+                          }}
+                          className="h-6 w-6 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </SimpleTooltip>
                     </div>
-                  )}
-                </section>
+                  </div>
+                </div>
               )
             })}
           </div>

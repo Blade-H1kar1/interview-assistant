@@ -489,8 +489,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   closeSession: () => {
+    const wasCapturing = get().audioCaptureStatus.active
     set({ activeSessionDetail: null })
     void window.interviewAssist.setActiveSession(null)
+    if (wasCapturing) {
+      void get().stopAudioCapture()
+    }
   },
 
   createSession: async (input) => {

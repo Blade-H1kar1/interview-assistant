@@ -55,8 +55,6 @@ export function App(): React.JSX.Element {
     closeSession,
     createSession,
     updateSession,
-    endSession,
-    resumeSession,
     deleteSession,
     exportSessionMarkdown,
     askQuestion,
@@ -102,18 +100,21 @@ export function App(): React.JSX.Element {
     const root = document.documentElement
     root.classList.toggle('dark', settings.theme === 'dark')
     root.classList.toggle('floating-window', isFloating)
-  }, [settings.theme, isFloating])
+    const scale = settings.uiFontScale || 1
+    root.style.setProperty('--ui-font-scale', String(scale))
+    root.style.zoom = String(scale)
+  }, [settings.theme, settings.uiFontScale, isFloating])
 
-  const isWorkbenchOpen = activeNav === 'interviews' && Boolean(activeSessionDetail)
+  const hasActiveSession = Boolean(activeSessionDetail)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
-  const prevWorkbenchOpenRef = React.useRef(isWorkbenchOpen)
+  const prevHasActiveSessionRef = React.useRef(hasActiveSession)
 
   React.useEffect(() => {
-    if (prevWorkbenchOpenRef.current !== isWorkbenchOpen) {
-      setSidebarCollapsed(isWorkbenchOpen)
-      prevWorkbenchOpenRef.current = isWorkbenchOpen
+    if (prevHasActiveSessionRef.current !== hasActiveSession) {
+      setSidebarCollapsed(hasActiveSession)
+      prevHasActiveSessionRef.current = hasActiveSession
     }
-  }, [isWorkbenchOpen])
+  }, [hasActiveSession])
 
   React.useEffect(() => {
     if (isFloating) return
@@ -146,13 +147,11 @@ export function App(): React.JSX.Element {
           audioCaptureStatus={audioCaptureStatus}
           interimTranscripts={interimTranscripts}
           streamingQa={streamingQa}
-          busy={busy}
           error={error}
           shortcutNotice={shortcutNotice}
           onClearError={clearError}
           onClearShortcutNotice={clearShortcutNotice}
           onReturnToMain={() => setWindowMode('main')}
-          onEndSession={endSession}
           onQuickAnswer={quickAnswer}
           onScreenshotQa={triggerScreenshotQa}
           onStartAudioCapture={startAudioCapture}
@@ -172,7 +171,7 @@ export function App(): React.JSX.Element {
               请在桌面客户端中使用
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-              当前处于普通浏览器环境，请切换至已启动的 Interview Assist 桌面窗口使用完整功能。
+              当前处于普通浏览器环境，请切换至已启动的「面试助手」桌面窗口使用完整功能。
             </p>
           </div>
         </div>
@@ -205,8 +204,6 @@ export function App(): React.JSX.Element {
             onOpenSettings={() => setActiveNav('settings')}
             onUpdateSettings={updateSettings}
             onUpdateSession={updateSession}
-            onEndSession={endSession}
-            onResumeSession={resumeSession}
             onAskQuestion={askQuestion}
             onQuickAnswer={quickAnswer}
             onDeleteQaRecord={deleteQaRecord}
@@ -225,6 +222,7 @@ export function App(): React.JSX.Element {
           sessions={sessions}
           resumes={resumes}
           knowledgeBases={knowledgeBases}
+          audioCaptureStatus={audioCaptureStatus}
           busy={busy}
           onQuickStart={async () => {
             await createSession()
@@ -291,13 +289,8 @@ export function App(): React.JSX.Element {
         <AppSidebar
           activeNav={activeNav}
           collapsed={sidebarCollapsed}
-          settings={settings}
           onSelectNav={setActiveNav}
           onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
-          onToggleContentProtection={(enabled) =>
-            void updateSettings({ contentProtectionEnabled: enabled })
-          }
-          onToggleAlwaysOnTop={(enabled) => void updateSettings({ alwaysOnTop: enabled })}
         />
 
         <div className="flex min-w-0 flex-1 p-2">

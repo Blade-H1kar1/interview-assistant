@@ -1,4 +1,4 @@
-# Design System: Interview Assist
+# Design System: Interview Assistant（面试助手）
 
 > **Status:** v2.0 (Active — Anchored by Google Stitch Project `7229225396329006585` / Asset `assets/2320245496174282235`)
 > **Platform:** Windows Desktop Client (Electron + React + Tailwind CSS v4 + Radix UI)
@@ -87,7 +87,7 @@ All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/glo
   - **Page Header Title:** `14px`, `font-semibold (600)`, `-0.01em`, `--text-primary`
   - **Workbench Question Title:** `18px`, `font-semibold (600)`, `-0.015em`, `--text-primary` (preceded by muted monospace `#N`)
   - **UI Baseline (Nav, List Rows, Buttons, Form Controls):** `13px`, `font-medium (500)` / `font-normal (400)`
-  - **Answer Prose:** User-configurable (`settings.answerFontSize`, default `14px`), `line-height: 1.7`, reading measure `≤ 720px`
+  - **Answer Prose:** User-configurable (`settings.answerFontSize`, default `14px`), `line-height: 1.7`, adapting fluidly to the center reading stage width
   - **Metadata / Helper Text / Sub-labels:** `12px`, `--text-secondary` or `--text-muted`
   - **Micro Labels / Section Eyebrows / Badges / Timestamps:** `11px`, `font-medium (500)`
 
@@ -115,16 +115,16 @@ All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/glo
   - Toolbar buttons use 3 visual tiers:
     1. **Primary CTA:** solid `--accent` (`开始监听` / `快速开始`)
     2. **Ghost Text+Icon:** transparent, hover `--bg-surface-hover`, Tooltip shows shortcut (`截屏提问`, `手动快答`, `悬浮模式`)
-    3. **Icon-Only + Tooltip:** compact `28×28` icon buttons (`答题设置`, `共享屏幕隐身`, `窗口置顶`, `导出`), plus ghost danger text button (`结束面试`)
+    3. **Icon-Only + Tooltip:** compact `28×28` icon buttons (`答题设置`, `共享屏幕隐身`, `窗口置顶`, `导出`)
 - **Collapsible Shell (`AppSidebar`):**
   - Shares `--bg-sidebar` with window background; `208px` expanded, `48px` collapsed icon rail.
   - Auto-collapses when entering the live workbench (`SessionWorkbenchView`); stays expanded on other views; toggleable manually or via `Ctrl+[` (with conflict check against global shortcuts).
 - **Document-Style Workbench (`SessionWorkbenchView`):**
-  - Left (`224px–240px`): Q&A list (`#N` muted monospace + truncated question, hover delete).
-  - Center (`flex-1`): Cardless document reading stage (`max-w-[720px]`), no redundant column header, top `N / M` pagination, `18px` question heading, recessed `--bg-subtle` + `2px` `--accent` left-border brief callout (`精简要点`), uppercase/micro section label (`详细展开`) + prose.
-  - Right (`320px`): Live transcript stream (`转写片段`) with speaker dot/tag + bottom composer.
+  - Left (default `224px`, resizable `160px–420px`): Q&A list (`#N` muted monospace + truncated question, hover delete).
+  - Center (`flex-1`, min `360px`): Cardless document reading stage adapting to available width, no redundant column header, top `N / M` pagination, `18px` question heading, recessed `--bg-subtle` + `2px` `--accent` left-border brief callout (`精简要点`), uppercase/micro section label (`详细展开`) + prose.
+  - Right (default `320px`, resizable `240px–520px`): Live transcript stream (`转写片段`) with speaker dot/tag + bottom composer. Both column dividers support drag-to-resize, double-click reset, and local persistence.
 - **Linear Issue-List Pattern (Sessions, Resumes, Knowledge Base):**
-  - Collapsible status/group headers with muted count.
+  - Single chronological list (sessions) or collapsible group headers (resumes/knowledge bases), with live `监听中` dot/badge on the actively capturing session.
   - `40px` single-line rows (status dot · title · context/meta · badges · right-aligned tabular date), full-row clickable, edit/delete actions revealed on hover.
 - **Two-Column Settings (`SettingsView`):**
   - Left secondary navigation (`大模型` / `语音识别` / `麦克风` / `触发策略` / `快捷键` / `外观`) + right `max-w-[640px]` single-column content.

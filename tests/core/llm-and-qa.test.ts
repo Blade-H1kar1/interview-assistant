@@ -218,10 +218,13 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(record.briefAnswer).toBe('本地推理零费用。')
     expect(record.detailedAnswer).toBe('适合离线练习与隐私敏感场景。')
 
+    // Historically ended sessions remain directly interactive without a read-only lock
     core.endSession(session.id)
-    await expect(
-      core.askQuestion({ sessionId: session.id, questionText: '复盘态下能否继续提问？' })
-    ).rejects.toThrow(/复盘态/)
+    const followUp = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '结束后还能继续补充提问吗？'
+    })
+    expect(followUp.sequenceNo).toBe(2)
 
     core.close()
   })

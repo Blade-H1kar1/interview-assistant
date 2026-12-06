@@ -41,13 +41,11 @@ interface FloatingOverlayViewProps {
   audioCaptureStatus: AudioCaptureStatus
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
-  busy: boolean
   error: string | null
   shortcutNotice: string | null
   onClearError: () => void
   onClearShortcutNotice: () => void
   onReturnToMain: () => Promise<void>
-  onEndSession: (sessionId: string) => Promise<void>
   onQuickAnswer: (sessionId: string) => Promise<void>
   onScreenshotQa: (sessionId?: string) => Promise<void>
   onStartAudioCapture: (sessionId: string) => Promise<void>
@@ -186,13 +184,11 @@ export function FloatingOverlayView({
   audioCaptureStatus,
   interimTranscripts,
   streamingQa,
-  busy,
   error,
   shortcutNotice,
   onClearError,
   onClearShortcutNotice,
   onReturnToMain,
-  onEndSession,
   onQuickAnswer,
   onScreenshotQa,
   onStartAudioCapture,
@@ -215,7 +211,6 @@ export function FloatingOverlayView({
 
   const activeStreaming =
     streamingQa && session && streamingQa.sessionId === session.id ? streamingQa : null
-  const isActive = session?.status === 'active'
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession = Boolean(
@@ -311,7 +306,7 @@ export function FloatingOverlayView({
   }
 
   async function handleToggleCapture(): Promise<void> {
-    if (!session || !isActive) return
+    if (!session) return
     setTogglingCapture(true)
     try {
       if (isCapturingThisSession) {
@@ -325,13 +320,13 @@ export function FloatingOverlayView({
   }
 
   async function handleQuickAnswer(): Promise<void> {
-    if (!session || !isActive || !llmReady || activeStreaming) return
+    if (!session || !llmReady || activeStreaming) return
     stickToBottomRef.current = true
     await onQuickAnswer(session.id)
   }
 
   async function handleScreenshotQa(): Promise<void> {
-    if (!session || !isActive || !llmReady || activeStreaming || capturingScreenshot) return
+    if (!session || !llmReady || activeStreaming || capturingScreenshot) return
     stickToBottomRef.current = true
     setCapturingScreenshot(true)
     try {
@@ -362,7 +357,7 @@ export function FloatingOverlayView({
 
           <button
             type="button"
-            disabled={!session || !isActive || togglingCapture || (!asrReady && !isCapturingThisSession)}
+            disabled={!session || togglingCapture || (!asrReady && !isCapturingThisSession)}
             onClick={() => void handleToggleCapture()}
             title={
               isCapturingThisSession
@@ -413,7 +408,6 @@ export function FloatingOverlayView({
               type="button"
               disabled={
                 !session ||
-                !isActive ||
                 !llmReady ||
                 Boolean(activeStreaming) ||
                 (transcriptSegments.length === 0 && activeInterims.length === 0)
@@ -433,7 +427,7 @@ export function FloatingOverlayView({
             <button
               type="button"
               disabled={
-                !session || !isActive || !llmReady || Boolean(activeStreaming) || capturingScreenshot
+                !session || !llmReady || Boolean(activeStreaming) || capturingScreenshot
               }
               onClick={() => void handleScreenshotQa()}
               aria-label="截屏提问"
@@ -525,19 +519,6 @@ export function FloatingOverlayView({
               <span>主窗口</span>
             </button>
           </SimpleTooltip>
-
-          {session && isActive && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void onEndSession(session.id)}
-              title="结束面试并回到主窗口复盘"
-              className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[var(--danger-soft)] disabled:opacity-40 cursor-pointer"
-            >
-              <span className="h-2 w-2 rounded-[2px] bg-current" />
-              <span>结束</span>
-            </button>
-          )}
         </div>
       </header>
 
@@ -578,7 +559,7 @@ export function FloatingOverlayView({
           {!session ? (
             <div className="flex flex-1 flex-col items-center justify-center p-5 text-center">
               <div ref={emptyContentRef} className="flex flex-col items-center gap-3">
-                <p className="text-xs text-[var(--text-secondary)]">当前没有进行中的面试会话</p>
+                <p className="text-xs text-[var(--text-secondary)]">当前没有打开的面试会话</p>
                 <Button variant="primary" size="sm" onClick={() => void onReturnToMain()}>
                   返回主窗口
                 </Button>

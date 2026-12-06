@@ -13,8 +13,13 @@ import {
   DEFAULT_GLOBAL_SHORTCUTS,
   DEFAULT_LLM_BASE_URL,
   DEFAULT_TENCENT_ENGINE_MODEL,
+  DEFAULT_UI_FONT_SCALE,
   ExportSessionMarkdownInputSchema,
   FloatingWindowBoundsSchema,
+  MAX_SILENCE_TIMEOUT_MS,
+  MAX_UI_FONT_SCALE,
+  MIN_SILENCE_TIMEOUT_MS,
+  MIN_UI_FONT_SCALE,
   WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
@@ -161,7 +166,6 @@ const LLM_SECRET_KEY = 'llm_api_key_enc'
 const ASR_META_KEY = 'asr_meta'
 const ASR_TENCENT_SECRET_KEY = 'asr_tencent_secret_key_enc'
 const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
-const DEFAULT_SESSION_TITLE = '未命名面试会话'
 const DEFAULT_SCREENSHOT_QUESTION_TEXT = '请结合截图内容解答这道面试题'
 const DEFAULT_IMAGE_QUESTION_TEXT = '请结合图片内容解答这道面试题'
 
@@ -271,14 +275,28 @@ function parseJsonStringArray(raw: string): string[] {
   }
 }
 
-function deriveSessionTitle(title: string, company: string, position: string): string {
+function formatSessionAutoTitle(date: Date): string {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `面试 ${year}-${month}-${day} ${hours}:${minutes}`
+}
+
+function deriveSessionTitle(
+  title: string,
+  company: string,
+  position: string,
+  now: Date
+): string {
   const trimmedTitle = title.trim()
   if (trimmedTitle) return trimmedTitle
 
   const parts = [company.trim(), position.trim()].filter(Boolean)
   if (parts.length > 0) return parts.join(' · ')
 
-  return DEFAULT_SESSION_TITLE
+  return formatSessionAutoTitle(now)
 }
 
 function mapSessionRow(row: SessionRow): InterviewSession {
@@ -568,10 +586,28 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
       const parsedShortcuts: Partial<GlobalShortcuts> = parsed.shortcuts ?? {}
       const normalizedAnswerStyle = parsed.answerStyle === 'custom' ? 'custom' : 'default'
+      const normalizedSilenceTimeoutMs =
+        typeof parsed.silenceTimeoutMs === 'number' && Number.isFinite(parsed.silenceTimeoutMs)
+          ? Math.max(
+              MIN_SILENCE_TIMEOUT_MS,
+              Math.min(MAX_SILENCE_TIMEOUT_MS, Math.round(parsed.silenceTimeoutMs))
+            )
+          : DEFAULT_APP_SETTINGS.silenceTimeoutMs
+      const normalizedUiFontScale =
+        typeof parsed.uiFontScale === 'number' && Number.isFinite(parsed.uiFontScale)
+          ? Number(
+              Math.max(
+                MIN_UI_FONT_SCALE,
+                Math.min(MAX_UI_FONT_SCALE, parsed.uiFontScale)
+              ).toFixed(2)
+            )
+          : DEFAULT_UI_FONT_SCALE
       const merged = {
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
         answerStyle: normalizedAnswerStyle,
+        silenceTimeoutMs: normalizedSilenceTimeoutMs,
+        uiFontScale: normalizedUiFontScale,
         floatingBounds: {
           ...DEFAULT_FLOATING_BOUNDS,
           ...(parsed.floatingBounds ?? {})
@@ -861,7 +897,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return rows.map(mapTranscriptRow)
   }
 
+  function resequenceQaRecords(sessionId: string): void {
+    const rows = db
+      .prepare('SELECT id, sequence_no FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
+      .all(sessionId) as Array<{ id: string; sequence_no: number }>
+    const hasGap = rows.some((row, index) => row.sequence_no !== index + 1)
+    if (!hasGap) return
+    const updateStmt = db.prepare(
+      'UPDATE qa_records SET sequence_no = ? WHERE id = ? AND session_id = ?'
+    )
+    rows.forEach((row, index) => {
+      const targetSeq = index + 1
+      if (row.sequence_no !== targetSeq) {
+        updateStmt.run(targetSeq, row.id, sessionId)
+      }
+    })
+  }
+
   function listQaRecords(sessionId: string): QaRecord[] {
+    resequenceQaRecords(sessionId)
     const rows = db
       .prepare('SELECT * FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
       .all(sessionId) as unknown as QaRecordRow[]
@@ -997,9 +1051,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     enableSkipGate: boolean
   }): Promise<QaRecord | null> {
     const session = requireSessionById(params.sessionId)
-    if (session.status !== 'active') {
-      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
-    }
     if (!llmClient) {
       throw new Error('未初始化大模型客户端，请检查应用配置')
     }
@@ -1236,10 +1287,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (!targetId) {
         throw new Error('请先打开一场进行中的面试会话再切换到悬浮模式')
       }
-      const targetSession = requireSessionById(targetId)
-      if (targetSession.status !== 'active') {
-        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再切换到悬浮模式')
-      }
+      requireSessionById(targetId)
       activeSessionId = targetId
     } else if (sessionId !== undefined) {
       activeSessionId = sessionId
@@ -1255,9 +1303,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   async function performQuickAnswer(sessionId: string): Promise<QaRecord | null> {
     const session = requireSessionById(sessionId)
-    if (session.status !== 'active') {
-      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起提问')
-    }
     const extracted = triggerEngine.extractManualQuickAnswerQuestion(
       session.id,
       session.captureMode
@@ -1292,10 +1337,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     if (!targetId) {
       throw new Error('请先打开一场进行中的面试会话再发起截屏提问')
     }
-    const targetSession = requireSessionById(targetId)
-    if (targetSession.status !== 'active') {
-      throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再发起截屏提问')
-    }
+    requireSessionById(targetId)
     if (!desktopHost.captureScreen) {
       throw new Error('当前运行环境不支持截屏提问')
     }
@@ -1650,9 +1692,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     async startAudioCapture(sessionId: string): Promise<AudioCaptureStatus> {
       const session = requireSessionById(sessionId)
-      if (session.status !== 'active') {
-        throw new Error('当前面试会话已处于复盘态，请先点击「继续面试」再开始语音转写')
-      }
       const settings = readSettings()
       return asrSessionManager.start(
         session.id,
@@ -1706,11 +1745,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     createSession(input?: CreateInterviewSessionInput): InterviewSession {
       const parsed = CreateInterviewSessionInputSchema.parse(input) ?? {}
-      const nowIso = clock.now().toISOString()
+      const now = clock.now()
+      const nowIso = now.toISOString()
       const id = generateId()
       const company = (parsed.company ?? '').trim()
       const position = (parsed.position ?? '').trim()
-      const title = deriveSessionTitle(parsed.title ?? '', company, position)
+      const title = deriveSessionTitle(parsed.title ?? '', company, position, now)
       const jd = (parsed.jd ?? '').trim()
       const techStack = (parsed.techStack ?? '').trim()
       const resumeId = parsed.resumeId && parsed.resumeId.trim() ? parsed.resumeId.trim() : null
@@ -1743,13 +1783,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     updateSession(id: string, input: UpdateInterviewSessionInput): InterviewSession {
       const existing = requireSessionById(id)
       const parsed = UpdateInterviewSessionInputSchema.parse(input)
-      const nowIso = clock.now().toISOString()
+      const now = clock.now()
+      const nowIso = now.toISOString()
 
       const company = parsed.company !== undefined ? parsed.company.trim() : existing.company
       const position = parsed.position !== undefined ? parsed.position.trim() : existing.position
       const title =
         parsed.title !== undefined
-          ? deriveSessionTitle(parsed.title, company, position)
+          ? deriveSessionTitle(parsed.title, company, position, now)
           : existing.title
       const jd = parsed.jd !== undefined ? parsed.jd.trim() : existing.jd
       const techStack = parsed.techStack !== undefined ? parsed.techStack.trim() : existing.techStack
@@ -1894,6 +1935,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         throw new Error(`Q&A record not found: ${qaRecordId}`)
       }
       db.prepare('DELETE FROM qa_records WHERE id = ? AND session_id = ?').run(qaRecordId, sessionId)
+      resequenceQaRecords(sessionId)
       deleteSessionImageFile(attachmentsRootDir, row.image_path)
       const nowIso = clock.now().toISOString()
       db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, sessionId)

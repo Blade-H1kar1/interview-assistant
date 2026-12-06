@@ -275,7 +275,7 @@ export function AsrSettingsCard({
                     setDashscopeModel(e.target.value)
                     setSavedNotice(false)
                   }}
-                  placeholder="paraformer-realtime-v2"
+                  placeholder="qwen-audio-3.1-asr-flash-streaming"
                 />
               </div>
 

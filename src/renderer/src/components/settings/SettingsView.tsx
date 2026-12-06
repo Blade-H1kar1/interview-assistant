@@ -1,8 +1,11 @@
 import * as React from 'react'
 import { CheckCircle2, KeyRound, Loader2, Moon, Plug, Sun, XCircle } from 'lucide-react'
 import {
+  DEFAULT_UI_FONT_SCALE,
   MAX_FLOATING_OPACITY,
+  MAX_UI_FONT_SCALE,
   MIN_FLOATING_OPACITY,
+  MIN_UI_FONT_SCALE,
   type AppSettings,
   type AsrConfigSummary,
   type AsrConnectionTestResult,
@@ -441,6 +444,56 @@ export function SettingsView({
                         <Moon className="h-3.5 w-3.5" />
                         <span>深色</span>
                       </button>
+                    </div>
+                  </div>
+
+                  <div className="py-3.5">
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                          界面字体缩放
+                        </div>
+                        <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                          调整界面整体缩放比例，不影响答题区字号
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {settings.uiFontScale !== DEFAULT_UI_FONT_SCALE && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onUpdateSettings({ uiFontScale: DEFAULT_UI_FONT_SCALE })
+                            }
+                            className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                          >
+                            恢复默认
+                          </button>
+                        )}
+                        <span className="font-mono text-xs font-medium tabular-nums text-[var(--text-primary)]">
+                          {Math.round(settings.uiFontScale * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                    <div className="mt-3 max-w-sm">
+                      <Slider
+                        aria-label="界面字体缩放"
+                        min={Math.round(MIN_UI_FONT_SCALE * 100)}
+                        max={Math.round(MAX_UI_FONT_SCALE * 100)}
+                        step={5}
+                        value={[Math.round(settings.uiFontScale * 100)]}
+                        onValueChange={([value]) => {
+                          if (typeof value === 'number') {
+                            void onUpdateSettings({
+                              uiFontScale: Number((value / 100).toFixed(2))
+                            })
+                          }
+                        }}
+                      />
+                      <div className="mt-1.5 flex justify-between text-[10px] tabular-nums text-[var(--text-muted)]">
+                        <span>{Math.round(MIN_UI_FONT_SCALE * 100)}%</span>
+                        <span>默认 100%</span>
+                        <span>{Math.round(MAX_UI_FONT_SCALE * 100)}%</span>
+                      </div>
                     </div>
                   </div>
 

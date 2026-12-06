@@ -86,8 +86,10 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     const core = createApplicationCore({ dbPath, ports: { desktopHost, clock } })
     const created = core.createSession()
 
+    const expectedDate = new Date('2026-12-05T10:00:00.000Z')
+    const expectedTitle = `面试 ${expectedDate.getFullYear()}-${String(expectedDate.getMonth() + 1).padStart(2, '0')}-${String(expectedDate.getDate()).padStart(2, '0')} ${String(expectedDate.getHours()).padStart(2, '0')}:${String(expectedDate.getMinutes()).padStart(2, '0')}`
     expect(created.id).toBeTruthy()
-    expect(created.title).toBe('未命名面试会话')
+    expect(created.title).toBe(expectedTitle)
     expect(created.company).toBe('')
     expect(created.position).toBe('')
     expect(created.jd).toBe('')
@@ -280,18 +282,20 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     })
     expect(core.listSessions()[0].qaCount).toBe(2)
 
-    // Delete rec1 directly
+    // Delete rec1 directly and verify remaining records re-sequence from 1
     const afterDeleteQa = core.deleteQaRecord(session.id, rec1.id)
     expect(afterDeleteQa.qaRecords.map((r) => r.id)).toEqual([rec2.id])
+    expect(afterDeleteQa.qaRecords.map((r) => r.sequenceNo)).toEqual([1])
     expect(afterDeleteQa.session.qaCount).toBe(1)
     expect(core.listSessions()[0].qaCount).toBe(1)
     expect(existsSync(rec1.imagePath!)).toBe(false)
 
-    // Subsequent LLM call must NOT contain deleted rec1 in history
-    await core.askQuestion({
+    // Subsequent LLM call must NOT contain deleted rec1 in history and gets sequenceNo = 2
+    const rec3 = await core.askQuestion({
       sessionId: session.id,
       questionText: '第三题：追问'
     })
+    expect(rec3.sequenceNo).toBe(2)
     const thirdMessages = llmClient.streamRequests[2].messages
     expect(
       thirdMessages.some(

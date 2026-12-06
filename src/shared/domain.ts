@@ -178,8 +178,8 @@ export type AnswerMode = z.infer<typeof AnswerModeSchema>
 export const AnswerStyleSchema = z.enum(['default', 'custom'])
 export type AnswerStyle = z.infer<typeof AnswerStyleSchema>
 
-export const MIN_SILENCE_TIMEOUT_MS = 1200
-export const MAX_SILENCE_TIMEOUT_MS = 3000
+export const MIN_SILENCE_TIMEOUT_MS = 400
+export const MAX_SILENCE_TIMEOUT_MS = 2000
 export const DEFAULT_SILENCE_TIMEOUT_MS = 1500
 export const MIN_TRIGGER_CHAR_COUNT = 2
 export const MAX_TRIGGER_CHAR_COUNT = 20
@@ -191,6 +191,9 @@ export type WindowMode = z.infer<typeof WindowModeSchema>
 export const MIN_FLOATING_OPACITY = 0.35
 export const MAX_FLOATING_OPACITY = 1
 export const DEFAULT_FLOATING_OPACITY = 0.96
+export const MIN_UI_FONT_SCALE = 0.85
+export const MAX_UI_FONT_SCALE = 1.25
+export const DEFAULT_UI_FONT_SCALE = 1
 export const DEFAULT_FLOATING_WIDTH = 580
 export const DEFAULT_FLOATING_HEIGHT = 420
 
@@ -267,6 +270,7 @@ export const DEFAULT_TRIGGER_PHRASES: string[] = [
 
 export const AppSettingsSchema = z.object({
   theme: ThemeModeSchema,
+  uiFontScale: z.number().min(MIN_UI_FONT_SCALE).max(MAX_UI_FONT_SCALE),
   contentProtectionEnabled: z.boolean(),
   alwaysOnTop: z.boolean(),
   floatingOpacity: z.number().min(MIN_FLOATING_OPACITY).max(MAX_FLOATING_OPACITY),
@@ -292,6 +296,7 @@ export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'light',
+  uiFontScale: DEFAULT_UI_FONT_SCALE,
   contentProtectionEnabled: true,
   alwaysOnTop: false,
   floatingOpacity: DEFAULT_FLOATING_OPACITY,
@@ -450,7 +455,7 @@ export const AudioChannelSchema = z.enum(['system', 'mic'])
 export type AudioChannel = z.infer<typeof AudioChannelSchema>
 
 export const DEFAULT_TENCENT_ENGINE_MODEL = '16k_zh'
-export const DEFAULT_DASHSCOPE_ASR_MODEL: DashscopeAsrModel = 'paraformer-realtime-v2'
+export const DEFAULT_DASHSCOPE_ASR_MODEL: DashscopeAsrModel = 'qwen-audio-3.1-asr-flash-streaming'
 
 export interface TencentAsrConfigSummary {
   appId: string

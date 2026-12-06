@@ -1,5 +1,5 @@
-appId: com.local.interview-assist
-productName: Interview Assist
+appId: com.local.interview-assistant
+productName: Interview Assistant
 npmRebuild: false
 electronDist: node_modules/electron/dist
 directories:
@@ -19,7 +19,11 @@ files:
   - "!{AGENTS.md,CONTEXT.md,.gitignore}"
 asarUnpack:
   - "**/*.node"
+extraResources:
+  - from: build/icon.png
+    to: icon.png
 win:
+  icon: build/icon.ico
   signAndEditExecutable: false
   target:
     - dir

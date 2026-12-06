@@ -15,7 +15,6 @@ import {
   MicOff,
   PictureInPicture2,
   Pin,
-  Play,
   Scan,
   Send,
   Settings,
@@ -71,8 +70,6 @@ interface SessionWorkbenchViewProps {
   onOpenSettings: () => void
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateSession: (id: string, input: UpdateInterviewSessionInput) => Promise<void>
-  onEndSession: (id: string) => Promise<void>
-  onResumeSession: (id: string) => Promise<void>
   onAskQuestion: (input: AskQuestionInput) => Promise<void>
   onQuickAnswer: (sessionId: string) => Promise<void>
   onDeleteQaRecord: (sessionId: string, qaRecordId: string) => Promise<void>
@@ -92,6 +89,56 @@ const SPEAKER_BADGE_CLASS: Record<Speaker, string> = {
   unknown: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
 }
 
+const WORKBENCH_WIDTHS_STORAGE_KEY = 'interview-assist:workbench-column-widths'
+const LEFT_COL_DEFAULT = 224
+const LEFT_COL_MIN = 160
+const LEFT_COL_MAX = 420
+const RIGHT_COL_DEFAULT = 320
+const RIGHT_COL_MIN = 240
+const RIGHT_COL_MAX = 520
+const CENTER_COL_MIN = 360
+
+interface WorkbenchColumnWidths {
+  left: number
+  right: number
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function loadStoredColumnWidths(): WorkbenchColumnWidths {
+  if (typeof window === 'undefined') {
+    return { left: LEFT_COL_DEFAULT, right: RIGHT_COL_DEFAULT }
+  }
+  try {
+    const raw = window.localStorage.getItem(WORKBENCH_WIDTHS_STORAGE_KEY)
+    if (!raw) return { left: LEFT_COL_DEFAULT, right: RIGHT_COL_DEFAULT }
+    const parsed = JSON.parse(raw) as Partial<WorkbenchColumnWidths>
+    return {
+      left:
+        typeof parsed.left === 'number' && Number.isFinite(parsed.left)
+          ? clampNumber(Math.round(parsed.left), LEFT_COL_MIN, LEFT_COL_MAX)
+          : LEFT_COL_DEFAULT,
+      right:
+        typeof parsed.right === 'number' && Number.isFinite(parsed.right)
+          ? clampNumber(Math.round(parsed.right), RIGHT_COL_MIN, RIGHT_COL_MAX)
+          : RIGHT_COL_DEFAULT
+    }
+  } catch {
+    return { left: LEFT_COL_DEFAULT, right: RIGHT_COL_DEFAULT }
+  }
+}
+
+function saveColumnWidths(widths: WorkbenchColumnWidths): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(WORKBENCH_WIDTHS_STORAGE_KEY, JSON.stringify(widths))
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
 export function SessionWorkbenchView({
   detail,
   resumes,
@@ -107,8 +154,6 @@ export function SessionWorkbenchView({
   onOpenSettings,
   onUpdateSettings,
   onUpdateSession,
-  onEndSession,
-  onResumeSession,
   onAskQuestion,
   onQuickAnswer,
   onDeleteQaRecord,
@@ -128,6 +173,13 @@ export function SessionWorkbenchView({
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [togglingCapture, setTogglingCapture] = React.useState(false)
   const [copiedSegmentId, setCopiedSegmentId] = React.useState<string | null>(null)
+  const [columnWidths, setColumnWidths] = React.useState<WorkbenchColumnWidths>(() =>
+    loadStoredColumnWidths()
+  )
+  const [resizingSide, setResizingSide] = React.useState<'left' | 'right' | null>(null)
+  const workbenchBodyRef = React.useRef<HTMLDivElement | null>(null)
+  const columnWidthsRef = React.useRef(columnWidths)
+  columnWidthsRef.current = columnWidths
   const answerScrollRef = React.useRef<HTMLDivElement | null>(null)
   const transcriptScrollRef = React.useRef<HTMLDivElement | null>(null)
   const questionListScrollRef = React.useRef<HTMLDivElement | null>(null)
@@ -136,7 +188,6 @@ export function SessionWorkbenchView({
   const prevSessionIdRef = React.useRef(session.id)
 
   const activeStreaming = streamingQa && streamingQa.sessionId === session.id ? streamingQa : null
-  const isActive = session.status === 'active'
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession =
@@ -184,6 +235,88 @@ export function SessionWorkbenchView({
     container.scrollTop = container.scrollHeight
   }, [activeStreaming?.rawAnswer])
 
+  function startResize(side: 'left' | 'right', event: React.PointerEvent<HTMLDivElement>): void {
+    event.preventDefault()
+    const startX = event.clientX
+    const startWidths = columnWidthsRef.current
+    const containerWidth = workbenchBodyRef.current?.clientWidth ?? 0
+    const zoomScale = settings.uiFontScale || 1
+
+    setResizingSide(side)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    const handlePointerMove = (moveEvent: PointerEvent): void => {
+      const deltaX = (moveEvent.clientX - startX) / zoomScale
+      if (side === 'left') {
+        const maxAllowed =
+          containerWidth > 0
+            ? Math.min(LEFT_COL_MAX, Math.max(LEFT_COL_MIN, containerWidth - startWidths.right - CENTER_COL_MIN))
+            : LEFT_COL_MAX
+        const nextLeft = clampNumber(Math.round(startWidths.left + deltaX), LEFT_COL_MIN, maxAllowed)
+        setColumnWidths((prev) => (prev.left === nextLeft ? prev : { ...prev, left: nextLeft }))
+      } else {
+        const maxAllowed =
+          containerWidth > 0
+            ? Math.min(RIGHT_COL_MAX, Math.max(RIGHT_COL_MIN, containerWidth - startWidths.left - CENTER_COL_MIN))
+            : RIGHT_COL_MAX
+        const nextRight = clampNumber(Math.round(startWidths.right - deltaX), RIGHT_COL_MIN, maxAllowed)
+        setColumnWidths((prev) => (prev.right === nextRight ? prev : { ...prev, right: nextRight }))
+      }
+    }
+
+    const handlePointerUp = (): void => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('pointerup', handlePointerUp)
+      window.removeEventListener('pointercancel', handlePointerUp)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      setResizingSide(null)
+      saveColumnWidths(columnWidthsRef.current)
+    }
+
+    window.addEventListener('pointermove', handlePointerMove)
+    window.addEventListener('pointerup', handlePointerUp)
+    window.addEventListener('pointercancel', handlePointerUp)
+  }
+
+  function resetColumnWidth(side: 'left' | 'right'): void {
+    const next: WorkbenchColumnWidths =
+      side === 'left'
+        ? { ...columnWidthsRef.current, left: LEFT_COL_DEFAULT }
+        : { ...columnWidthsRef.current, right: RIGHT_COL_DEFAULT }
+    setColumnWidths(next)
+    saveColumnWidths(next)
+  }
+
+  // Keep left/right widths bounded when the outer window is resized narrower
+  React.useEffect(() => {
+    const container = workbenchBodyRef.current
+    if (!container || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? container.clientWidth
+      if (!width || width <= 0) return
+      setColumnWidths((prev) => {
+        const overflow = prev.left + prev.right + CENTER_COL_MIN - width
+        if (overflow <= 0) return prev
+        const nextRight = clampNumber(
+          Math.round(prev.right - overflow),
+          RIGHT_COL_MIN,
+          RIGHT_COL_MAX
+        )
+        const remainingOverflow = prev.left + nextRight + CENTER_COL_MIN - width
+        const nextLeft =
+          remainingOverflow > 0
+            ? clampNumber(Math.round(prev.left - remainingOverflow), LEFT_COL_MIN, LEFT_COL_MAX)
+            : prev.left
+        if (nextLeft === prev.left && nextRight === prev.right) return prev
+        return { left: nextLeft, right: nextRight }
+      })
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [])
+
   async function handleToggleCapture(): Promise<void> {
     setTogglingCapture(true)
     try {
@@ -212,7 +345,7 @@ export function SessionWorkbenchView({
   async function handleSendQuestion(): Promise<void> {
     const trimmed = questionInput.trim()
     const attachedImage = pastedImageDataUrl
-    if ((!trimmed && !attachedImage) || activeStreaming || !isActive) return
+    if ((!trimmed && !attachedImage) || activeStreaming) return
     stickToBottomRef.current = true
     setQuestionInput('')
     setPastedImageDataUrl(null)
@@ -230,7 +363,7 @@ export function SessionWorkbenchView({
   }
 
   function handleInputPaste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
-    if (!isActive || Boolean(activeStreaming)) return
+    if (Boolean(activeStreaming)) return
     const items = event.clipboardData?.items
     if (!items) return
     for (const item of Array.from(items)) {
@@ -251,7 +384,7 @@ export function SessionWorkbenchView({
   }
 
   async function handleScreenshotQaClick(): Promise<void> {
-    if (!isActive || !llmReady || activeStreaming || capturingScreenshot) return
+    if (!llmReady || activeStreaming || capturingScreenshot) return
     stickToBottomRef.current = true
     setCapturingScreenshot(true)
     try {
@@ -269,7 +402,7 @@ export function SessionWorkbenchView({
   }
 
   async function handleQuickAnswerSegment(segmentId: string, text: string): Promise<void> {
-    if (!isActive || !llmReady || activeStreaming || !text.trim()) return
+    if (!llmReady || activeStreaming || !text.trim()) return
     stickToBottomRef.current = true
     await onAskQuestion({
       sessionId: session.id,
@@ -280,7 +413,7 @@ export function SessionWorkbenchView({
   }
 
   async function handleManualQuickAnswer(): Promise<void> {
-    if (!isActive || !llmReady || activeStreaming) return
+    if (!llmReady || activeStreaming) return
     stickToBottomRef.current = true
     await onQuickAnswer(session.id)
   }
@@ -347,16 +480,10 @@ export function SessionWorkbenchView({
             <h1 className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
               {session.title}
             </h1>
-            <Badge tone={isActive ? 'active' : 'ended'} className="shrink-0 whitespace-nowrap">
-              {isActive && (
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
-              )}
-              <span>{isActive ? '进行中' : '复盘态'}</span>
-            </Badge>
             <SimpleTooltip label="切换双路模式 / 单麦模式">
               <button
                 type="button"
-                disabled={!isActive || busy}
+                disabled={busy}
                 onClick={() => void handleToggleCaptureMode()}
                 className="inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45 cursor-pointer"
               >
@@ -372,82 +499,78 @@ export function SessionWorkbenchView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {isActive && (
-            <>
-              <SimpleTooltip
-                label={!asrReady && !isCapturingThisSession ? '请先在设置中配置语音识别' : isCapturingThisSession ? '停止实时转写' : '启动实时转写'}
-              >
-                <Button
-                  variant={isCapturingThisSession ? 'secondary' : 'primary'}
-                  size="sm"
-                  disabled={togglingCapture || (!asrReady && !isCapturingThisSession)}
-                  onClick={() => void handleToggleCapture()}
-                  className="mr-1"
-                >
-                  {togglingCapture ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : isCapturingThisSession ? (
-                    <MicOff className="h-3.5 w-3.5 text-[var(--danger)]" />
-                  ) : (
-                    <Mic className="h-3.5 w-3.5" />
-                  )}
-                  <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
-                </Button>
-              </SimpleTooltip>
+          <SimpleTooltip
+            label={!asrReady && !isCapturingThisSession ? '请先在设置中配置语音识别' : isCapturingThisSession ? '停止实时转写' : '启动实时转写'}
+          >
+            <Button
+              variant={isCapturingThisSession ? 'secondary' : 'primary'}
+              size="sm"
+              disabled={togglingCapture || (!asrReady && !isCapturingThisSession)}
+              onClick={() => void handleToggleCapture()}
+              className="mr-1"
+            >
+              {togglingCapture ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isCapturingThisSession ? (
+                <MicOff className="h-3.5 w-3.5 text-[var(--danger)]" />
+              ) : (
+                <Mic className="h-3.5 w-3.5" />
+              )}
+              <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
+            </Button>
+          </SimpleTooltip>
 
-              <SimpleTooltip
-                label={!llmReady ? '请先在设置中配置大模型' : '隐藏本窗并截屏提问'}
-                shortcut={llmReady ? settings.shortcuts.screenshotQa || undefined : undefined}
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={!llmReady || Boolean(activeStreaming) || capturingScreenshot}
-                  onClick={() => void handleScreenshotQaClick()}
-                >
-                  {capturingScreenshot ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                  ) : (
-                    <Scan className="h-3.5 w-3.5" />
-                  )}
-                  <span>截屏提问</span>
-                </Button>
-              </SimpleTooltip>
+          <SimpleTooltip
+            label={!llmReady ? '请先在设置中配置大模型' : '隐藏本窗并截屏提问'}
+            shortcut={llmReady ? settings.shortcuts.screenshotQa || undefined : undefined}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!llmReady || Boolean(activeStreaming) || capturingScreenshot}
+              onClick={() => void handleScreenshotQaClick()}
+            >
+              {capturingScreenshot ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+              ) : (
+                <Scan className="h-3.5 w-3.5" />
+              )}
+              <span>截屏提问</span>
+            </Button>
+          </SimpleTooltip>
 
-              <SimpleTooltip
-                label="基于最新未答转写片段立即解答"
-                shortcut={settings.shortcuts.quickAnswer || undefined}
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={
-                    !llmReady ||
-                    Boolean(activeStreaming) ||
-                    (transcriptSegments.length === 0 && activeInterims.length === 0)
-                  }
-                  onClick={() => void handleManualQuickAnswer()}
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                  <span>手动快答</span>
-                </Button>
-              </SimpleTooltip>
+          <SimpleTooltip
+            label="基于最新未答转写片段立即解答"
+            shortcut={settings.shortcuts.quickAnswer || undefined}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={
+                !llmReady ||
+                Boolean(activeStreaming) ||
+                (transcriptSegments.length === 0 && activeInterims.length === 0)
+              }
+              onClick={() => void handleManualQuickAnswer()}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span>手动快答</span>
+            </Button>
+          </SimpleTooltip>
 
-              <SimpleTooltip
-                label="切换悬浮模式"
-                shortcut={settings.shortcuts.toggleFloating || undefined}
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void onEnterFloatingMode(session.id)}
-                >
-                  <PictureInPicture2 className="h-3.5 w-3.5" />
-                  <span>悬浮模式</span>
-                </Button>
-              </SimpleTooltip>
-            </>
-          )}
+          <SimpleTooltip
+            label="切换悬浮模式"
+            shortcut={settings.shortcuts.toggleFloating || undefined}
+          >
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => void onEnterFloatingMode(session.id)}
+            >
+              <PictureInPicture2 className="h-3.5 w-3.5" />
+              <span>悬浮模式</span>
+            </Button>
+          </SimpleTooltip>
 
           <div className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
@@ -512,29 +635,6 @@ export function SessionWorkbenchView({
             iconOnly
             onExport={onExportSessionMarkdown}
           />
-
-          <div className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
-
-          {isActive ? (
-            <Button
-              variant="ghost-danger"
-              size="sm"
-              disabled={busy}
-              onClick={() => void onEndSession(session.id)}
-            >
-              <span>结束面试</span>
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={busy}
-              onClick={() => void onResumeSession(session.id)}
-            >
-              <Play className="h-3.5 w-3.5" />
-              <span>继续面试</span>
-            </Button>
-          )}
         </div>
       </header>
 
@@ -551,11 +651,12 @@ export function SessionWorkbenchView({
       )}
 
       {/* Three-Column Workbench Body */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden">
         {/* Column 1 (Left): Question List */}
         <aside
           aria-label="问题列"
-          className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+          style={{ width: `${columnWidths.left}px` }}
+          className="flex shrink-0 flex-col bg-[var(--bg-canvas)]"
         >
           <div className="flex h-10 shrink-0 items-center justify-between px-3.5">
             <span className="text-xs font-medium text-[var(--text-secondary)]">问题列</span>
@@ -640,6 +741,33 @@ export function SessionWorkbenchView({
           </div>
         </aside>
 
+        {/* Left Column Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整问题列宽度"
+          title="拖拽调整宽度，双击恢复默认"
+          onPointerDown={(event) => startResize('left', event)}
+          onDoubleClick={() => resetColumnWidth('left')}
+          className="group relative w-px shrink-0 cursor-col-resize select-none bg-[var(--border-subtle)]"
+        >
+          <div
+            className={cn(
+              'absolute inset-y-0 -left-1.5 -right-1.5 z-10 flex justify-center',
+              resizingSide === 'left' && 'bg-[var(--accent-soft)]/40'
+            )}
+          >
+            <div
+              className={cn(
+                'h-full w-0.5 transition-colors duration-[120ms]',
+                resizingSide === 'left'
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent group-hover:bg-[var(--border-strong)]'
+              )}
+            />
+          </div>
+        </div>
+
         {/* Column 2 (Center): Document-Style Q&A Reading Stage */}
         <section
           aria-label="问答详情"
@@ -653,16 +781,14 @@ export function SessionWorkbenchView({
             {!displayQa ? (
               <div className="mx-auto mt-16 max-w-md text-center">
                 <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-                  {isActive ? '等待提问触发' : '暂无问答记录'}
+                  等待提问触发
                 </h2>
                 <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {isActive
-                    ? '开启顶部实时监听，或在右下角输入问题与贴图，答案将在此流式输出。'
-                    : '当前处于复盘态，可随时点击右上角「继续面试」恢复实时辅助。'}
+                  开启顶部实时监听，或在右下角输入问题与贴图，答案将在此流式输出。
                 </p>
               </div>
             ) : (
-              <article className="mx-auto max-w-[720px] space-y-5">
+              <article className="w-full space-y-5">
                 {/* Top Meta Row: Source Citations + Compact Pagination */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -770,10 +896,38 @@ export function SessionWorkbenchView({
           </div>
         </section>
 
+        {/* Right Column Resize Handle */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整实时转写栏宽度"
+          title="拖拽调整宽度，双击恢复默认"
+          onPointerDown={(event) => startResize('right', event)}
+          onDoubleClick={() => resetColumnWidth('right')}
+          className="group relative w-px shrink-0 cursor-col-resize select-none bg-[var(--border-subtle)]"
+        >
+          <div
+            className={cn(
+              'absolute inset-y-0 -left-1.5 -right-1.5 z-10 flex justify-center',
+              resizingSide === 'right' && 'bg-[var(--accent-soft)]/40'
+            )}
+          >
+            <div
+              className={cn(
+                'h-full w-0.5 transition-colors duration-[120ms]',
+                resizingSide === 'right'
+                  ? 'bg-[var(--accent)]'
+                  : 'bg-transparent group-hover:bg-[var(--border-strong)]'
+              )}
+            />
+          </div>
+        </div>
+
         {/* Column 3 (Right): Transcript Timeline + Manual Question Input */}
         <section
           aria-label="实时转写"
-          className="flex w-[30%] min-w-[280px] max-w-[360px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+          style={{ width: `${columnWidths.right}px` }}
+          className="flex shrink-0 flex-col bg-[var(--bg-canvas)]"
         >
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
             <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
@@ -790,7 +944,7 @@ export function SessionWorkbenchView({
             </span>
           </div>
 
-          {isActive && session.captureMode === 'dual' && (
+          {session.captureMode === 'dual' && (
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-[var(--text-primary)]">转写我的发言</div>
@@ -810,12 +964,8 @@ export function SessionWorkbenchView({
           <div ref={transcriptScrollRef} className="flex-1 overflow-y-auto px-3.5 py-3">
             {transcriptSegments.length === 0 && activeInterims.length === 0 ? (
               <div className="space-y-3 py-4 text-xs leading-relaxed text-[var(--text-muted)]">
-                <p>
-                  {isActive
-                    ? '开始监听后，转写片段将在此按说话人显示'
-                    : '本场会话暂无转写片段，点击「继续面试」可恢复实时监听'}
-                </p>
-                {isActive && !asrReady && (
+                <p>开始监听后，转写片段将在此按说话人显示</p>
+                {!asrReady && (
                   <Button variant="secondary" size="sm" onClick={onOpenSettings}>
                     <Settings className="h-3.5 w-3.5" />
                     <span>配置语音识别</span>
@@ -827,16 +977,18 @@ export function SessionWorkbenchView({
                 {transcriptSegments.map((segment) => (
                   <div key={segment.id} className="group">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      <span
-                        className={cn(
-                          'rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
-                          SPEAKER_BADGE_CLASS[segment.speaker]
-                        )}
-                      >
-                        {SPEAKER_LABEL[segment.speaker]}
-                      </span>
+                      {segment.speaker !== 'unknown' && (
+                        <span
+                          className={cn(
+                            'rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
+                            SPEAKER_BADGE_CLASS[segment.speaker]
+                          )}
+                        >
+                          {SPEAKER_LABEL[segment.speaker]}
+                        </span>
+                      )}
 
-                      <div className="flex items-center gap-1">
+                      <div className="ml-auto flex items-center gap-1">
                         <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">
                           <button
                             type="button"
@@ -851,18 +1003,16 @@ export function SessionWorkbenchView({
                             )}
                           </button>
 
-                          {isActive && (
-                            <button
-                              type="button"
-                              disabled={!llmReady || Boolean(activeStreaming)}
-                              onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
-                              title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即解答'}
-                              className="inline-flex h-5 items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                            >
-                              <Zap className="h-3 w-3" />
-                              <span>快答</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={!llmReady || Boolean(activeStreaming)}
+                            onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
+                            title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即解答'}
+                            className="inline-flex h-5 items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>快答</span>
+                          </button>
 
                           <button
                             type="button"
@@ -898,7 +1048,9 @@ export function SessionWorkbenchView({
                           SPEAKER_BADGE_CLASS[interim.speaker]
                         )}
                       >
-                        {SPEAKER_LABEL[interim.speaker]} · 识别中
+                        {interim.speaker === 'unknown'
+                          ? '识别中'
+                          : `${SPEAKER_LABEL[interim.speaker]} · 识别中`}
                       </span>
                       <span className="font-mono text-[11px] tabular-nums">
                         {formatTimestampMs(interim.startMs)}
@@ -915,7 +1067,7 @@ export function SessionWorkbenchView({
 
           {/* Manual Question Input (Fixed Bottom of Right Column) */}
           <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-            {!llmReady && isActive ? (
+            {!llmReady ? (
               <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
                 <span>尚未配置大模型</span>
                 <Button variant="primary" size="sm" onClick={onOpenSettings}>
@@ -956,16 +1108,12 @@ export function SessionWorkbenchView({
 
                 <Textarea
                   rows={2}
-                  disabled={!isActive || Boolean(activeStreaming)}
+                  disabled={Boolean(activeStreaming)}
                   value={questionInput}
                   onChange={(e) => setQuestionInput(e.target.value)}
                   onKeyDown={handleInputKeyDown}
                   onPaste={handleInputPaste}
-                  placeholder={
-                    isActive
-                      ? '输入补充问题或 Ctrl + V 粘贴截图…'
-                      : '复盘态已暂停提问，点击「继续面试」恢复'
-                  }
+                  placeholder="输入补充问题或 Ctrl + V 粘贴截图…"
                   className="min-h-[58px] resize-none text-xs"
                 />
                 <div className="flex items-center justify-between">
@@ -976,7 +1124,6 @@ export function SessionWorkbenchView({
                     variant="primary"
                     size="sm"
                     disabled={
-                      !isActive ||
                       Boolean(activeStreaming) ||
                       (!questionInput.trim() && !pastedImageDataUrl)
                     }

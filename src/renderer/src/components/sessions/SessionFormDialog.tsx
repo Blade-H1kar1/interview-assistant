@@ -41,9 +41,7 @@ export function SessionFormDialog({
   onSubmit
 }: SessionFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState('')
-  const [company, setCompany] = React.useState('')
   const [position, setPosition] = React.useState('')
-  const [techStack, setTechStack] = React.useState('')
   const [jd, setJd] = React.useState('')
   const [captureMode, setCaptureMode] = React.useState<CaptureMode>('dual')
   const [resumeId, setResumeId] = React.useState<string | null>(null)
@@ -55,9 +53,7 @@ export function SessionFormDialog({
   React.useEffect(() => {
     if (!open) return
     setTitle(initialSession?.title ?? '')
-    setCompany(initialSession?.company ?? '')
     setPosition(initialSession?.position ?? '')
-    setTechStack(initialSession?.techStack ?? '')
     setJd(initialSession?.jd ?? '')
     setCaptureMode(initialSession?.captureMode ?? 'dual')
     setResumeId(initialSession?.resumeId ?? null)
@@ -74,9 +70,7 @@ export function SessionFormDialog({
     event.preventDefault()
     await onSubmit({
       title,
-      company,
       position,
-      techStack,
       jd,
       captureMode,
       resumeId,
@@ -94,26 +88,15 @@ export function SessionFormDialog({
         </DialogDescription>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              会话标题（留空则自动生成）
-            </label>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：字节跳动 前端一面"
-            />
-          </div>
-
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                公司名称
+                会话标题（留空则按时间自动命名）
               </label>
               <Input
-                value={company}
-                onChange={(e) => setCompany(e.target.value)}
-                placeholder="可选"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="例如：前端一面"
               />
             </div>
             <div>
@@ -126,17 +109,6 @@ export function SessionFormDialog({
                 placeholder="例如：高级前端工程师"
               />
             </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-              技术栈 / 编程语言
-            </label>
-            <Input
-              value={techStack}
-              onChange={(e) => setTechStack(e.target.value)}
-              placeholder="例如：React, TypeScript, Electron, Node.js"
-            />
           </div>
 
           <div>

@@ -17,7 +17,11 @@ export function MarkdownContent({
   return (
     <div
       className={cn('qa-markdown text-[var(--text-primary)]', className)}
-      style={fontSize ? { fontSize: `${fontSize}px` } : undefined}
+      style={
+        fontSize
+          ? { fontSize: `calc(${fontSize}px / var(--ui-font-scale, 1))` }
+          : undefined
+      }
     >
       <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]}>
         {content}

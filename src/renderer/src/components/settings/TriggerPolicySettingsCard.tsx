@@ -133,7 +133,7 @@ export function TriggerPolicySettingsCard({
                   }
                 }}
                 placeholder="输入中英文触发词，例如：稍等一下 / Good point"
-                className="h-8 bg-[var(--bg-canvas)] text-xs"
+                className="h-8 min-w-0 flex-1 bg-[var(--bg-canvas)] text-xs"
               />
               <Button
                 type="button"
@@ -141,6 +141,7 @@ export function TriggerPolicySettingsCard({
                 size="sm"
                 disabled={!phraseInput.trim()}
                 onClick={handleAddPhrase}
+                className="h-8 px-3"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加</span>
@@ -180,7 +181,12 @@ export function TriggerPolicySettingsCard({
                 min={MIN_SILENCE_TIMEOUT_MS}
                 max={MAX_SILENCE_TIMEOUT_MS}
                 step={100}
-                value={[settings.silenceTimeoutMs]}
+                value={[
+                  Math.max(
+                    MIN_SILENCE_TIMEOUT_MS,
+                    Math.min(MAX_SILENCE_TIMEOUT_MS, settings.silenceTimeoutMs)
+                  )
+                ]}
                 onValueChange={([val]) => {
                   if (typeof val === 'number') {
                     void onUpdateSettings({ silenceTimeoutMs: val })
@@ -188,9 +194,9 @@ export function TriggerPolicySettingsCard({
                 }}
               />
               <div className="flex justify-between text-[10px] tabular-nums text-[var(--text-muted)]">
-                <span>1.2 秒</span>
+                <span>{(MIN_SILENCE_TIMEOUT_MS / 1000).toFixed(1)} 秒</span>
                 <span>默认 1.5 秒</span>
-                <span>3.0 秒</span>
+                <span>{(MAX_SILENCE_TIMEOUT_MS / 1000).toFixed(1)} 秒</span>
               </div>
             </div>
 

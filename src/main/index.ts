@@ -1,5 +1,6 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, nativeImage, session } from 'electron'
 import type {
   AskQuestionInput,
   AudioChannel,
@@ -37,6 +38,31 @@ const desktopHost = new ElectronDesktopHost()
 const llmClient = new OpenAiLlmClient()
 const asrProvider = new RealtimeAsrProvider()
 const documentParser = new LocalDocumentParser()
+
+function resolveAppIcon(): Electron.NativeImage | undefined {
+  const candidates = [
+    join(app.getAppPath(), 'build', 'icon.png'),
+    join(process.resourcesPath, 'icon.png')
+  ]
+  for (const candidate of candidates) {
+    if (!existsSync(candidate)) continue
+    const image = nativeImage.createFromPath(candidate)
+    if (!image.isEmpty()) return image
+  }
+  return undefined
+}
+
+function preserveLegacyUserDataPath(): void {
+  const currentUserData = app.getPath('userData')
+  const currentDb = join(currentUserData, 'interview-assist.db')
+  if (existsSync(currentDb)) return
+  const legacyUserData = join(app.getPath('appData'), 'interview-assist')
+  if (legacyUserData !== currentUserData && existsSync(join(legacyUserData, 'interview-assist.db'))) {
+    app.setPath('userData', legacyUserData)
+  }
+}
+
+preserveLegacyUserDataPath()
 
 function broadcastQaStreamEvent(event: QaStreamEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -274,7 +300,8 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
     minHeight: 620,
     show: false,
     autoHideMenuBar: true,
-    title: 'Interview Assist',
+    title: '面试助手',
+    icon: resolveAppIcon(),
     backgroundColor: theme === 'dark' ? '#0e0e10' : '#f4f4f5',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

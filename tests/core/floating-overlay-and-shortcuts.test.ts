@@ -304,8 +304,10 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     expect(desktopHost.windowMode).toBe('main')
     expect(core.getAudioCaptureStatus().active).toBe(false)
 
-    // Ended session cannot enter floating mode until resumed
-    expect(() => core.setWindowMode('floating', session.id)).toThrow(/复盘态/)
+    // Even historically ended sessions remain directly interactive and can enter floating mode
+    const reopenedState = core.setWindowMode('floating', session.id)
+    expect(reopenedState.mode).toBe('floating')
+    expect(desktopHost.windowMode).toBe('floating')
 
     core.close()
   })

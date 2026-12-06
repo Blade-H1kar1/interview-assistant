@@ -85,10 +85,13 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(asrProvider.getActiveStream('mic')).toBeUndefined()
 
     // Enabling keyword trigger should auto-open mic ASR channel in dual mode
+    expect(() => core.updateSettings({ silenceTimeoutMs: 300 })).toThrow()
+    expect(() => core.updateSettings({ silenceTimeoutMs: 2100 })).toThrow()
+
     const updated = core.updateSettings({
       keywordTriggerEnabled: true,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 2200,
+      silenceTimeoutMs: 400,
       minTriggerCharCount: 8,
       triggerPhrases: ['我想想', 'Let me think', '我再想想', 'let me think', '  ']
     })
@@ -96,7 +99,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     expect(updated.keywordTriggerEnabled).toBe(true)
     expect(updated.silenceTriggerEnabled).toBe(true)
-    expect(updated.silenceTimeoutMs).toBe(2200)
+    expect(updated.silenceTimeoutMs).toBe(400)
     expect(updated.minTriggerCharCount).toBe(8)
     expect(updated.triggerPhrases).toEqual(['我想想', 'Let me think', '我再想想'])
     expect(core.getAudioCaptureStatus().connectedChannels).toEqual(['system', 'mic'])
@@ -119,7 +122,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(restarted.getSettings()).toMatchObject({
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 2200,
+      silenceTimeoutMs: 400,
       minTriggerCharCount: 8,
       triggerPhrases: ['我想想', 'Let me think', '我再想想']
     })
