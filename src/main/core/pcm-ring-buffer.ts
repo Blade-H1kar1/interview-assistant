@@ -69,6 +69,14 @@ export class PcmRingBuffer {
     return Math.floor(this.totalWrittenBytes / this.bytesPerMs)
   }
 
+  getAvailableRangeMs(): { startMs: number; endMs: number } {
+    const earliestByte = Math.max(0, this.totalWrittenBytes - this.capacityBytes)
+    return {
+      startMs: Math.ceil(earliestByte / this.bytesPerMs),
+      endMs: Math.floor(this.totalWrittenBytes / this.bytesPerMs)
+    }
+  }
+
   sliceByMs(startMs: number, endMs: number): Buffer {
     if (endMs <= startMs || this.totalWrittenBytes === 0) {
       return Buffer.alloc(0)

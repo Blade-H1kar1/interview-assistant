@@ -266,3 +266,25 @@ export class RendererAudioCaptureController {
 }
 
 export const rendererAudioCapture = new RendererAudioCaptureController()
+
+/**
+ * Starts a standalone 16kHz / 16-bit / mono microphone PCM capture stream
+ * (used by voiceprint enrollment and live similarity calibration in Settings).
+ * Returns a cleanup callback that stops all tracks and closes the AudioContext.
+ */
+export async function startMicPcmCapture(
+  onPcm: (pcmBytes: Uint8Array) => void,
+  micDeviceId = ''
+): Promise<() => void> {
+  const pipeline = await startChannelPipeline(
+    'mic',
+    (_channel, pcmBytes) => onPcm(pcmBytes),
+    micDeviceId
+  )
+  let stopped = false
+  return () => {
+    if (stopped) return
+    stopped = true
+    stopChannelPipeline(pipeline)
+  }
+}

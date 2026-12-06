@@ -1,0 +1,356 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { TranscriptStreamEvent } from '@shared/domain'
+import { createApplicationCore } from '../../src/main/core/app-core'
+import { FakeAsrProvider } from '../fakes/fake-asr-provider'
+import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
+import { FakeLlmClient } from '../fakes/fake-llm-client'
+import { FakeVoiceprintMatcher } from '../fakes/fake-voiceprint-matcher'
+
+const tempDirs: string[] = []
+
+function createTempDbPath(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'interview-assist-vp-'))
+  tempDirs.push(dir)
+  return join(dir, 'interview-assist.db')
+}
+
+function makePcmMs(durationMs: number, sampleValue: number): Buffer {
+  const samples = Math.floor(durationMs * 16)
+  const buf = Buffer.allocUnsafe(samples * 2)
+  for (let i = 0; i < samples; i += 1) {
+    buf.writeInt16LE(sampleValue, i * 2)
+  }
+  return buf
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attribution', () => {
+  it('enrolls, persists across restarts, calibrates similarity, updates threshold, and deletes voiceprint profile', () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, voiceprintMatcher, clock }
+    })
+
+    const initial = core.getVoiceprintProfile()
+    expect(initial.enrolled).toBe(false)
+    expect(initial.modelStatus).toBe('ready')
+    expect(initial.threshold).toBe(0.55)
+
+    // Reject enrollment audio shorter than 8 seconds
+    expect(() => core.enrollVoiceprint(makePcmMs(3000, 2000))).toThrow(/8/)
+
+    // Enroll 8.5s of "me" audio
+    const enrolled = core.enrollVoiceprint(makePcmMs(8500, 2000))
+    expect(enrolled.enrolled).toBe(true)
+    expect(enrolled.embeddingDim).toBe(4)
+    expect(enrolled.updatedAt).toBe('2026-12-06T12:00:00.000Z')
+
+    // Verify similarity against "me", blended (0.6), and "interviewer" (0.0)
+    const meResult = core.verifyVoiceprint(makePcmMs(1500, 2000))
+    expect(meResult.similarity).toBeCloseTo(1, 3)
+    expect(meResult.matched).toBe(true)
+
+    const blendedResult = core.verifyVoiceprint(makePcmMs(1500, 500))
+    expect(blendedResult.similarity).toBeCloseTo(0.6, 3)
+    expect(blendedResult.matched).toBe(true) // 0.6 >= 0.55
+
+    const interviewerResult = core.verifyVoiceprint(makePcmMs(1500, -2000))
+    expect(interviewerResult.similarity).toBeCloseTo(0, 3)
+    expect(interviewerResult.matched).toBe(false)
+
+    // Raise threshold to 0.70 -> blended (0.60) no longer matches
+    const updated = core.updateVoiceprintThreshold(0.7)
+    expect(updated.threshold).toBe(0.7)
+    expect(core.verifyVoiceprint(makePcmMs(1500, 500)).matched).toBe(false)
+    core.close()
+
+    // Restart and confirm SQLite persistence of embedding + threshold
+    const restarted = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, voiceprintMatcher, clock }
+    })
+    const reloaded = restarted.getVoiceprintProfile()
+    expect(reloaded.enrolled).toBe(true)
+    expect(reloaded.embeddingDim).toBe(4)
+    expect(reloaded.threshold).toBe(0.7)
+    expect(restarted.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(true)
+
+    // Delete profile
+    const deleted = restarted.deleteVoiceprint()
+    expect(deleted.enrolled).toBe(false)
+    expect(deleted.embeddingDim).toBe(0)
+    restarted.close()
+  })
+
+  it('attributes single-mic final transcripts as me or interviewer using ring-buffer timestamp slices and cosine threshold', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:10:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(8500, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '单麦声纹面试', captureMode: 'mic' })
+    const events: TranscriptStreamEvent[] = []
+    core.onTranscriptStreamEvent((e) => events.push(e))
+
+    await core.startAudioCapture(session.id)
+
+    // Push 2000ms of interviewer audio (-2000), then 2000ms of "me" audio (+2000)
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下你做过的分布式缓存架构设计？',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+    asrProvider.emitTranscript('mic', {
+      text: '我在上个项目里负责设计了多级缓存架构并落地。',
+      startMs: 2000,
+      endMs: 4000,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments).toHaveLength(2)
+    expect(detail.transcriptSegments[0].speaker).toBe('interviewer')
+    expect(detail.transcriptSegments[1].speaker).toBe('me')
+
+    const finalEvents = events.filter((e) => e.type === 'final')
+    expect(finalEvents[0].segment.speaker).toBe('interviewer')
+    expect(finalEvents[1].segment.speaker).toBe('me')
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('gracefully degrades to unknown for < 1.2s segments, out-of-bounds timestamps, and unenrolled profiles', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:20:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+
+    const session = core.createSession({ title: '降级测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Unenrolled profile -> unknown
+    core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '未录入声纹时的单麦转写片段',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+
+    // Now enroll profile
+    core.enrollVoiceprint(makePcmMs(8500, 2000))
+
+    // 2. Short segment (< 1200ms) -> unknown
+    core.pushAudioPcm('mic', makePcmMs(1000, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '好的明白',
+      startMs: 2000,
+      endMs: 3000,
+      isFinal: true
+    })
+
+    // 3. Push 32s more audio so [0..2000] is evicted from 30s ring buffer -> out-of-bounds -> unknown
+    core.pushAudioPcm('mic', makePcmMs(32_000, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '这是一句时间戳已经越界滑出环形缓冲的旧话',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+
+    // 4. Partially evicted timestamp (buffer covers [5000..35000], segment [3500..7000] overlaps 2s > 1.2s) -> still out-of-bounds -> unknown
+    asrProvider.emitTranscript('mic', {
+      text: '这是一句前半段已滑出环形缓冲的部分越界话',
+      startMs: 3500,
+      endMs: 7000,
+      isFinal: true
+    })
+
+    // 5. Future out-of-bounds timestamp -> unknown
+    asrProvider.emitTranscript('mic', {
+      text: '这是一句时间戳超过当前缓冲末尾的话',
+      startMs: 50_000,
+      endMs: 52_000,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => s.speaker)).toEqual([
+      'unknown',
+      'unknown',
+      'unknown',
+      'unknown',
+      'unknown'
+    ])
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('prevents silence auto-trigger on me-attributed segments in single-mic mode while keeping keyword trigger and [SKIP] gate', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const llmClient = new FakeLlmClient()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+    })
+    core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-test', apiKey: 'sk-test' })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.updateSettings({
+      silenceTriggerEnabled: true,
+      keywordTriggerEnabled: true,
+      silenceTimeoutMs: 1200,
+      minTriggerCharCount: 6
+    })
+    core.enrollVoiceprint(makePcmMs(8500, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '单麦防误触', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // Candidate ("me") speaks a question-like sentence -> attributed as "me" -> silence MUST NOT trigger
+    core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '你是说分布式锁怎么实现续期吗，我来回答一下。',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+    clock.advanceMs(2000)
+    await Promise.resolve()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // Interviewer speaks a question -> attributed as "interviewer" -> silence triggers with [SKIP] gate intact
+    llmClient.nextChunks = ['## 精简要点\n- 使用 Watchdog 自动续期\n## 详细展开\n在 Redisson 中通过看门狗机制实现。']
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '请讲一下 Redis 分布式锁怎么实现自动续期？',
+      startMs: 2000,
+      endMs: 4000,
+      isFinal: true
+    })
+    clock.advanceMs(1500)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(llmClient.streamRequests).toHaveLength(1)
+    const systemPrompt = String(llmClient.streamRequests[0].messages[0].content)
+    expect(systemPrompt).toContain('[SKIP]')
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(1)
+    expect(detail.qaRecords[0].questionText).toContain('Redis 分布式锁')
+
+    // Keyword trigger still works even when voiceprint attributes segments
+    clock.advanceMs(3000)
+    llmClient.nextChunks = ['## 精简要点\n- 基于跳表实现\n## 详细展开\nZSet 底层采用压缩列表或跳表。']
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: 'ZSet 的底层数据结构是什么',
+      startMs: 4000,
+      endMs: 6000,
+      isFinal: true
+    })
+    core.pushAudioPcm('mic', makePcmMs(1500, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '我想想',
+      startMs: 6000,
+      endMs: 7500,
+      isFinal: true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(llmClient.streamRequests).toHaveLength(2)
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('preserves threshold on re-enrollment and degrades to unknown when extractor throws', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T12:40:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+
+    core.enrollVoiceprint(makePcmMs(8500, 2000))
+    core.updateVoiceprintThreshold(0.68)
+    const reEnrolled = core.enrollVoiceprint(makePcmMs(9000, 2000))
+    expect(reEnrolled.threshold).toBe(0.68)
+
+    const session = core.createSession({ title: '异常处理测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    voiceprintMatcher.customExtractor = () => {
+      throw new Error('simulated ONNX inference failure')
+    }
+    core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '推理报错时应该降级为未区分而不是中断会话',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments).toHaveLength(1)
+    expect(detail.transcriptSegments[0].speaker).toBe('unknown')
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+})

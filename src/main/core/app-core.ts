@@ -73,6 +73,8 @@ import {
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
+  type VoiceprintMatchResult,
+  type VoiceprintProfileSummary,
   type WindowMode
 } from '@shared/domain'
 import { AsrSessionManager } from './asr-session-manager'
@@ -100,6 +102,7 @@ import {
   splitTwoSectionAnswer
 } from './prompt-builder'
 import { TriggerEngine } from './trigger-engine'
+import { VoiceprintService } from './voiceprint-service'
 
 export interface CreateApplicationCoreOptions {
   dbPath: string
@@ -157,6 +160,13 @@ export interface ApplicationCore {
   importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
   deleteKnowledgeDocument(id: string): void
+  getVoiceprintProfile(): VoiceprintProfileSummary
+  enrollVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintProfileSummary
+  deleteVoiceprint(): VoiceprintProfileSummary
+  updateVoiceprintThreshold(threshold: number): VoiceprintProfileSummary
+  verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult
+  importVoiceprintModel(filePath: string): Promise<VoiceprintProfileSummary>
+  downloadVoiceprintModel(): Promise<VoiceprintProfileSummary>
   close(): void
 }
 
@@ -486,9 +496,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     options.attachmentsDir ??
     (options.dbPath !== ':memory:' ? join(dirname(options.dbPath), 'attachments') : null)
   const llmDebugLogDir = options.llmDebugLogDir ?? null
-  const { desktopHost, llmClient, asrProvider, documentParser } = options.ports
+  const { desktopHost, llmClient, asrProvider, documentParser, voiceprintMatcher } = options.ports
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
+  const voiceprintService = new VoiceprintService({ db, matcher: voiceprintMatcher, clock })
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
   let qaInFlightCount = 0
@@ -832,6 +843,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     getAsrProvider: () => asrProvider,
     resolveAsrConfig: () => resolveAsrConfig(),
     persistFinalSegment: insertTranscriptSegment,
+    attributeMicSegment: (pcmSlice, startMs, endMs) =>
+      voiceprintService.attributeSpeaker(pcmSlice, startMs, endMs),
     clock
   })
 
@@ -2178,6 +2191,34 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       deleteDocumentChunks(db, id)
       db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(id)
       touchKnowledgeBase(existing.kbId, nowIso)
+    },
+
+    getVoiceprintProfile(): VoiceprintProfileSummary {
+      return voiceprintService.getProfileSummary()
+    },
+
+    enrollVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintProfileSummary {
+      return voiceprintService.enroll(pcmData)
+    },
+
+    deleteVoiceprint(): VoiceprintProfileSummary {
+      return voiceprintService.deleteProfile()
+    },
+
+    updateVoiceprintThreshold(threshold: number): VoiceprintProfileSummary {
+      return voiceprintService.updateThreshold(threshold)
+    },
+
+    verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult {
+      return voiceprintService.verify(pcmData)
+    },
+
+    importVoiceprintModel(filePath: string): Promise<VoiceprintProfileSummary> {
+      return voiceprintService.importModelFile(filePath)
+    },
+
+    downloadVoiceprintModel(): Promise<VoiceprintProfileSummary> {
+      return voiceprintService.downloadModel()
     },
 
     close(): void {

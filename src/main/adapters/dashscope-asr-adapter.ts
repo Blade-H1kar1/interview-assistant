@@ -75,9 +75,7 @@ export function buildDashscopeRunTaskFrame(params: DashscopeRunTaskParams): Dash
   const parameters: DashscopeRunTaskFrame['payload']['parameters'] = {
     format: 'pcm',
     sample_rate: 16000,
-    max_sentence_silence: clampedSilence,
-    semantic_punctuation_enabled: true,
-    disfluency_removal_enabled: true
+    max_sentence_silence: clampedSilence
   }
   const vocab = params.vocabularyId?.trim()
   if (vocab) {

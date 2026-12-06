@@ -501,6 +501,10 @@ export class TriggerEngine {
     }
 
     if (policy.silenceTriggerEnabled && this.isSilenceEligibleChannel(captureMode, event.channel)) {
+      if (captureMode === 'mic' && event.segment.speaker === 'me') {
+        this.cancelSilenceTimer()
+        return
+      }
       const sameUtteranceAsInterim =
         prevInterim !== undefined &&
         (prevInterim.startMs === event.segment.startMs ||
@@ -654,7 +658,7 @@ export class TriggerEngine {
       if (captureMode === 'dual') {
         return seg.speaker === 'interviewer'
       }
-      return true
+      return seg.speaker !== 'me'
     })
 
     if (candidates.length === 0) return

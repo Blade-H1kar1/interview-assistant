@@ -14,12 +14,15 @@ import {
   type LlmConnectionTestResult,
   type ThemeMode,
   type UpdateAsrConfigInput,
-  type UpdateLlmConfigInput
+  type UpdateLlmConfigInput,
+  type VoiceprintMatchResult,
+  type VoiceprintProfileSummary
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
 import { ShortcutsSettingsCard } from './ShortcutsSettingsCard'
 import { TriggerPolicySettingsCard } from './TriggerPolicySettingsCard'
+import { VoiceprintSettingsCard } from './VoiceprintSettingsCard'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
@@ -33,19 +36,27 @@ interface SettingsViewProps {
   desktopWindowState: DesktopWindowState
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
+  voiceprintProfile: VoiceprintProfileSummary
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   onTestLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
+  onEnrollVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintProfileSummary>
+  onDeleteVoiceprint: () => Promise<VoiceprintProfileSummary>
+  onUpdateVoiceprintThreshold: (threshold: number) => Promise<VoiceprintProfileSummary>
+  onVerifyVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintMatchResult>
+  onImportVoiceprintModel: () => Promise<VoiceprintProfileSummary | null>
+  onDownloadVoiceprintModel: () => Promise<VoiceprintProfileSummary>
 }
 
-type SettingsSectionId = 'llm' | 'asr' | 'mic' | 'trigger' | 'shortcuts' | 'appearance'
+type SettingsSectionId = 'llm' | 'asr' | 'mic' | 'voiceprint' | 'trigger' | 'shortcuts' | 'appearance'
 
 const SETTINGS_NAV_ITEMS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'llm', label: '大模型' },
   { id: 'asr', label: '语音识别' },
   { id: 'mic', label: '麦克风' },
+  { id: 'voiceprint', label: '声纹模板' },
   { id: 'trigger', label: '触发策略' },
   { id: 'shortcuts', label: '快捷键' },
   { id: 'appearance', label: '外观' }
@@ -56,11 +67,18 @@ export function SettingsView({
   desktopWindowState,
   llmConfig,
   asrConfig,
+  voiceprintProfile,
   onUpdateSettings,
   onUpdateLlmConfig,
   onTestLlmConnection,
   onUpdateAsrConfig,
-  onTestAsrConnection
+  onTestAsrConnection,
+  onEnrollVoiceprint,
+  onDeleteVoiceprint,
+  onUpdateVoiceprintThreshold,
+  onVerifyVoiceprint,
+  onImportVoiceprintModel,
+  onDownloadVoiceprintModel
 }: SettingsViewProps): React.JSX.Element {
   const [activeSection, setActiveSection] = React.useState<SettingsSectionId>('llm')
   const [baseUrl, setBaseUrl] = React.useState(llmConfig.baseUrl)
@@ -367,7 +385,26 @@ export function SettingsView({
               />
             </div>
 
-            {/* 4. 触发策略 */}
+            {/* 4. 声纹模板 */}
+            <div
+              ref={(el) => {
+                sectionRefs.current.voiceprint = el
+              }}
+              className="py-8"
+            >
+              <VoiceprintSettingsCard
+                profile={voiceprintProfile}
+                micDeviceId={settings.micDeviceId}
+                onEnroll={onEnrollVoiceprint}
+                onDelete={onDeleteVoiceprint}
+                onUpdateThreshold={onUpdateVoiceprintThreshold}
+                onVerify={onVerifyVoiceprint}
+                onImportModel={onImportVoiceprintModel}
+                onDownloadModel={onDownloadVoiceprintModel}
+              />
+            </div>
+
+            {/* 5. 触发策略 */}
             <div
               ref={(el) => {
                 sectionRefs.current.trigger = el

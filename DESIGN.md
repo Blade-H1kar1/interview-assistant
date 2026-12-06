@@ -127,7 +127,7 @@ All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/glo
   - Single chronological list (sessions) or collapsible group headers (resumes/knowledge bases), with live `监听中` dot/badge on the actively capturing session.
   - `40px` single-line rows (status dot · title · context/meta · badges · right-aligned tabular date), full-row clickable, edit/delete actions revealed on hover.
 - **Two-Column Settings (`SettingsView`):**
-  - Left secondary navigation (`大模型` / `语音识别` / `麦克风` / `触发策略` / `快捷键` / `外观`) + right `max-w-[640px]` single-column content.
+  - Left secondary navigation (`大模型` / `语音识别` / `麦克风` / `声纹模板` / `触发策略` / `快捷键` / `外观`) + right `max-w-[640px]` single-column content.
   - No cards; flat section headings + `1px` `--border-subtle` dividers. Simple toggles/selects use `label + helper` on left and control on right; text inputs stack vertically.
 
 ---

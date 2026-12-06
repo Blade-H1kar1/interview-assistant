@@ -447,4 +447,21 @@ export class ElectronDesktopHost implements DesktopHostPort {
     await writeFile(result.filePath, options.content, 'utf-8')
     return { canceled: false, filePath: result.filePath }
   }
+
+  async pickVoiceprintModelFile(): Promise<string | null> {
+    const dialogOptions: Electron.OpenDialogOptions = {
+      title: '选择本地 3D-Speaker CAM++ ONNX 模型文件',
+      properties: ['openFile'],
+      filters: [{ name: 'ONNX 模型文件', extensions: ['onnx'] }]
+    }
+    const targetWindow = this.getActiveWindow()
+    const result = targetWindow
+      ? await dialog.showOpenDialog(targetWindow, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions)
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    return result.filePaths[0]
+  }
 }

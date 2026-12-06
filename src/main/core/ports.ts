@@ -8,6 +8,7 @@ import type {
   GlobalShortcuts,
   LlmConnectionTestResult,
   ShortcutAction,
+  VoiceprintModelStatus,
   WindowMode
 } from '@shared/domain'
 
@@ -51,6 +52,7 @@ export interface DesktopHostPort {
   encryptSecret(plainText: string): Buffer
   decryptSecret(cipherBuffer: Buffer): string
   pickDocumentFiles?(options?: { title?: string; multi?: boolean }): Promise<string[]>
+  pickVoiceprintModelFile?(): Promise<string | null>
 }
 
 export interface ParsedDocument {
@@ -130,11 +132,25 @@ export interface AsrProviderPort {
   testConnection(config: AsrResolvedConfig): Promise<AsrConnectionTestResult>
 }
 
+export interface VoiceprintModelStatusInfo {
+  status: VoiceprintModelStatus
+  modelPath: string
+  error?: string
+}
+
+export interface VoiceprintMatcherPort {
+  getModelStatus(): VoiceprintModelStatusInfo
+  extractEmbedding(pcm16kMono: Buffer): Float32Array | null
+  importModelFile?(sourceFilePath: string): Promise<VoiceprintModelStatusInfo>
+  downloadModel?(): Promise<VoiceprintModelStatusInfo>
+}
+
 export interface ExternalPorts {
   desktopHost: DesktopHostPort
   llmClient?: LlmClientPort
   asrProvider?: AsrProviderPort
   documentParser?: DocumentParserPort
+  voiceprintMatcher?: VoiceprintMatcherPort
   clock?: Clock
   idGenerator?: () => string
 }

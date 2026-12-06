@@ -5,6 +5,7 @@ import {
   DEFAULT_AUDIO_CAPTURE_STATUS,
   DEFAULT_DESKTOP_WINDOW_STATE,
   DEFAULT_LLM_CONFIG,
+  DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -38,6 +39,8 @@ import {
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
+  type VoiceprintMatchResult,
+  type VoiceprintProfileSummary,
   type WindowMode
 } from '@shared/domain'
 import { rendererAudioCapture } from '@renderer/lib/audio-capture'
@@ -87,6 +90,7 @@ interface AppState {
   desktopWindowState: DesktopWindowState
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
+  voiceprintProfile: VoiceprintProfileSummary
   audioCaptureStatus: AudioCaptureStatus
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   sessions: InterviewSession[]
@@ -108,6 +112,12 @@ interface AppState {
   testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
   updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   testAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
+  enrollVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintProfileSummary>
+  deleteVoiceprint: () => Promise<VoiceprintProfileSummary>
+  updateVoiceprintThreshold: (threshold: number) => Promise<VoiceprintProfileSummary>
+  verifyVoiceprint: (pcmData: Uint8Array) => Promise<VoiceprintMatchResult>
+  importVoiceprintModelFromDialog: () => Promise<VoiceprintProfileSummary | null>
+  downloadVoiceprintModel: () => Promise<VoiceprintProfileSummary>
   startAudioCapture: (sessionId: string) => Promise<void>
   stopAudioCapture: () => Promise<void>
   handleTranscriptStreamEvent: (event: TranscriptStreamEvent) => void
@@ -193,6 +203,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   desktopWindowState: DEFAULT_DESKTOP_WINDOW_STATE,
   llmConfig: DEFAULT_LLM_CONFIG,
   asrConfig: DEFAULT_ASR_CONFIG,
+  voiceprintProfile: DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
   interimTranscripts: {},
   sessions: [],
@@ -211,6 +222,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         desktopWindowState,
         llmConfig,
         asrConfig,
+        voiceprintProfile,
         audioCaptureStatus,
         activeQaStream,
         sessions,
@@ -221,6 +233,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.interviewAssist.getDesktopWindowState(),
         window.interviewAssist.getLlmConfig(),
         window.interviewAssist.getAsrConfig(),
+        window.interviewAssist.getVoiceprintProfile(),
         window.interviewAssist.getAudioCaptureStatus(),
         window.interviewAssist.getActiveQaStream(),
         window.interviewAssist.listSessions(),
@@ -240,6 +253,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         desktopWindowState,
         llmConfig,
         asrConfig,
+        voiceprintProfile,
         audioCaptureStatus,
         streamingQa: activeQaStream,
         sessions,
@@ -885,5 +899,41 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
     }
+  },
+
+  enrollVoiceprint: async (pcmData) => {
+    const profile = await window.interviewAssist.enrollVoiceprint(pcmData)
+    set({ voiceprintProfile: profile })
+    return profile
+  },
+
+  deleteVoiceprint: async () => {
+    const profile = await window.interviewAssist.deleteVoiceprint()
+    set({ voiceprintProfile: profile })
+    return profile
+  },
+
+  updateVoiceprintThreshold: async (threshold) => {
+    const profile = await window.interviewAssist.updateVoiceprintThreshold(threshold)
+    set({ voiceprintProfile: profile })
+    return profile
+  },
+
+  verifyVoiceprint: async (pcmData) => {
+    return window.interviewAssist.verifyVoiceprint(pcmData)
+  },
+
+  importVoiceprintModelFromDialog: async () => {
+    const filePath = await window.interviewAssist.pickVoiceprintModelFile()
+    if (!filePath) return null
+    const profile = await window.interviewAssist.importVoiceprintModel(filePath)
+    set({ voiceprintProfile: profile })
+    return profile
+  },
+
+  downloadVoiceprintModel: async () => {
+    const profile = await window.interviewAssist.downloadVoiceprintModel()
+    set({ voiceprintProfile: profile })
+    return profile
   }
 }))

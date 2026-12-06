@@ -19,6 +19,9 @@ files:
   - "!{AGENTS.md,CONTEXT.md,.gitignore}"
 asarUnpack:
   - "**/*.node"
+  - "**/*.dll"
+  - "node_modules/sherpa-onnx-node/**"
+  - "node_modules/sherpa-onnx-win-*/**"
 extraResources:
   - from: build/icon.png
     to: icon.png

@@ -131,6 +131,14 @@ export function openDatabase(dbPath: string): SqliteDb {
       indexed_content,
       tokenize = 'unicode61'
     );
+
+    CREATE TABLE IF NOT EXISTS voiceprint_profiles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      embedding_blob BLOB NOT NULL,
+      threshold REAL NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `)
 
   const qaColumns = db.prepare('PRAGMA table_info(qa_records)').all() as Array<{ name?: string }>

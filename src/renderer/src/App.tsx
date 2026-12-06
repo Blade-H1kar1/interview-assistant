@@ -28,6 +28,7 @@ export function App(): React.JSX.Element {
     desktopWindowState,
     llmConfig,
     asrConfig,
+    voiceprintProfile,
     audioCaptureStatus,
     interimTranscripts,
     sessions,
@@ -49,6 +50,12 @@ export function App(): React.JSX.Element {
     testLlmConnection,
     updateAsrConfig,
     testAsrConnection,
+    enrollVoiceprint,
+    deleteVoiceprint,
+    updateVoiceprintThreshold,
+    verifyVoiceprint,
+    importVoiceprintModelFromDialog,
+    downloadVoiceprintModel,
     startAudioCapture,
     stopAudioCapture,
     handleTranscriptStreamEvent,
@@ -277,11 +284,18 @@ export function App(): React.JSX.Element {
         desktopWindowState={desktopWindowState}
         llmConfig={llmConfig}
         asrConfig={asrConfig}
+        voiceprintProfile={voiceprintProfile}
         onUpdateSettings={updateSettings}
         onUpdateLlmConfig={updateLlmConfig}
         onTestLlmConnection={testLlmConnection}
         onUpdateAsrConfig={updateAsrConfig}
         onTestAsrConnection={testAsrConnection}
+        onEnrollVoiceprint={enrollVoiceprint}
+        onDeleteVoiceprint={deleteVoiceprint}
+        onUpdateVoiceprintThreshold={updateVoiceprintThreshold}
+        onVerifyVoiceprint={verifyVoiceprint}
+        onImportVoiceprintModel={importVoiceprintModelFromDialog}
+        onDownloadVoiceprintModel={downloadVoiceprintModel}
       />
     )
   }

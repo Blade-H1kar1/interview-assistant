@@ -1,0 +1,70 @@
+import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../../src/main/core/ports'
+
+/**
+ * Deterministic test double for VoiceprintMatcherPort.
+ * Derives a 4D unit-like embedding from the mean Int16 sample value of the PCM buffer:
+ * - sampleValue ~ +1000..+3000 -> "me" voice vector [1, 0, 0, 0]
+ * - sampleValue ~ -3000..-1000 -> "interviewer" voice vector [0, 1, 0, 0]
+ * - sampleValue ~ +500 -> blended vector [0.6, 0.8, 0, 0] (cosine ~ 0.6 with "me")
+ * Custom extractors can also be injected for edge cases (null return, throw, etc.).
+ */
+export class FakeVoiceprintMatcher implements VoiceprintMatcherPort {
+  public modelStatus: VoiceprintModelStatusInfo = {
+    status: 'ready',
+    modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+  }
+
+  public extractedBuffers: Buffer[] = []
+  public customExtractor?: (pcm: Buffer) => Float32Array | null
+
+  getModelStatus(): VoiceprintModelStatusInfo {
+    return { ...this.modelStatus }
+  }
+
+  extractEmbedding(pcm16kMono: Buffer): Float32Array | null {
+    this.extractedBuffers.push(Buffer.from(pcm16kMono))
+    if (this.modelStatus.status !== 'ready') {
+      return null
+    }
+    if (this.customExtractor) {
+      return this.customExtractor(pcm16kMono)
+    }
+    if (pcm16kMono.length < 2) {
+      return null
+    }
+
+    const sampleCount = Math.floor(pcm16kMono.length / 2)
+    let sum = 0
+    for (let i = 0; i < sampleCount; i += 1) {
+      sum += pcm16kMono.readInt16LE(i * 2)
+    }
+    const mean = sum / sampleCount
+
+    if (mean >= 1000) {
+      return new Float32Array([1, 0, 0, 0])
+    }
+    if (mean <= -1000) {
+      return new Float32Array([0, 1, 0, 0])
+    }
+    if (mean >= 400 && mean < 1000) {
+      return new Float32Array([0.6, 0.8, 0, 0])
+    }
+    return new Float32Array([0.2, 0.98, 0, 0])
+  }
+
+  async importModelFile(sourceFilePath: string): Promise<VoiceprintModelStatusInfo> {
+    this.modelStatus = {
+      status: 'ready',
+      modelPath: sourceFilePath
+    }
+    return this.getModelStatus()
+  }
+
+  async downloadModel(): Promise<VoiceprintModelStatusInfo> {
+    this.modelStatus = {
+      status: 'ready',
+      modelPath: '/fake/models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+    }
+    return this.getModelStatus()
+  }
+}

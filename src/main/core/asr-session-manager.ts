@@ -29,6 +29,7 @@ export interface AsrSessionManagerDeps {
   getAsrProvider: () => AsrProviderPort | undefined
   resolveAsrConfig: () => AsrResolvedConfig
   persistFinalSegment: (input: PersistTranscriptInput) => TranscriptSegment
+  attributeMicSegment?: (pcmSlice: Buffer, startMs: number, endMs: number) => Speaker
   clock: Clock
 }
 
@@ -135,6 +136,9 @@ export class AsrSessionManager {
     const config = this.deps.resolveAsrConfig()
     for (const channel of desired) {
       if (!this.activeStreams.has(channel)) {
+        if (channel === 'mic') {
+          this.micRingBuffer.clear()
+        }
         try {
           await this.openChannel(provider, config, channel)
         } catch (err) {
@@ -216,7 +220,7 @@ export class AsrSessionManager {
     const text = event.text.trim()
     if (!text) return
 
-    const speaker = resolveChannelSpeaker(this.captureMode, channel)
+    let speaker = resolveChannelSpeaker(this.captureMode, channel)
 
     if (!event.isFinal) {
       this.emit({
@@ -229,6 +233,16 @@ export class AsrSessionManager {
         endMs: event.endMs
       })
       return
+    }
+
+    if (this.captureMode === 'mic' && channel === 'mic' && this.deps.attributeMicSegment) {
+      const range = this.micRingBuffer.getAvailableRangeMs()
+      if (event.startMs >= range.startMs && event.endMs <= range.endMs) {
+        const pcmSlice = this.micRingBuffer.sliceByMs(event.startMs, event.endMs)
+        speaker = this.deps.attributeMicSegment(pcmSlice, event.startMs, event.endMs)
+      } else {
+        speaker = 'unknown'
+      }
     }
 
     const nowMs = this.deps.clock.now().getTime()

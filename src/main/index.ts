@@ -27,6 +27,7 @@ import { ElectronDesktopHost } from './adapters/electron-desktop-host'
 import { LocalDocumentParser } from './adapters/local-document-parser'
 import { OpenAiLlmClient } from './adapters/openai-llm-client'
 import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
+import { SherpaOnnxVoiceprintMatcher } from './adapters/sherpa-voiceprint-matcher'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
 
 let core: ApplicationCore | null = null
@@ -227,6 +228,24 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.KB_DOCS_DELETE, (_event, id: string) =>
     appCore.deleteKnowledgeDocument(id)
   )
+  ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE, () =>
+    desktopHost.pickVoiceprintModelFile()
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_GET_PROFILE, () => appCore.getVoiceprintProfile())
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_ENROLL, (_event, pcmData: Uint8Array) =>
+    appCore.enrollVoiceprint(pcmData)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DELETE, () => appCore.deleteVoiceprint())
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD, (_event, threshold: number) =>
+    appCore.updateVoiceprintThreshold(threshold)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_VERIFY, (_event, pcmData: Uint8Array) =>
+    appCore.verifyVoiceprint(pcmData)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_IMPORT_MODEL, (_event, filePath: string) =>
+    appCore.importVoiceprintModel(filePath)
+  )
+  ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL, () => appCore.downloadVoiceprintModel())
 }
 
 function createFloatingWindow(options: {
@@ -339,11 +358,14 @@ app.whenReady().then(() => {
   desktopHost.setFloatingWindowFactory(createFloatingWindow)
 
   const dbPath = join(app.getPath('userData'), 'interview-assist.db')
+  const voiceprintMatcher = new SherpaOnnxVoiceprintMatcher({
+    modelsDir: join(app.getPath('userData'), 'models', 'voiceprint')
+  })
   const isDevMode = Boolean(process.env['ELECTRON_RENDERER_URL'])
   core = createApplicationCore({
     dbPath,
     llmDebugLogDir: isDevMode ? join(process.cwd(), 'logs', 'llm') : undefined,
-    ports: { desktopHost, llmClient, asrProvider, documentParser }
+    ports: { desktopHost, llmClient, asrProvider, documentParser, voiceprintMatcher }
   })
 
   registerIpcHandlers(core)

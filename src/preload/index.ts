@@ -123,7 +123,19 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, kbId, filePath),
   updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
-  deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id)
+  deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),
+  pickVoiceprintModelFile: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE),
+  getVoiceprintProfile: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_GET_PROFILE),
+  enrollVoiceprint: (pcmData: Uint8Array) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_ENROLL, pcmData),
+  deleteVoiceprint: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DELETE),
+  updateVoiceprintThreshold: (threshold: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_UPDATE_THRESHOLD, threshold),
+  verifyVoiceprint: (pcmData: Uint8Array) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_VERIFY, pcmData),
+  importVoiceprintModel: (filePath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_IMPORT_MODEL, filePath),
+  downloadVoiceprintModel: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_MODEL)
 }
 
 contextBridge.exposeInMainWorld('interviewAssist', interviewAssistApi)

@@ -593,3 +593,50 @@ export type TranscriptStreamEvent =
       channel?: AudioChannel
       message: string
     }
+
+export const VOICEPRINT_MODEL_FILE_NAME = '3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+export const VOICEPRINT_SAMPLE_RATE = 16_000
+export const VOICEPRINT_BYTES_PER_SAMPLE = 2
+export const VOICEPRINT_PCM_BYTES_PER_MS = (VOICEPRINT_SAMPLE_RATE * VOICEPRINT_BYTES_PER_SAMPLE) / 1000
+export const VOICEPRINT_MIN_SEGMENT_MS = 1200
+export const VOICEPRINT_ENROLL_MIN_MS = 8000
+export const VOICEPRINT_ENROLL_TARGET_MS = 10000
+export const MIN_VOICEPRINT_THRESHOLD = 0.3
+export const MAX_VOICEPRINT_THRESHOLD = 0.85
+export const DEFAULT_VOICEPRINT_THRESHOLD = 0.55
+
+export const VoiceprintModelStatusSchema = z.enum(['ready', 'missing', 'unavailable'])
+export type VoiceprintModelStatus = z.infer<typeof VoiceprintModelStatusSchema>
+
+export interface VoiceprintProfileSummary {
+  enrolled: boolean
+  name: string
+  threshold: number
+  embeddingDim: number
+  updatedAt: string | null
+  modelStatus: VoiceprintModelStatus
+  modelPath: string
+  modelError?: string
+}
+
+export const DEFAULT_VOICEPRINT_PROFILE_SUMMARY: VoiceprintProfileSummary = {
+  enrolled: false,
+  name: '我的声纹模板',
+  threshold: DEFAULT_VOICEPRINT_THRESHOLD,
+  embeddingDim: 0,
+  updatedAt: null,
+  modelStatus: 'missing',
+  modelPath: ''
+}
+
+export interface VoiceprintMatchResult {
+  similarity: number
+  matched: boolean
+  threshold: number
+  durationMs: number
+}
+
+export const UpdateVoiceprintThresholdInputSchema = z.object({
+  threshold: z.number().min(MIN_VOICEPRINT_THRESHOLD).max(MAX_VOICEPRINT_THRESHOLD)
+})
+export type UpdateVoiceprintThresholdInput = z.infer<typeof UpdateVoiceprintThresholdInputSchema>
