@@ -216,7 +216,6 @@ function createFloatingWindow(options: {
     minWidth: 440,
     minHeight: 180,
     frame: false,
-    titleBarStyle: 'hidden',
     thickFrame: false,
     transparent: true,
     resizable: true,
@@ -240,6 +239,9 @@ function createFloatingWindow(options: {
 
   window.setMenu(null)
   window.setMenuBarVisibility(false)
+  window.on('page-title-updated', (event) => {
+    event.preventDefault()
+  })
   window.setContentProtection(options.contentProtectionEnabled)
   window.setAlwaysOnTop(true, 'screen-saver')
 

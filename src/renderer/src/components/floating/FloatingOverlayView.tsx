@@ -150,8 +150,8 @@ function FloatingQaBody({
       >
         <div ref={answerContentRef} className="space-y-4">
           {hasBrief && (
-            <div className="rounded-lg border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3">
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--accent)]">
+            <div className="rounded-lg border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3">
+              <div className="mb-1.5 text-xs font-semibold text-[var(--accent)]">
                 精简要点
               </div>
               <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
@@ -349,59 +349,62 @@ export function FloatingOverlayView({
   return (
     <div
       style={{ opacity: settings.floatingOpacity }}
-      className="flex h-full w-full flex-col gap-2.5 bg-transparent px-4 py-2 text-[var(--text-primary)]"
+      className="flex h-full w-full flex-col gap-2.5 bg-transparent p-2 text-[var(--text-primary)]"
     >
-      {/* Centered Floating Pill Top Bar */}
+      {/* Full-Width Floating Pill Top Bar */}
       <header
         ref={headerRef}
-        className="app-drag-region mx-auto flex max-w-full shrink-0 items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 [box-shadow:var(--shadow-floating)]"
+        className="app-drag-region flex h-11 w-full shrink-0 items-center justify-between gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5"
       >
-        <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+        {/* Left Group: Drag Grip, Live Status, Divider, Question Counter */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
 
-        <button
-          type="button"
-          disabled={!session || !isActive || togglingCapture || (!asrReady && !isCapturingThisSession)}
-          onClick={() => void handleToggleCapture()}
-          title={
-            isCapturingThisSession
-              ? '停止监听'
-              : asrReady
-                ? '开始监听'
-                : '请先在设置中配置语音识别密钥'
-          }
-          className="app-no-drag inline-flex shrink-0 items-center gap-1.5 text-xs font-medium transition-opacity hover:opacity-80 disabled:opacity-45 cursor-pointer"
-        >
-          {togglingCapture ? (
-            <Loader2 className="h-3 w-3 animate-spin text-[var(--status-active-text)]" />
-          ) : (
+          <button
+            type="button"
+            disabled={!session || !isActive || togglingCapture || (!asrReady && !isCapturingThisSession)}
+            onClick={() => void handleToggleCapture()}
+            title={
+              isCapturingThisSession
+                ? '停止监听'
+                : asrReady
+                  ? '开始监听'
+                  : '请先在设置中配置语音识别'
+            }
+            className="app-no-drag inline-flex shrink-0 items-center gap-1.5 text-xs font-medium transition-opacity hover:opacity-80 disabled:opacity-45 cursor-pointer"
+          >
+            {togglingCapture ? (
+              <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
+            ) : (
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full',
+                  isCapturingThisSession
+                    ? 'bg-[var(--accent)] animate-pulse'
+                    : 'bg-[var(--text-muted)]/60'
+                )}
+              />
+            )}
             <span
               className={cn(
-                'h-2 w-2 rounded-full',
                 isCapturingThisSession
-                  ? 'bg-[var(--status-active-text)] animate-pulse'
-                  : 'bg-[var(--text-muted)]/60'
+                  ? 'text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)]'
               )}
-            />
-          )}
-          <span
-            className={cn(
-              isCapturingThisSession
-                ? 'text-[var(--status-active-text)]'
-                : 'text-[var(--text-secondary)]'
-            )}
-          >
-            {isCapturingThisSession ? '监听中' : '开始监听'}
+            >
+              {isCapturingThisSession ? '监听中' : '开始监听'}
+            </span>
+          </button>
+
+          <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+          <span className="truncate text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+            {questionCounterLabel}
           </span>
-        </button>
+        </div>
 
-        <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
-
-        <span className="shrink-0 text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-          {questionCounterLabel}
-        </span>
-
-        {/* Compact Utility Actions */}
-        <div className="app-no-drag flex shrink-0 items-center gap-0.5">
+        {/* Right Group: Compact Utility Icons + Main Window & End Session */}
+        <div className="app-no-drag flex shrink-0 items-center gap-1">
           <SimpleTooltip
             label="手动快答"
             shortcut={settings.shortcuts.quickAnswer || undefined}
@@ -417,7 +420,7 @@ export function FloatingOverlayView({
               }
               onClick={() => void handleQuickAnswer()}
               aria-label="手动快答"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
             >
               <Zap className="h-3.5 w-3.5" />
             </button>
@@ -434,7 +437,7 @@ export function FloatingOverlayView({
               }
               onClick={() => void handleScreenshotQa()}
               aria-label="截屏提问"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
             >
               {capturingScreenshot ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -460,7 +463,7 @@ export function FloatingOverlayView({
               }
               aria-label="切换共享屏幕隐身"
               className={cn(
-                'inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors duration-[120ms] cursor-pointer',
+                'inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors duration-[120ms] cursor-pointer',
                 settings.contentProtectionEnabled
                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
@@ -480,7 +483,7 @@ export function FloatingOverlayView({
                 <button
                   type="button"
                   aria-label="调节窗口透明度"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                 </button>
@@ -506,12 +509,9 @@ export function FloatingOverlayView({
               </div>
             </PopoverContent>
           </Popover>
-        </div>
 
-        <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+          <span className="mx-1 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
 
-        {/* Return to Main Window & End Session Actions */}
-        <div className="app-no-drag flex shrink-0 items-center gap-1">
           <SimpleTooltip
             label="返回主窗口"
             shortcut={settings.shortcuts.toggleFloating || undefined}
@@ -519,9 +519,9 @@ export function FloatingOverlayView({
             <button
               type="button"
               onClick={() => void onReturnToMain()}
-              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
             >
-              <AppWindow className="h-3 w-3" />
+              <AppWindow className="h-3.5 w-3.5" />
               <span>主窗口</span>
             </button>
           </SimpleTooltip>
@@ -532,9 +532,9 @@ export function FloatingOverlayView({
               disabled={busy}
               onClick={() => void onEndSession(session.id)}
               title="结束面试并回到主窗口复盘"
-              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[var(--danger-soft)] disabled:opacity-40 cursor-pointer"
+              className="inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[var(--danger-soft)] disabled:opacity-40 cursor-pointer"
             >
-              <span className="h-1.5 w-1.5 rounded-[2px] bg-current" />
+              <span className="h-2 w-2 rounded-[2px] bg-current" />
               <span>结束</span>
             </button>
           )}
@@ -543,7 +543,7 @@ export function FloatingOverlayView({
 
       {/* Main Floating Answer Card */}
       <div className="relative flex min-h-0 flex-1">
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] [box-shadow:var(--shadow-floating)]">
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]">
           <div ref={bannersRef} className="shrink-0">
             {error && (
               <div

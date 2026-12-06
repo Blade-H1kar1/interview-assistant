@@ -736,7 +736,7 @@ export function SessionWorkbenchView({
 
                 {/* Brief Answer Callout */}
                 {displayQa.briefAnswer ? (
-                  <div className="rounded-lg border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3.5">
+                  <div className="rounded-lg border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3.5">
                     <div className="mb-2 text-[11px] font-medium text-[var(--accent)]">
                       精简要点
                     </div>
