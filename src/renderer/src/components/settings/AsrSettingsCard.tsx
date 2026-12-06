@@ -130,14 +130,14 @@ export function AsrSettingsCard({
     provider === 'tencent' ? asrConfig.tencent.secretKeyMask : asrConfig.dashscope.apiKeyMask
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            实时语音识别配置（ASR）
+          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
+            实时语音识别（ASR）
           </h2>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            支持腾讯云实时语音识别与阿里云百炼 DashScope 实时语音识别自由切换，密钥本地加密存储
+            支持腾讯云与阿里云百炼 DashScope 实时语音识别，密钥本机加密存储
           </p>
         </div>
         {currentHasSecret ? (

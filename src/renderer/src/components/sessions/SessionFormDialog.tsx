@@ -88,9 +88,9 @@ export function SessionFormDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[88vh] max-w-xl overflow-y-auto">
-        <DialogTitle>{mode === 'create' ? '新建面试会话' : '编辑面试会话'}</DialogTitle>
+        <DialogTitle>{mode === 'create' ? '新建面试会话' : '编辑岗位上下文'}</DialogTitle>
         <DialogDescription>
-          岗位上下文、关联简历与挂载知识库均可留空；配置后将在面试问答时自动注入背景参考
+          岗位上下文、关联简历与挂载知识库均可留空，配置后将自动注入答题参考
         </DialogDescription>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
@@ -155,10 +155,10 @@ export function SessionFormDialog({
                   type="button"
                   onClick={() => setCaptureMode(option.id)}
                   className={cn(
-                    'rounded-lg border px-3 py-2 text-left transition-colors cursor-pointer',
+                    'rounded-md border px-3 py-2 text-left transition-colors duration-150 cursor-pointer',
                     captureMode === option.id
                       ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
                   )}
                 >
                   <div className="text-xs font-semibold text-[var(--text-primary)]">
@@ -193,7 +193,7 @@ export function SessionFormDialog({
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    className="flex h-9 w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-left text-xs text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    className="flex h-8 w-full items-center justify-between rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-left text-xs text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] cursor-pointer"
                   >
                     <span className={cn(!selectedResume && 'text-[var(--text-muted)]')}>
                       {selectedResume
@@ -289,13 +289,14 @@ export function SessionFormDialog({
             <Button
               type="button"
               variant="secondary"
+              size="sm"
               disabled={submitting}
               onClick={() => onOpenChange(false)}
             >
               取消
             </Button>
-            <Button type="submit" variant="primary" disabled={submitting}>
-              {mode === 'create' ? '创建并进入面试' : '保存修改'}
+            <Button type="submit" variant="primary" size="sm" disabled={submitting}>
+              {mode === 'create' ? '创建并开始' : '保存'}
             </Button>
           </div>
         </form>

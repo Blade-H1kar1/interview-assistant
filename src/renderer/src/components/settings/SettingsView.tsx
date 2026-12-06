@@ -112,24 +112,28 @@ export function SettingsView({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-5">
-        <h1 className="text-lg font-semibold text-[var(--text-primary)]">设置</h1>
-        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-          所有偏好与加密密钥均仅保存在本机，无需登录账号
-        </p>
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-6">
+        <div className="flex min-w-0 items-baseline gap-3">
+          <h1 className="shrink-0 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            设置
+          </h1>
+          <p className="truncate text-xs text-[var(--text-muted)]">
+            偏好与加密密钥均仅保存在本机
+          </p>
+        </div>
       </header>
 
-      <main className="flex-1 overflow-y-auto px-7 py-6">
-        <div className="mx-auto max-w-2xl space-y-5">
+      <main className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto max-w-2xl space-y-4">
           {/* OpenAI-Compatible LLM Configuration */}
-          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
                   大模型配置（OpenAI 兼容）
                 </h2>
                 <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  支持 OpenAI、DeepSeek、通义千问、豆包或本地 Ollama；API Key 经 Windows 系统安全存储加密
+                  支持 OpenAI、DeepSeek、通义千问、豆包或本地 Ollama，密钥本机加密存储
                 </p>
               </div>
               {llmConfig.hasApiKey ? (
@@ -175,7 +179,7 @@ export function SettingsView({
               <div>
                 <div className="mb-1 flex items-center justify-between">
                   <label className="text-xs font-medium text-[var(--text-secondary)]">
-                    API Key（仅主进程解密使用，不回传明文）
+                    API Key
                   </label>
                   {llmConfig.hasApiKey && (
                     <button
@@ -183,15 +187,15 @@ export function SettingsView({
                       onClick={() => void handleClearApiKey()}
                       className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
                     >
-                      清除已保存密钥
+                      清除密钥
                     </button>
                   )}
                 </div>
                 <div className="relative">
-                  <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
+                  <KeyRound className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-[var(--text-muted)]" />
                   <Input
                     type="password"
-                    className="pl-9"
+                    className="pl-8"
                     value={apiKeyInput}
                     onChange={(e) => {
                       setApiKeyInput(e.target.value)
@@ -199,8 +203,8 @@ export function SettingsView({
                     }}
                     placeholder={
                       llmConfig.hasApiKey
-                        ? `已加密保存（${llmConfig.apiKeyMask}），留空则保持不变`
-                        : '输入您的 API Key'
+                        ? `已保存（${llmConfig.apiKeyMask}），留空保持不变`
+                        : '输入 API Key'
                     }
                   />
                 </div>
@@ -266,10 +270,10 @@ export function SettingsView({
           />
 
           {/* Theme */}
-          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">界面主题</h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              默认采用柔和纸白浅色阅读器风格，可一键切换为冷静暗色主题
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+            <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">界面主题</h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              深色与浅色双主题同等打磨，可随时切换
             </p>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
@@ -277,16 +281,16 @@ export function SettingsView({
                 type="button"
                 onClick={() => handleThemeChange('light')}
                 className={cn(
-                  'flex items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors cursor-pointer',
+                  'flex items-center gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors duration-150 cursor-pointer',
                   settings.theme === 'light'
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
                 )}
               >
                 <Sun className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                 <div>
-                  <div className="text-sm font-medium text-[var(--text-primary)]">清爽浅色</div>
-                  <div className="text-xs text-[var(--text-secondary)]">柔和纸白 + 沉稳墨蓝</div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">浅色</div>
+                  <div className="text-xs text-[var(--text-secondary)]">纯净冷灰 + 冷静钴蓝</div>
                 </div>
               </button>
 
@@ -294,40 +298,40 @@ export function SettingsView({
                 type="button"
                 onClick={() => handleThemeChange('dark')}
                 className={cn(
-                  'flex items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors cursor-pointer',
+                  'flex items-center gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors duration-150 cursor-pointer',
                   settings.theme === 'dark'
                     ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
                 )}
               >
                 <Moon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                 <div>
-                  <div className="text-sm font-medium text-[var(--text-primary)]">冷静暗色</div>
-                  <div className="text-xs text-[var(--text-secondary)]">低眩光深岩灰阅读背景</div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">深色</div>
+                  <div className="text-xs text-[var(--text-secondary)]">深邃炭灰 + 精细高对比</div>
                 </div>
               </button>
             </div>
           </section>
 
           {/* Window Privacy */}
-          <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-            <h2 className="text-sm font-semibold text-[var(--text-primary)]">桌面隐身与窗口</h2>
-            <p className="mt-1 text-xs text-[var(--text-secondary)]">
-              控制 Windows 防共享屏幕保护与窗口置顶状态，也可在左下角快捷栏随时切换
+          <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+            <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">窗口与隐私</h2>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              控制共享屏幕隐身、窗口置顶与悬浮模式透明度
             </p>
 
             <div className="mt-4 divide-y divide-[var(--border-subtle)]">
               <div className="flex items-center justify-between gap-4 py-3 first:pt-0">
                 <div>
-                  <div className="text-sm font-medium text-[var(--text-primary)]">
-                    防共享屏幕与截图自动隐身
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                    共享屏幕隐身
                   </div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                    默认开启，开启后本机可见，但在共享屏幕和第三方截图中对外部不可见
+                    开启后仅本机可见，在共享屏幕和第三方截图中对外部隐藏
                   </div>
                 </div>
                 <Switch
-                  aria-label="防共享屏幕与截图自动隐身"
+                  aria-label="共享屏幕隐身"
                   checked={settings.contentProtectionEnabled}
                   onCheckedChange={(checked) =>
                     void onUpdateSettings({ contentProtectionEnabled: checked })
@@ -337,9 +341,9 @@ export function SettingsView({
 
               <div className="flex items-center justify-between gap-4 py-3">
                 <div>
-                  <div className="text-sm font-medium text-[var(--text-primary)]">窗口置顶</div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">窗口置顶</div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                    将主窗口保持在其他应用窗口之上，便于面试时快速扫读
+                    将主窗口保持在其他应用之上，便于面试时随时扫读
                   </div>
                 </div>
                 <Switch
@@ -352,14 +356,14 @@ export function SettingsView({
               <div className="py-3 last:pb-0">
                 <div className="flex items-center justify-between gap-4">
                   <div>
-                    <div className="text-sm font-medium text-[var(--text-primary)]">
-                      悬浮模式窗口透明度
+                    <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                      悬浮模式透明度
                     </div>
                     <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      调节悬浮模式窗口的不透明度并自动记住，也可在悬浮窗顶部快捷栏实时微调
+                      调节悬浮窗不透明度并自动保存，也可在悬浮条随时微调
                     </div>
                   </div>
-                  <span className="shrink-0 font-mono text-xs font-medium text-[var(--text-primary)]">
+                  <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-[var(--text-primary)]">
                     {Math.round(settings.floatingOpacity * 100)}%
                   </span>
                 </div>

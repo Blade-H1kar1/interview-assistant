@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import {
+  AudioLines,
   BookOpen,
   EyeOff,
   FileText,
@@ -39,14 +40,21 @@ export function AppSidebar({
 }: AppSidebarProps): React.JSX.Element {
   return (
     <aside className="flex h-full w-52 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-      <div className="px-4 py-5">
-        <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
-          Interview Assist
+      <div className="flex h-14 items-center gap-2.5 px-3.5">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft)] text-[var(--accent)]">
+          <AudioLines className="h-3.5 w-3.5" />
         </div>
-        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">本地实时面试辅助</div>
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-semibold leading-tight tracking-tight text-[var(--text-primary)]">
+            Interview Assist
+          </div>
+          <div className="mt-0.5 truncate text-[11px] leading-none text-[var(--text-muted)]">
+            实时面试辅助
+          </div>
+        </div>
       </div>
 
-      <nav className="flex-1 space-y-1 px-2.5" aria-label="主导航">
+      <nav className="flex-1 space-y-0.5 px-2.5 pt-1" aria-label="主导航">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon
           const isActive = activeNav === item.id
@@ -56,27 +64,32 @@ export function AppSidebar({
               type="button"
               onClick={() => onSelectNav(item.id)}
               className={cn(
-                'flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors cursor-pointer',
+                'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer',
                 isActive
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
               )}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon
+                className={cn(
+                  'h-4 w-4 shrink-0',
+                  isActive ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                )}
+              />
               <span>{item.label}</span>
             </button>
           )
         })}
       </nav>
 
-      <div className="space-y-2.5 border-t border-[var(--border-subtle)] px-3.5 py-3.5">
+      <div className="space-y-2.5 border-t border-[var(--border-subtle)] px-3.5 py-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
             <EyeOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-            <span>防共享屏幕隐身</span>
+            <span>共享屏幕隐身</span>
           </div>
           <Switch
-            aria-label="防共享屏幕隐身"
+            aria-label="共享屏幕隐身"
             checked={settings.contentProtectionEnabled}
             onCheckedChange={onToggleContentProtection}
           />

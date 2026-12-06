@@ -55,14 +55,14 @@ export function TriggerPolicySettingsCard({
       className={
         embedded
           ? 'border-t border-[var(--border-subtle)] pt-4'
-          : 'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'
+          : 'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'
       }
     >
-      <h2 className={embedded ? 'text-xs font-semibold text-[var(--text-primary)]' : 'text-sm font-semibold text-[var(--text-primary)]'}>
+      <h2 className={embedded ? 'text-xs font-semibold text-[var(--text-primary)]' : 'text-[13px] font-semibold text-[var(--text-primary)]'}>
         触发策略
       </h2>
-      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-        手动快答与单条转写片段「快答」始终可用；可按需独立开关或组合「触发词触发」与「停顿自动触发」
+      <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+        手动快答始终可用，可按需组合开启触发词触发与停顿自动触发
       </p>
 
       <div className="mt-4 divide-y divide-[var(--border-subtle)]">

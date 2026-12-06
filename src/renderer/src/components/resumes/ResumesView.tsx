@@ -118,50 +118,55 @@ export function ResumesView({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-5">
-        <div>
-          <h1 className="text-lg font-semibold text-[var(--text-primary)]">我的简历</h1>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            支持导入 PDF / Markdown 文件或手动粘贴文本；每场面试会话可关联 0 或 1 份简历，删改不影响历史问答记录
+      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-6">
+        <div className="flex min-w-0 items-baseline gap-3">
+          <h1 className="shrink-0 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            简历
+          </h1>
+          <p className="truncate text-xs text-[var(--text-muted)]">
+            支持导入 PDF / Markdown 或手动编辑，删改不影响历史问答记录
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <Button variant="secondary" disabled={busy} onClick={() => setCreateOpen(true)}>
-            <Plus className="h-4 w-4" />
-            <span>新建文本简历</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="secondary" size="sm" disabled={busy} onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建文本</span>
           </Button>
-          <Button variant="primary" disabled={busy} onClick={() => void handleImport()}>
-            <FileUp className="h-4 w-4" />
-            <span>导入 PDF / Markdown</span>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void handleImport()}>
+            <FileUp className="h-3.5 w-3.5" />
+            <span>导入文件</span>
           </Button>
         </div>
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left: Resume List */}
-        <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-          <div className="border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)]">
-            简历列表（{resumes.length}）
+        <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 text-xs font-semibold text-[var(--text-primary)]">
+            <span>全部简历</span>
+            <span className="text-[11px] font-normal tabular-nums text-[var(--text-muted)]">
+              {resumes.length}
+            </span>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5">
+          <div className="flex-1 overflow-y-auto p-2">
             {resumes.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无简历，点击右上角导入 PDF / Markdown 或直接粘贴纯文本创建
+              <div className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs leading-relaxed text-[var(--text-muted)]">
+                暂无简历，点击右上角导入 PDF / Markdown 或新建文本。
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 {resumes.map((resume) => {
                   const active = selectedResume?.id === resume.id
                   return (
                     <div
                       key={resume.id}
                       className={cn(
-                        'group flex items-start justify-between gap-2 rounded-lg border px-3 py-2.5 transition-colors',
+                        'group flex items-start justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors duration-150',
                         active
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)]'
+                          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
+                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
                       )}
                     >
                       <button
@@ -170,12 +175,17 @@ export function ResumesView({
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
                         <div className="flex items-center gap-1.5">
-                          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                          <FileText
+                            className={cn(
+                              'h-3.5 w-3.5 shrink-0',
+                              active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                            )}
+                          />
                           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                             {resume.title}
                           </span>
                         </div>
-                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] tabular-nums text-[var(--text-muted)]">
                           <Badge tone="neutral">{SOURCE_TYPE_LABEL[resume.sourceType]}</Badge>
                           <span>{resume.content.length} 字</span>
                         </div>
@@ -187,7 +197,7 @@ export function ResumesView({
                         title="删除简历"
                         aria-label="删除简历"
                         onClick={() => setDeletingResume(resume)}
-                        className="h-7 w-7 opacity-70 hover:opacity-100"
+                        className="h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
                       >
                         <Trash2 className="h-3.5 w-3.5 text-[var(--danger)]" />
                       </Button>
@@ -203,19 +213,17 @@ export function ResumesView({
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
           {!selectedResume ? (
             <div className="flex flex-1 items-center justify-center p-8">
-              <div className="max-w-md rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-8 text-center">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  尚未选择或创建简历
-                </h2>
-                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-                  导入 PDF 或 Markdown 后，系统会在本机提取纯文本供你核对与二次编辑；在面试会话中关联后，每次提问会自动全量注入简历背景
+              <div className="max-w-md rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">还没有简历</h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  导入 PDF / Markdown 或手动创建后，可在面试会话中关联并在提问时自动引用。
                 </p>
               </div>
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col p-6">
+            <div className="flex min-h-0 flex-1 flex-col p-5">
               <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <Input
                     value={draftTitle}
                     onChange={(e) => {
@@ -228,23 +236,23 @@ export function ResumesView({
                   <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
                     {SOURCE_TYPE_LABEL[selectedResume.sourceType]}
                   </Badge>
-                  <span className="shrink-0 whitespace-nowrap text-xs text-[var(--text-muted)]">
+                  <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-[var(--text-muted)]">
                     {draftContent.trim().length} 字
                   </span>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
                   {savedHint && (
-                    <span className="whitespace-nowrap text-xs text-[var(--success)]">
-                      已保存修改
+                    <span className="whitespace-nowrap text-xs text-[var(--status-active-text)]">
+                      已保存
                     </span>
                   )}
-                  <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+                  <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
                     <button
                       type="button"
                       onClick={() => setViewMode('preview')}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        'inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                         viewMode === 'preview'
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -257,7 +265,7 @@ export function ResumesView({
                       type="button"
                       onClick={() => setViewMode('edit')}
                       className={cn(
-                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
+                        'inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                         viewMode === 'edit'
                           ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -274,23 +282,23 @@ export function ResumesView({
                     onClick={() => void handleSaveEdit()}
                   >
                     <Save className="h-3.5 w-3.5" />
-                    <span>保存纯文本</span>
+                    <span>保存</span>
                   </Button>
                 </div>
               </div>
 
               <div className="mt-4 flex min-h-0 flex-1 flex-col">
                 <label className="mb-1.5 text-xs font-medium text-[var(--text-secondary)]">
-                  {viewMode === 'preview'
-                    ? '简历内容预览（Markdown 渲染，提问时全量注入）'
-                    : '简历纯文本内容（可直接二次编辑，提问时全量注入）'}
+                  {viewMode === 'preview' ? '内容预览' : '简历正文'}
                 </label>
                 {viewMode === 'preview' ? (
                   <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
                     {draftContent.trim() ? (
                       <MarkdownContent content={draftContent} fontSize={14} />
                     ) : (
-                      <p className="text-xs text-[var(--text-muted)]">暂无内容，点击右上角「编辑」补充简历</p>
+                      <p className="text-xs text-[var(--text-muted)]">
+                        暂无内容，切换至「编辑」补充简历。
+                      </p>
                     )}
                   </div>
                 ) : (
@@ -300,7 +308,7 @@ export function ResumesView({
                       setDraftContent(e.target.value)
                       setSavedHint(false)
                     }}
-                    placeholder="粘贴或编辑个人履历、项目经历与技术栈..."
+                    placeholder="粘贴或编辑教育背景、工作经历与核心项目…"
                     className="min-h-0 flex-1 resize-none bg-[var(--bg-surface)] font-mono text-xs leading-relaxed"
                   />
                 )}

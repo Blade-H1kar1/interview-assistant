@@ -126,13 +126,12 @@ export function App(): React.JSX.Element {
     if (!window.interviewAssist) {
       return (
         <div className="flex h-full items-center justify-center p-8 text-center">
-          <div className="max-w-md rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
+          <div className="max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              请在 Electron 桌面窗口中使用
+              请在桌面客户端中使用
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-              未检测到桌面端 Preload IPC 桥接（window.interviewAssist），请查看任务栏中已启动的
-              Interview Assist 桌面客户端窗口，而不是在普通浏览器中直接打开 localhost 页面
+              当前处于普通浏览器环境，请切换至已启动的 Interview Assist 桌面窗口使用完整功能。
             </p>
           </div>
         </div>
@@ -141,8 +140,8 @@ export function App(): React.JSX.Element {
 
     if (!initialized) {
       return (
-        <div className="flex h-full items-center justify-center text-sm text-[var(--text-muted)]">
-          正在加载本地数据…
+        <div className="flex h-full items-center justify-center text-xs text-[var(--text-muted)]">
+          正在加载…
         </div>
       )
     }

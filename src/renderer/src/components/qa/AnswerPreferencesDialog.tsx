@@ -83,14 +83,14 @@ export function AnswerPreferencesDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[86vh] max-w-2xl flex-col overflow-hidden p-0">
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-6 py-4">
+        <div className="shrink-0 border-b border-[var(--border-subtle)] px-5 py-4">
           <DialogTitle>答题设置</DialogTitle>
           <DialogDescription>
-            统一配置回答模式、回答风格、阅读字号与触发策略；所有修改即时持久化生效
+            配置回答模式、风格、阅读字号与触发策略，修改后即时生效
           </DialogDescription>
         </div>
 
-        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {/* 1. Answer Mode */}
           <section>
             <div className="mb-2 text-xs font-semibold text-[var(--text-primary)]">回答模式</div>
@@ -174,7 +174,7 @@ export function AnswerPreferencesDialog({
           <section>
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-semibold text-[var(--text-primary)]">答题区字号</span>
-              <span className="font-mono text-[var(--text-primary)]">
+              <span className="font-mono tabular-nums text-[var(--text-primary)]">
                 {settings.answerFontSize} px
               </span>
             </div>
@@ -200,7 +200,7 @@ export function AnswerPreferencesDialog({
           />
         </div>
 
-        <div className="flex shrink-0 justify-end border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-3">
+        <div className="flex shrink-0 justify-end border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
           <Button
             type="button"
             variant="primary"

@@ -66,12 +66,12 @@ export function MicDeviceSelectorCard({
   }
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[var(--text-primary)]">麦克风输入设备</h2>
+          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">麦克风输入设备</h2>
           <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            选择采集「我」通道（或单麦模式）使用的麦克风设备；切换后如正在监听将即时生效，拔出设备时自动回退至系统默认
+            选择采集「我」通道或单麦模式使用的麦克风，切换后即时生效
           </p>
         </div>
         <Button
@@ -93,7 +93,7 @@ export function MicDeviceSelectorCard({
             <button
               type="button"
               aria-label="选择麦克风输入设备"
-              className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+              className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-left text-xs text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 cursor-pointer"
             >
               <span className="flex min-w-0 items-center gap-2">
                 <Mic className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />

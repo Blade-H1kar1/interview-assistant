@@ -42,16 +42,16 @@ export function MarkdownExportPopover({
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 space-y-3 p-3.5">
         <div className="space-y-1">
-          <div className="text-xs font-semibold text-[var(--text-primary)]">导出面试复盘笔记</div>
+          <div className="text-xs font-semibold text-[var(--text-primary)]">导出复盘记录</div>
           <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            将岗位上下文、按题号整理的问答记录与参考来源导出为本地 Markdown 文件
+            将岗位上下文与问答记录导出为本地 Markdown 文件
           </p>
         </div>
 
-        <label className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-2 text-xs text-[var(--text-primary)] cursor-pointer">
-          <span>文末附带完整转写片段时间轴</span>
+        <label className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-2 text-xs text-[var(--text-primary)] cursor-pointer">
+          <span>附带完整转写片段</span>
           <Switch
-            aria-label="文末附带完整转写片段时间轴"
+            aria-label="附带完整转写片段"
             checked={includeTranscripts}
             onCheckedChange={setIncludeTranscripts}
           />

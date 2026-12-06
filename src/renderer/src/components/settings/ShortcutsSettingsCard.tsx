@@ -134,15 +134,15 @@ export function ShortcutsSettingsCard({
   }
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+          <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
             <Keyboard className="h-4 w-4 text-[var(--accent)]" />
             <span>全局快捷键</span>
           </h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            即使客户端处于后台或悬浮模式也能随时触发；点击按键框后直接按下组合键即可修改并即时生效
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            后台或悬浮模式下均可触发，点击按键框按下组合键即时生效
           </p>
         </div>
 
@@ -195,10 +195,10 @@ export function ShortcutsSettingsCard({
                     onKeyDown={(e) => handleKeyDown(item.action, e)}
                     aria-label={`${item.label}快捷键`}
                     className={cn(
-                      'min-w-[126px] rounded-lg border px-3 py-1.5 text-center font-mono text-xs transition-colors cursor-pointer',
+                      'min-w-[126px] rounded-md border px-3 py-1 text-center font-mono text-xs transition-colors duration-150 cursor-pointer',
                       isRecording
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                     )}
                   >
                     {isRecording ? '请按下组合键…' : currentValue || '未设置'}
