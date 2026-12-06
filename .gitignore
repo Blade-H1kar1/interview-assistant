@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build & Electron packaging outputs
+out/
+dist/
+release/
+*.tsbuildinfo
+
+# Local runtime data & secrets
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+!.env.example
+
+# Local downloaded ML/voiceprint models & test artifacts
+models/
+logs/
+coverage/
+test-results/
+
+# Local agent scratch specs & Stitch design previews
+.scratch/
+.stitch/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.log
+npm-debug.log*
