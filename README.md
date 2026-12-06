@@ -1,6 +1,10 @@
-# 面试助手（Interview Assistant）
+# 面试助手（Interview Assistant）— 本地实时 AI 面试辅助工具
 
-一个基于 Electron、完全跑在本机的 Windows 实时 AI 面试辅助工具。
+[![Release](https://img.shields.io/github/v/release/Blade-H1kar1/interview-assistant?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Blade-H1kar1/interview-assistant/releases/latest)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6)
+![Stack](https://img.shields.io/badge/Electron-React%20%2B%20TypeScript-47848F)
+
+一款基于 Electron、完全运行在本地的开源 **Windows 实时 AI 面试助手 / 面试辅助工具**。支持实时语音转写与双路收音、声纹说话人分离、个人简历与知识库本地检索（RAG）、截屏问算法题与架构图、防录屏隐身悬浮窗，兼容 DeepSeek、通义千问、OpenAI 及本地 Ollama。
 
 ![主工作台界面](docs/images/workbench-light.png)
 
@@ -22,14 +26,22 @@
 
 ## 快速上手
 
-> 运行环境：Windows 10 / 11（64 位）；从源码运行或打包需要 Node.js v20 / v22（推荐 v22）。
+> 运行环境：Windows 10 / 11（64 位）
+
+### 方式一：直接下载免安装版（推荐）
+
+前往 [GitHub Releases](https://github.com/Blade-H1kar1/interview-assistant/releases/latest) 下载最新的 `Interview-Assistant-v*-win-x64-portable.zip`，解压后直接运行 `Interview Assistant.exe` 即可使用，无需安装 Node.js。
+
+### 方式二：从源码运行或自行打包
+
+> 需要 Node.js v20 / v22（推荐 v22）。
 
 ```bash
 npm install
 npm run dev
 ```
 
-需要自己打免安装桌面版（输出在 `release/`）：
+自行打免安装桌面版（输出在 `release/`）：
 
 ```bash
 npm run package:win
