@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   ArrowLeft,
-  Camera,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,19 +10,16 @@ import {
   EyeOff,
   Headphones,
   Image as ImageIcon,
-  List,
   Loader2,
-  MessageSquareText,
   Mic,
   MicOff,
   PictureInPicture2,
   Pin,
   Play,
-  Radio,
+  Scan,
   Send,
   Settings,
   SlidersHorizontal,
-  Square,
   Trash2,
   X,
   Zap
@@ -55,6 +52,7 @@ import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
+import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
 import { MarkdownExportPopover } from './MarkdownExportPopover'
 
@@ -338,11 +336,11 @@ export function SessionWorkbenchView({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Compact Single-Row Workbench Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4">
         <div className="flex min-w-0 items-center gap-2">
-          <Button variant="ghost" size="sm" onClick={onBack} className="shrink-0">
+          <Button variant="ghost" size="sm" onClick={onBack} className="shrink-0 px-2">
             <ArrowLeft className="h-3.5 w-3.5" />
-            <span>返回列表</span>
+            <span>返回</span>
           </Button>
           <div className="h-4 w-px shrink-0 bg-[var(--border-subtle)]" />
           <div className="flex min-w-0 items-center gap-2">
@@ -355,176 +353,194 @@ export function SessionWorkbenchView({
               )}
               <span>{isActive ? '进行中' : '复盘态'}</span>
             </Badge>
-            <button
-              type="button"
-              disabled={!isActive || busy}
-              onClick={() => void handleToggleCaptureMode()}
-              title="切换双路模式 / 单麦模式"
-              className="inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45 cursor-pointer"
-            >
-              {session.captureMode === 'dual' ? (
-                <Headphones className="h-3 w-3" />
-              ) : (
-                <Mic className="h-3 w-3" />
-              )}
-              <span>{session.captureMode === 'dual' ? '双路模式' : '单麦模式'}</span>
-            </button>
+            <SimpleTooltip label="切换双路模式 / 单麦模式">
+              <button
+                type="button"
+                disabled={!isActive || busy}
+                onClick={() => void handleToggleCaptureMode()}
+                className="inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-[120ms] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-45 cursor-pointer"
+              >
+                {session.captureMode === 'dual' ? (
+                  <Headphones className="h-3 w-3" />
+                ) : (
+                  <Mic className="h-3 w-3" />
+                )}
+                <span>{session.captureMode === 'dual' ? '双路模式' : '单麦模式'}</span>
+              </button>
+            </SimpleTooltip>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {isActive && (
             <>
-              <Button
-                variant={isCapturingThisSession ? 'secondary' : 'primary'}
-                size="sm"
-                disabled={togglingCapture || (!asrReady && !isCapturingThisSession)}
-                title={!asrReady ? '请先在设置中配置语音识别密钥' : undefined}
-                onClick={() => void handleToggleCapture()}
+              <SimpleTooltip
+                label={!asrReady && !isCapturingThisSession ? '请先在设置中配置语音识别' : isCapturingThisSession ? '停止实时转写' : '启动实时转写'}
               >
-                {togglingCapture ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : isCapturingThisSession ? (
-                  <MicOff className="h-3.5 w-3.5 text-[var(--danger)]" />
-                ) : (
-                  <Radio className="h-3.5 w-3.5" />
-                )}
-                <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
-              </Button>
+                <Button
+                  variant={isCapturingThisSession ? 'secondary' : 'primary'}
+                  size="sm"
+                  disabled={togglingCapture || (!asrReady && !isCapturingThisSession)}
+                  onClick={() => void handleToggleCapture()}
+                  className="mr-1"
+                >
+                  {togglingCapture ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isCapturingThisSession ? (
+                    <MicOff className="h-3.5 w-3.5 text-[var(--danger)]" />
+                  ) : (
+                    <Mic className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isCapturingThisSession ? '停止监听' : '开始监听'}</span>
+                </Button>
+              </SimpleTooltip>
 
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!llmReady || Boolean(activeStreaming) || capturingScreenshot}
-                title={
-                  !llmReady
-                    ? '请先在设置中配置大模型'
-                    : `隐藏本窗并截屏提问（${settings.shortcuts.screenshotQa || '未设快捷键'}）`
-                }
-                onClick={() => void handleScreenshotQaClick()}
+              <SimpleTooltip
+                label={!llmReady ? '请先在设置中配置大模型' : '隐藏本窗并截屏提问'}
+                shortcut={llmReady ? settings.shortcuts.screenshotQa || undefined : undefined}
               >
-                {capturingScreenshot ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-                ) : (
-                  <Camera className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                )}
-                <span>截屏提问</span>
-              </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!llmReady || Boolean(activeStreaming) || capturingScreenshot}
+                  onClick={() => void handleScreenshotQaClick()}
+                >
+                  {capturingScreenshot ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                  ) : (
+                    <Scan className="h-3.5 w-3.5" />
+                  )}
+                  <span>截屏提问</span>
+                </Button>
+              </SimpleTooltip>
 
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={
-                  !llmReady ||
-                  Boolean(activeStreaming) ||
-                  (transcriptSegments.length === 0 && activeInterims.length === 0)
-                }
-                title={`基于最新未答转写片段立即解答（${settings.shortcuts.quickAnswer || '未设快捷键'}）`}
-                onClick={() => void handleManualQuickAnswer()}
+              <SimpleTooltip
+                label="基于最新未答转写片段立即解答"
+                shortcut={settings.shortcuts.quickAnswer || undefined}
               >
-                <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>手动快答</span>
-              </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={
+                    !llmReady ||
+                    Boolean(activeStreaming) ||
+                    (transcriptSegments.length === 0 && activeInterims.length === 0)
+                  }
+                  onClick={() => void handleManualQuickAnswer()}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>手动快答</span>
+                </Button>
+              </SimpleTooltip>
 
-              <Button
-                variant="secondary"
-                size="sm"
-                title={`切换悬浮模式（${settings.shortcuts.toggleFloating || '未设快捷键'}）`}
-                onClick={() => void onEnterFloatingMode(session.id)}
+              <SimpleTooltip
+                label="切换悬浮模式"
+                shortcut={settings.shortcuts.toggleFloating || undefined}
               >
-                <PictureInPicture2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                <span>悬浮模式</span>
-              </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void onEnterFloatingMode(session.id)}
+                >
+                  <PictureInPicture2 className="h-3.5 w-3.5" />
+                  <span>悬浮模式</span>
+                </Button>
+              </SimpleTooltip>
             </>
           )}
 
-          <Button variant="secondary" size="sm" onClick={() => setPrefsOpen(true)}>
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>答题设置</span>
-          </Button>
+          <div className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
-          <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+          <SimpleTooltip label="答题设置">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="答题设置"
+              onClick={() => setPrefsOpen(true)}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </Button>
+          </SimpleTooltip>
 
-          {/* Compact Desktop Privacy & Pin Toggles */}
-          <button
-            type="button"
-            onClick={() =>
-              void onUpdateSettings({
-                contentProtectionEnabled: !settings.contentProtectionEnabled
-              })
+          <SimpleTooltip
+            label={
+              settings.contentProtectionEnabled ? '共享屏幕隐身：已开启' : '共享屏幕隐身：已关闭'
             }
-            title={
-              settings.contentProtectionEnabled
-                ? '共享屏幕隐身：已开启'
-                : '共享屏幕隐身：已关闭'
-            }
-            aria-label="切换共享屏幕隐身"
-            className={cn(
-              'inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors duration-150 cursor-pointer',
-              settings.contentProtectionEnabled
-                ? 'border-[var(--status-active-text)]/30 bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-            )}
           >
-            {settings.contentProtectionEnabled ? (
-              <EyeOff className="h-3.5 w-3.5" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" />
-            )}
-          </button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="切换共享屏幕隐身"
+              aria-pressed={settings.contentProtectionEnabled}
+              onClick={() =>
+                void onUpdateSettings({
+                  contentProtectionEnabled: !settings.contentProtectionEnabled
+                })
+              }
+              className={cn(
+                settings.contentProtectionEnabled &&
+                  'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+              )}
+            >
+              {settings.contentProtectionEnabled ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </SimpleTooltip>
 
-          <button
-            type="button"
-            onClick={() => void onUpdateSettings({ alwaysOnTop: !settings.alwaysOnTop })}
-            title={settings.alwaysOnTop ? '窗口置顶：已开启' : '窗口置顶：已关闭'}
-            aria-label="切换窗口置顶"
-            className={cn(
-              'inline-flex h-7 w-7 items-center justify-center rounded-md border transition-colors duration-150 cursor-pointer',
-              settings.alwaysOnTop
-                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-            )}
-          >
-            <Pin className="h-3.5 w-3.5" />
-          </button>
+          <SimpleTooltip label={settings.alwaysOnTop ? '窗口置顶：已开启' : '窗口置顶：已关闭'}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="切换窗口置顶"
+              aria-pressed={settings.alwaysOnTop}
+              onClick={() => void onUpdateSettings({ alwaysOnTop: !settings.alwaysOnTop })}
+              className={cn(
+                settings.alwaysOnTop &&
+                  'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+              )}
+            >
+              <Pin className="h-3.5 w-3.5" />
+            </Button>
+          </SimpleTooltip>
 
-          <div className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]" />
+          <MarkdownExportPopover
+            sessionId={session.id}
+            disabled={busy}
+            iconOnly
+            onExport={onExportSessionMarkdown}
+          />
+
+          <div className="mx-1 h-4 w-px bg-[var(--border-subtle)]" />
 
           {isActive ? (
             <Button
-              variant="secondary"
+              variant="ghost-danger"
               size="sm"
               disabled={busy}
               onClick={() => void onEndSession(session.id)}
             >
-              <Square className="h-3 w-3 text-[var(--danger)]" />
               <span>结束面试</span>
             </Button>
           ) : (
-            <>
-              <MarkdownExportPopover
-                sessionId={session.id}
-                disabled={busy}
-                onExport={onExportSessionMarkdown}
-              />
-
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={busy}
-                onClick={() => void onResumeSession(session.id)}
-              >
-                <Play className="h-3.5 w-3.5" />
-                <span>继续面试</span>
-              </Button>
-            </>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void onResumeSession(session.id)}
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>继续面试</span>
+            </Button>
           )}
         </div>
       </header>
 
       {/* Read-only Job Context & Linked Materials Summary Strip */}
       {contextItems.length > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-1.5 text-[11px] text-[var(--text-secondary)]">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-1.5 text-[11px] text-[var(--text-secondary)]">
           {contextItems.map((item, idx) => (
             <React.Fragment key={item}>
               {idx > 0 && <span className="text-[var(--text-muted)]">·</span>}
@@ -539,53 +555,55 @@ export function SessionWorkbenchView({
         {/* Column 1 (Left): Question List */}
         <aside
           aria-label="问题列"
-          className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+          className="flex w-56 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
         >
-          <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <List className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>问题列</span>
-            </div>
+          <div className="flex h-10 shrink-0 items-center justify-between px-3.5">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">问题列</span>
             <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
               共 {totalCount} 题
             </span>
           </div>
 
-          <div ref={questionListScrollRef} className="flex-1 overflow-y-auto p-2">
+          <div ref={questionListScrollRef} className="flex-1 overflow-y-auto px-2 pb-3">
             {qaRecords.length === 0 && !activeStreaming ? (
-              <div className="rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs leading-relaxed text-[var(--text-muted)]">
-                暂无问答记录，触发提问后将在此按序展示。
+              <div className="px-2 py-4 text-xs leading-relaxed text-[var(--text-muted)]">
+                暂无问答记录，触发提问后将在此按序展示
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {qaRecords.map((record, index) => {
                   const selected = !showingStreaming && index === safeSelectedIndex
                   return (
                     <div
                       key={record.id}
                       className={cn(
-                        'group flex items-start gap-1.5 rounded-md border px-2.5 py-2 transition-colors duration-150',
+                        'group flex items-start gap-2 rounded-md px-2.5 py-2 transition-colors duration-[120ms]',
                         selected
-                          ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)]'
-                          : 'border-transparent hover:border-[var(--border-subtle)] hover:bg-[var(--bg-surface-hover)]'
+                          ? 'bg-[var(--accent-soft)]'
+                          : 'hover:bg-[var(--bg-surface-hover)]'
                       )}
                     >
                       <button
                         type="button"
                         onClick={() => setSelectedIndex(index)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
+                        className="flex min-w-0 flex-1 items-start gap-2 text-left cursor-pointer"
                       >
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              'shrink-0 text-[11px] font-semibold tabular-nums',
-                              selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-                            )}
-                          >
-                            #{record.sequenceNo}
-                          </span>
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-xs leading-snug text-[var(--text-primary)]">
+                        <span
+                          className={cn(
+                            'mt-0.5 shrink-0 font-mono text-[11px] font-medium tabular-nums',
+                            selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                          )}
+                        >
+                          #{record.sequenceNo}
+                        </span>
+                        <p
+                          className={cn(
+                            'line-clamp-3 text-xs leading-snug',
+                            selected
+                              ? 'font-medium text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]'
+                          )}
+                        >
                           {record.questionText}
                         </p>
                       </button>
@@ -598,7 +616,7 @@ export function SessionWorkbenchView({
                           e.stopPropagation()
                           void onDeleteQaRecord(session.id, record.id)
                         }}
-                        className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -607,12 +625,12 @@ export function SessionWorkbenchView({
                 })}
 
                 {activeStreaming && (
-                  <div className="rounded-md border border-dashed border-[var(--accent)]/50 bg-[var(--accent-soft)]/50 px-2.5 py-2">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold tabular-nums text-[var(--accent)]">
-                      <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                      <span>#{activeStreaming.sequenceNo}</span>
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-xs leading-snug text-[var(--text-primary)]">
+                  <div className="flex items-start gap-2 rounded-md bg-[var(--accent-soft)]/70 px-2.5 py-2">
+                    <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 font-mono text-[11px] font-medium tabular-nums text-[var(--accent)]">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      #{activeStreaming.sequenceNo}
+                    </span>
+                    <p className="line-clamp-3 text-xs font-medium leading-snug text-[var(--text-primary)]">
                       {activeStreaming.questionText}
                     </p>
                   </div>
@@ -622,98 +640,91 @@ export function SessionWorkbenchView({
           </div>
         </aside>
 
-        {/* Column 2 (Center): Focus Q&A Area */}
+        {/* Column 2 (Center): Document-Style Q&A Reading Stage */}
         <section
-          aria-label="核心答题"
+          aria-label="问答详情"
           className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
         >
-          <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <MessageSquareText className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <span>核心答题</span>
-            </div>
-
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="上一题"
-                title="上一题"
-                disabled={showingStreaming || safeSelectedIndex <= 0}
-                onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </Button>
-
-              <span className="min-w-[74px] text-center text-xs tabular-nums text-[var(--text-secondary)]">
-                {totalCount === 0
-                  ? '0 / 0 题'
-                  : showingStreaming
-                    ? `${displayQa?.sequenceNo ?? 0} / ${totalCount} 题`
-                    : `${safeSelectedIndex + 1} / ${qaRecords.length} 题`}
-              </span>
-
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="下一题"
-                title="下一题"
-                disabled={showingStreaming || safeSelectedIndex >= qaRecords.length - 1}
-                onClick={() =>
-                  setSelectedIndex((idx) => Math.min(qaRecords.length - 1, idx + 1))
-                }
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          </div>
-
           <div
             ref={answerScrollRef}
             onScroll={handleAnswerScroll}
-            className="flex-1 overflow-y-auto px-6 py-5"
+            className="flex-1 overflow-y-auto px-8 py-5"
           >
             {!displayQa ? (
-              <div className="mx-auto mt-14 max-w-md rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
-                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+              <div className="mx-auto mt-16 max-w-md text-center">
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
                   {isActive ? '等待提问触发' : '暂无问答记录'}
                 </h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
                   {isActive
                     ? '开启顶部实时监听，或在右下角输入问题与贴图，答案将在此流式输出。'
                     : '当前处于复盘态，可随时点击右上角「继续面试」恢复实时辅助。'}
                 </p>
               </div>
             ) : (
-              <article className="mx-auto max-w-3xl space-y-3.5">
-                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge tone="accent">#{displayQa.sequenceNo}</Badge>
-                      {showingStreaming && (
-                        <Badge tone="active">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          <span>生成中</span>
-                        </Badge>
-                      )}
-                    </div>
-                    {displayQa.sourceBadges.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {displayQa.sourceBadges.map((badge) => (
-                          <Badge key={badge} tone="neutral">
-                            {badge}
-                          </Badge>
-                        ))}
-                      </div>
+              <article className="mx-auto max-w-[720px] space-y-5">
+                {/* Top Meta Row: Source Citations + Compact Pagination */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {displayQa.sourceBadges.map((badge) => (
+                      <span
+                        key={badge}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)]"
+                      >
+                        <BookOpen className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                        <span>{badge}</span>
+                      </span>
+                    ))}
+                    {showingStreaming && (
+                      <Badge tone="active">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>生成中</span>
+                      </Badge>
                     )}
                   </div>
 
-                  <h2 className="mt-2.5 text-[15px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+                  <div className="ml-auto flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="上一题"
+                      disabled={showingStreaming || safeSelectedIndex <= 0}
+                      onClick={() => setSelectedIndex((idx) => Math.max(0, idx - 1))}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </Button>
+
+                    <span className="min-w-[44px] text-center text-xs tabular-nums text-[var(--text-secondary)]">
+                      {showingStreaming
+                        ? `${displayQa.sequenceNo} / ${totalCount}`
+                        : `${safeSelectedIndex + 1} / ${qaRecords.length}`}
+                    </span>
+
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="下一题"
+                      disabled={showingStreaming || safeSelectedIndex >= qaRecords.length - 1}
+                      onClick={() =>
+                        setSelectedIndex((idx) => Math.min(qaRecords.length - 1, idx + 1))
+                      }
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Question Title */}
+                <div>
+                  <h2 className="text-[18px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)]">
+                    <span className="mr-2 font-mono text-[16px] font-medium tabular-nums text-[var(--text-muted)]">
+                      #{displayQa.sequenceNo}
+                    </span>
                     {displayQa.questionText}
                   </h2>
 
                   {!showingStreaming && currentRecordImageUrl && (
-                    <div className="mt-3 overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                    <div className="mt-3 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-2">
                       <img
                         src={currentRecordImageUrl}
                         alt="提问截图"
@@ -723,11 +734,11 @@ export function SessionWorkbenchView({
                   )}
                 </div>
 
+                {/* Brief Answer Callout */}
                 {displayQa.briefAnswer ? (
-                  <div className="rounded-lg border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] p-4">
-                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent)]">
-                      <Zap className="h-3 w-3" />
-                      <span>精简要点</span>
+                  <div className="rounded-lg border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3.5">
+                    <div className="mb-2 text-[11px] font-medium text-[var(--accent)]">
+                      精简要点
                     </div>
                     <MarkdownContent
                       content={displayQa.briefAnswer}
@@ -736,10 +747,11 @@ export function SessionWorkbenchView({
                   </div>
                 ) : null}
 
+                {/* Detailed Document Prose */}
                 {(displayQa.detailedAnswer || (!displayQa.briefAnswer && displayQa.rawAnswer)) && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                  <div className="pt-0.5">
                     {displayQa.briefAnswer && (
-                      <div className="mb-2.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                      <div className="mb-2.5 text-[11px] font-medium text-[var(--text-muted)]">
                         详细展开
                       </div>
                     )}
@@ -751,9 +763,7 @@ export function SessionWorkbenchView({
                 )}
 
                 {showingStreaming && !displayQa.rawAnswer && (
-                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs text-[var(--text-muted)]">
-                    正在等待首字返回…
-                  </div>
+                  <div className="text-xs text-[var(--text-muted)]">正在等待首字返回…</div>
                 )}
               </article>
             )}
@@ -763,11 +773,10 @@ export function SessionWorkbenchView({
         {/* Column 3 (Right): Transcript Timeline + Manual Question Input */}
         <section
           aria-label="实时转写"
-          className="flex w-[32%] min-w-[290px] max-w-[380px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+          className="flex w-[30%] min-w-[280px] max-w-[360px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
         >
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-              <Mic className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+            <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
               <span>实时转写</span>
               {isCapturingThisSession && (
                 <Badge tone="active">
@@ -782,14 +791,15 @@ export function SessionWorkbenchView({
           </div>
 
           {isActive && session.captureMode === 'dual' && (
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-[11px] text-[var(--text-secondary)]">
-              <span>
-                {settings.keywordTriggerEnabled
-                  ? '转写我的发言（触发词已启用）'
-                  : '同时转写我的发言'}
-              </span>
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">转写我的发言</div>
+                {settings.keywordTriggerEnabled && (
+                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">触发词已启用</div>
+                )}
+              </div>
               <Switch
-                aria-label="同时转写我的发言"
+                aria-label="转写我的发言"
                 checked={isMicTranscriptionRequired(settings)}
                 disabled={settings.keywordTriggerEnabled}
                 onCheckedChange={(checked) => void onUpdateSettings({ transcribeMyVoice: checked })}
@@ -797,13 +807,13 @@ export function SessionWorkbenchView({
             </div>
           )}
 
-          <div ref={transcriptScrollRef} className="flex-1 overflow-y-auto p-3">
+          <div ref={transcriptScrollRef} className="flex-1 overflow-y-auto px-3.5 py-3">
             {transcriptSegments.length === 0 && activeInterims.length === 0 ? (
-              <div className="space-y-3 rounded-md border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+              <div className="space-y-3 py-4 text-xs leading-relaxed text-[var(--text-muted)]">
                 <p>
                   {isActive
-                    ? '点击顶部「开始监听」启动实时转写，转写片段将按说话人持续追加。'
-                    : '本场会话暂无转写片段，点击「继续面试」可恢复实时监听。'}
+                    ? '开始监听后，转写片段将在此按说话人显示'
+                    : '本场会话暂无转写片段，点击「继续面试」可恢复实时监听'}
                 </p>
                 {isActive && !asrReady && (
                   <Button variant="secondary" size="sm" onClick={onOpenSettings}>
@@ -813,70 +823,64 @@ export function SessionWorkbenchView({
                 )}
               </div>
             ) : (
-              <div className="space-y-2">
+              <div className="space-y-4">
                 {transcriptSegments.map((segment) => (
-                  <div
-                    key={segment.id}
-                    className="group rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 transition-colors duration-150 hover:border-[var(--border-strong)]"
-                  >
+                  <div key={segment.id} className="group">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={cn(
-                            'rounded px-1.5 py-0.5 text-[10px] font-medium leading-none',
-                            SPEAKER_BADGE_CLASS[segment.speaker]
-                          )}
-                        >
-                          {SPEAKER_LABEL[segment.speaker]}
-                        </span>
-                        <span className="tabular-nums">{formatTimestampMs(segment.startMs)}</span>
-                      </div>
+                      <span
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
+                          SPEAKER_BADGE_CLASS[segment.speaker]
+                        )}
+                      >
+                        {SPEAKER_LABEL[segment.speaker]}
+                      </span>
 
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopySegment(segment.id, segment.text)}
-                          title="复制转写片段"
-                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                        >
-                          {copiedSegmentId === segment.id ? (
-                            <>
-                              <Check className="h-3 w-3 text-[var(--status-active-text)]" />
-                              <span className="text-[var(--status-active-text)]">已复制</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>复制</span>
-                            </>
-                          )}
-                        </button>
-
-                        {isActive && (
+                        <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">
                           <button
                             type="button"
-                            disabled={!llmReady || Boolean(activeStreaming)}
-                            onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
-                            title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即解答'}
-                            className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                            onClick={() => void handleCopySegment(segment.id, segment.text)}
+                            title="复制转写片段"
+                            className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                           >
-                            <Zap className="h-3 w-3" />
-                            <span>快答</span>
+                            {copiedSegmentId === segment.id ? (
+                              <Check className="h-3 w-3 text-[var(--status-active-text)]" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
                           </button>
-                        )}
 
-                        <button
-                          type="button"
-                          title="删除转写片段"
-                          aria-label="删除转写片段"
-                          onClick={() => void onDeleteTranscriptSegment(session.id, segment.id)}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 cursor-pointer"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                          {isActive && (
+                            <button
+                              type="button"
+                              disabled={!llmReady || Boolean(activeStreaming)}
+                              onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
+                              title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即解答'}
+                              className="inline-flex h-5 items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                            >
+                              <Zap className="h-3 w-3" />
+                              <span>快答</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            title="删除转写片段"
+                            aria-label="删除转写片段"
+                            onClick={() => void onDeleteTranscriptSegment(session.id, segment.id)}
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+
+                        <span className="font-mono text-[11px] tabular-nums">
+                          {formatTimestampMs(segment.startMs)}
+                        </span>
                       </div>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-primary)]">
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-primary)]">
                       {segment.text}
                     </p>
                   </div>
@@ -885,18 +889,20 @@ export function SessionWorkbenchView({
                 {activeInterims.map((interim) => (
                   <div
                     key={`interim-${interim.channel}`}
-                    className="rounded-md border border-dashed border-[var(--accent)]/45 bg-[var(--accent-soft)]/35 p-2.5"
+                    className="rounded-md border border-dashed border-[var(--accent)]/40 bg-[var(--accent-soft)]/30 p-2.5"
                   >
                     <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                       <span
                         className={cn(
-                          'rounded px-1.5 py-0.5 text-[10px] font-medium leading-none',
+                          'rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
                           SPEAKER_BADGE_CLASS[interim.speaker]
                         )}
                       >
                         {SPEAKER_LABEL[interim.speaker]} · 识别中
                       </span>
-                      <span className="tabular-nums">{formatTimestampMs(interim.startMs)}</span>
+                      <span className="font-mono text-[11px] tabular-nums">
+                        {formatTimestampMs(interim.startMs)}
+                      </span>
                     </div>
                     <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)] italic">
                       {interim.text}
@@ -908,7 +914,7 @@ export function SessionWorkbenchView({
           </div>
 
           {/* Manual Question Input (Fixed Bottom of Right Column) */}
-          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
             {!llmReady && isActive ? (
               <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]">
                 <span>尚未配置大模型</span>

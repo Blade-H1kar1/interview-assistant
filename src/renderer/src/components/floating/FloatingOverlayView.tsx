@@ -30,6 +30,7 @@ import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Slider } from '@renderer/components/ui/slider'
+import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
 
 interface FloatingOverlayViewProps {
@@ -89,48 +90,41 @@ function FloatingQaBody({
       {/* Compact Question Header */}
       <div
         ref={questionHeaderRef}
-        className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5"
+        className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3"
       >
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[15px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
-              <span className="mr-1.5 font-mono text-[13px] tabular-nums text-[var(--accent)]">
-                #{displayQa.sequenceNo}
-              </span>
-              {displayQa.questionText}
-            </h2>
-            {showingStreaming && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                <span>生成中</span>
-              </span>
-            )}
-          </div>
-
-          {displayQa.sourceBadges.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {displayQa.sourceBadges.map((badge) => (
-                <span
-                  key={badge}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  <span>{badge}</span>
-                </span>
-              ))}
-            </div>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <h2 className="text-[14px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+            <span className="mr-1.5 font-mono text-[13px] font-medium tabular-nums text-[var(--text-muted)]">
+              #{displayQa.sequenceNo}
+            </span>
+            {displayQa.questionText}
+          </h2>
+          {displayQa.sourceBadges.map((badge) => (
+            <span
+              key={badge}
+              className="inline-flex h-5 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+              <span>{badge}</span>
+            </span>
+          ))}
+          {showingStreaming && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>生成中</span>
+            </span>
           )}
         </div>
 
         {(canPrev || canNext) && (
-          <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+          <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               aria-label="上一题"
               title="上一题"
               disabled={!canPrev}
               onClick={onPrev}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -140,7 +134,7 @@ function FloatingQaBody({
               title="下一题"
               disabled={!canNext}
               onClick={onNext}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30 cursor-pointer"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
@@ -154,12 +148,11 @@ function FloatingQaBody({
         onScroll={onScroll}
         className="floating-qa-markdown min-h-0 flex-1 overflow-y-auto px-5 py-4"
       >
-        <div ref={answerContentRef} className="space-y-3.5">
+        <div ref={answerContentRef} className="space-y-4">
           {hasBrief && (
-            <div className="rounded-lg border border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3">
-              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent)]">
-                <Zap className="h-3 w-3" />
-                <span>精简要点</span>
+            <div className="rounded-lg border-l-2 border-l-[var(--accent)] bg-[var(--bg-subtle)] px-4 py-3">
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--accent)]">
+                精简要点
               </div>
               <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
             </div>
@@ -168,7 +161,7 @@ function FloatingQaBody({
           {detailedContent && (
             <div>
               {hasBrief && (
-                <div className="mb-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                   详细展开
                 </div>
               )}
@@ -409,82 +402,90 @@ export function FloatingOverlayView({
 
         {/* Compact Utility Actions */}
         <div className="app-no-drag flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            disabled={
-              !session ||
-              !isActive ||
-              !llmReady ||
-              Boolean(activeStreaming) ||
-              (transcriptSegments.length === 0 && activeInterims.length === 0)
-            }
-            onClick={() => void handleQuickAnswer()}
-            title={`手动快答（${settings.shortcuts.quickAnswer || '未设快捷键'}）`}
-            aria-label="手动快答"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--accent)] transition-colors hover:bg-[var(--accent-soft)] disabled:opacity-35 cursor-pointer"
+          <SimpleTooltip
+            label="手动快答"
+            shortcut={settings.shortcuts.quickAnswer || undefined}
           >
-            <Zap className="h-3.5 w-3.5" />
-          </button>
+            <button
+              type="button"
+              disabled={
+                !session ||
+                !isActive ||
+                !llmReady ||
+                Boolean(activeStreaming) ||
+                (transcriptSegments.length === 0 && activeInterims.length === 0)
+              }
+              onClick={() => void handleQuickAnswer()}
+              aria-label="手动快答"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+            >
+              <Zap className="h-3.5 w-3.5" />
+            </button>
+          </SimpleTooltip>
 
-          <button
-            type="button"
-            disabled={
-              !session || !isActive || !llmReady || Boolean(activeStreaming) || capturingScreenshot
-            }
-            onClick={() => void handleScreenshotQa()}
-            title={
-              !llmReady
-                ? '请先在设置中配置大模型'
-                : `截屏提问（${settings.shortcuts.screenshotQa || '未设快捷键'}）`
-            }
-            aria-label="截屏提问"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+          <SimpleTooltip
+            label={!llmReady ? '请先在设置中配置大模型' : '截屏提问'}
+            shortcut={llmReady ? settings.shortcuts.screenshotQa || undefined : undefined}
           >
-            {capturingScreenshot ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Camera className="h-3.5 w-3.5" />
-            )}
-          </button>
+            <button
+              type="button"
+              disabled={
+                !session || !isActive || !llmReady || Boolean(activeStreaming) || capturingScreenshot
+              }
+              onClick={() => void handleScreenshotQa()}
+              aria-label="截屏提问"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+            >
+              {capturingScreenshot ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Camera className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </SimpleTooltip>
 
-          <button
-            type="button"
-            onClick={() =>
-              void onUpdateSettings({
-                contentProtectionEnabled: !settings.contentProtectionEnabled
-              })
-            }
-            title={
+          <SimpleTooltip
+            label={
               settings.contentProtectionEnabled
                 ? '共享屏幕隐身：已开启'
                 : '共享屏幕隐身：已关闭'
             }
-            aria-label="切换共享屏幕隐身"
-            className={cn(
-              'inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors cursor-pointer',
-              settings.contentProtectionEnabled
-                ? 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
-                : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
-            )}
           >
-            {settings.contentProtectionEnabled ? (
-              <EyeOff className="h-3.5 w-3.5" />
-            ) : (
-              <Eye className="h-3.5 w-3.5" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() =>
+                void onUpdateSettings({
+                  contentProtectionEnabled: !settings.contentProtectionEnabled
+                })
+              }
+              aria-label="切换共享屏幕隐身"
+              className={cn(
+                'inline-flex h-6 w-6 items-center justify-center rounded-full transition-colors duration-[120ms] cursor-pointer',
+                settings.contentProtectionEnabled
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+              )}
+            >
+              {settings.contentProtectionEnabled ? (
+                <EyeOff className="h-3.5 w-3.5" />
+              ) : (
+                <Eye className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </SimpleTooltip>
 
           <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                title={`窗口透明度（${opacityPercent}%）`}
-                aria-label="调节窗口透明度"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              </button>
-            </PopoverTrigger>
+            <SimpleTooltip label={`窗口透明度 ${opacityPercent}%`}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="调节窗口透明度"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </PopoverTrigger>
+            </SimpleTooltip>
             <PopoverContent align="end" className="w-52 p-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--text-primary)]">窗口透明度</span>
@@ -510,16 +511,20 @@ export function FloatingOverlayView({
         <span className="h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
 
         {/* Return to Main Window & End Session Actions */}
-        <div className="app-no-drag flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void onReturnToMain()}
-            title={`返回主窗口（${settings.shortcuts.toggleFloating || '未设快捷键'}）`}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+        <div className="app-no-drag flex shrink-0 items-center gap-1">
+          <SimpleTooltip
+            label="返回主窗口"
+            shortcut={settings.shortcuts.toggleFloating || undefined}
           >
-            <AppWindow className="h-3 w-3 text-[var(--text-secondary)]" />
-            <span>主窗口</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void onReturnToMain()}
+              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <AppWindow className="h-3 w-3" />
+              <span>主窗口</span>
+            </button>
+          </SimpleTooltip>
 
           {session && isActive && (
             <button
@@ -527,7 +532,7 @@ export function FloatingOverlayView({
               disabled={busy}
               onClick={() => void onEndSession(session.id)}
               title="结束面试并回到主窗口复盘"
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--danger-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--danger)] transition-opacity hover:opacity-85 disabled:opacity-40 cursor-pointer"
+              className="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs font-medium text-[var(--danger)] transition-colors duration-[120ms] hover:bg-[var(--danger-soft)] disabled:opacity-40 cursor-pointer"
             >
               <span className="h-1.5 w-1.5 rounded-[2px] bg-current" />
               <span>结束</span>

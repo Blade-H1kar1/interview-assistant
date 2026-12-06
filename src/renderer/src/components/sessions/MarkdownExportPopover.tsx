@@ -4,16 +4,19 @@ import type { ExportSessionMarkdownInput, ExportSessionMarkdownResult } from '@s
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Switch } from '@renderer/components/ui/switch'
+import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 
 interface MarkdownExportPopoverProps {
   sessionId: string
   disabled?: boolean
+  iconOnly?: boolean
   onExport: (input: ExportSessionMarkdownInput) => Promise<ExportSessionMarkdownResult | null>
 }
 
 export function MarkdownExportPopover({
   sessionId,
   disabled = false,
+  iconOnly = false,
   onExport
 }: MarkdownExportPopoverProps): React.JSX.Element {
   const [open, setOpen] = React.useState(false)
@@ -34,12 +37,31 @@ export function MarkdownExportPopover({
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="secondary" size="sm" disabled={disabled || exporting}>
-          <Download className="h-3.5 w-3.5" />
-          <span>导出 Markdown</span>
-        </Button>
-      </PopoverTrigger>
+      {iconOnly ? (
+        <SimpleTooltip label="导出复盘 Markdown" side="bottom">
+          <PopoverTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="导出复盘 Markdown"
+              disabled={disabled || exporting}
+            >
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </PopoverTrigger>
+        </SimpleTooltip>
+      ) : (
+        <PopoverTrigger asChild>
+          <Button variant="secondary" size="sm" disabled={disabled || exporting}>
+            <Download className="h-3.5 w-3.5" />
+            <span>导出 Markdown</span>
+          </Button>
+        </PopoverTrigger>
+      )}
       <PopoverContent align="end" className="w-72 space-y-3 p-3.5">
         <div className="space-y-1">
           <div className="text-xs font-semibold text-[var(--text-primary)]">导出复盘记录</div>
