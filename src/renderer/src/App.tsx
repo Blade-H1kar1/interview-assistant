@@ -300,7 +300,7 @@ export function App(): React.JSX.Element {
           onToggleAlwaysOnTop={(enabled) => void updateSettings({ alwaysOnTop: enabled })}
         />
 
-        <div className="flex min-w-0 flex-1 p-2 pl-0">
+        <div className="flex min-w-0 flex-1 p-2">
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] [box-shadow:var(--shadow-inset)]">
             {error && (
               <div

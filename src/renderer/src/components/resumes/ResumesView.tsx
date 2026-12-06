@@ -125,7 +125,7 @@ export function ResumesView({
             简历
           </h1>
           <p className="truncate text-xs text-[var(--text-muted)]">
-            支持导入 PDF / Markdown，删改不影响历史问答记录
+            导入 PDF / Markdown，删改不影响历史问答
           </p>
         </div>
 

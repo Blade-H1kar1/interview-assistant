@@ -12,6 +12,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
+import { formatSecretMask } from '@renderer/lib/format'
 
 interface AsrSettingsCardProps {
   asrConfig: AsrConfigSummary
@@ -28,10 +29,6 @@ function parseHotwordsText(raw: string): string[] {
         .filter(Boolean)
     )
   )
-}
-
-function formatSecretMask(mask: string): string {
-  return mask.replace(/\*{2,}/g, '…')
 }
 
 export function AsrSettingsCard({
@@ -292,7 +289,7 @@ export function AsrSettingsCard({
                     setDashscopeVocabId(e.target.value)
                     setSavedNotice(false)
                   }}
-                  placeholder="可选 vocabulary_id"
+                  placeholder="可选，填写百炼热词表 ID"
                 />
               </div>
             </div>

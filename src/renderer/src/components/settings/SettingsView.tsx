@@ -23,6 +23,7 @@ import { Input } from '@renderer/components/ui/input'
 import { Slider } from '@renderer/components/ui/slider'
 import { Switch } from '@renderer/components/ui/switch'
 import { cn } from '@renderer/lib/cn'
+import { formatSecretMask } from '@renderer/lib/format'
 
 interface SettingsViewProps {
   settings: AppSettings
@@ -47,10 +48,6 @@ const SETTINGS_NAV_ITEMS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'appearance', label: '外观' }
 ]
 
-function formatSecretMask(mask: string): string {
-  return mask.replace(/\*{2,}/g, '…')
-}
-
 export function SettingsView({
   settings,
   desktopWindowState,
@@ -73,6 +70,7 @@ export function SettingsView({
 
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null)
   const sectionRefs = React.useRef<Partial<Record<SettingsSectionId, HTMLDivElement | null>>>({})
+  const manualScrollUntilRef = React.useRef(0)
 
   React.useEffect(() => {
     setBaseUrl(llmConfig.baseUrl)
@@ -81,6 +79,7 @@ export function SettingsView({
 
   function scrollToSection(id: SettingsSectionId): void {
     setActiveSection(id)
+    manualScrollUntilRef.current = Date.now() + 450
     const target = sectionRefs.current[id]
     if (target) {
       target.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -88,8 +87,15 @@ export function SettingsView({
   }
 
   function handleContentScroll(): void {
+    if (Date.now() < manualScrollUntilRef.current) return
     const container = scrollContainerRef.current
     if (!container) return
+    const atBottom =
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 8
+    if (atBottom) {
+      setActiveSection(SETTINGS_NAV_ITEMS[SETTINGS_NAV_ITEMS.length - 1].id)
+      return
+    }
     const containerTop = container.getBoundingClientRect().top + 36
     let current: SettingsSectionId = 'llm'
     for (const item of SETTINGS_NAV_ITEMS) {
