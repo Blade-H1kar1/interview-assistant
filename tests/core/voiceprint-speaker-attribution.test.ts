@@ -869,4 +869,180 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
       expect(strongFlip.to).toBe('me')
     }
   })
+
+  it('prevents text bleed on live mid-utterance flips using historical interim snapshots and re-emits suffix as new speaker interim', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T14:20:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '零串字切分测试', captureMode: 'mic' })
+    const events: TranscriptStreamEvent[] = []
+    core.onTranscriptStreamEvent((e) => events.push(e))
+    await core.startAudioCapture(session.id)
+
+    // Interviewer speaks [0..2000ms]
+    core.pushAudioPcm('mic', makePcmMs(1200, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制',
+      startMs: 0,
+      endMs: 1800,
+      isFinal: false
+    })
+    core.pushAudioPcm('mic', makePcmMs(800, -2000)) // total 2000ms
+
+    // Candidate starts immediately at 2000ms; before flip confirms, ASR interim ALREADY includes candidate's opening words
+    core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    core.pushAudioPcm('mic', makePcmMs(350, 2000)) // total 2700ms
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制，好的我来回答',
+      startMs: 0,
+      endMs: 2700,
+      isFinal: false
+    })
+
+    // Next hops confirm the flip -> committed interviewer segment must NOT contain "好的我来回答",
+    // and "好的我来回答" must be immediately re-emitted as "me" interim
+    core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    core.pushAudioPcm('mic', makePcmMs(350, 2000))
+    core.pushAudioPcm('mic', makePcmMs(350, 2000))
+
+    const detailBeforeFinal = core.getSessionDetail(session.id)!
+    expect(detailBeforeFinal.transcriptSegments).toHaveLength(1)
+    expect(detailBeforeFinal.transcriptSegments[0].speaker).toBe('interviewer')
+    expect(detailBeforeFinal.transcriptSegments[0].text).toBe('请介绍一下Redis持久化机制')
+
+    const reEmittedMeInterim = events.find(
+      (e): e is Extract<TranscriptStreamEvent, { type: 'interim' }> =>
+        e.type === 'interim' && e.speaker === 'me' && e.text === '好的我来回答'
+    )
+    expect(reEmittedMeInterim).toBeDefined()
+
+    // Final arrives with full text -> tail segment contains candidate's full answer
+    asrProvider.emitTranscript('mic', {
+      text: '请介绍一下Redis持久化机制，好的我来回答RDB和AOF的区别。',
+      startMs: 0,
+      endMs: 3750,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => ({ speaker: s.speaker, text: s.text }))).toEqual([
+      { speaker: 'interviewer', text: '请介绍一下Redis持久化机制' },
+      { speaker: 'me', text: '好的我来回答RDB和AOF的区别。' }
+    ])
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('refines flip splitAtMs onto a brief inter-speaker energy valley', () => {
+    const audio = Buffer.concat([
+      makePcmMs(1600, -2000), // interviewer [0..1600]
+      makePcmMs(120, 0), // 120ms micro-pause valley centered at 1660ms
+      makePcmMs(2000, 2000) // me [1720..3720]
+    ])
+    const matcher = new FakeVoiceprintMatcher()
+    const tracker = new LiveSpeakerTracker({
+      classifyWindow: (pcm) => {
+        const emb = matcher.extractEmbedding(pcm)
+        if (!emb) return null
+        const speaker = emb[0] >= 0.5 ? 'me' : 'interviewer'
+        return { speaker, meSimilarity: emb[0], interviewerSimilarity: emb[1], confidence: 'high' }
+      },
+      windowMs: 1100,
+      hopMs: 350,
+      confirmHops: 2,
+      minSpeechMs: 600
+    })
+
+    const sliceByMs = (startMs: number, endMs: number): Buffer =>
+      audio.subarray(Math.max(0, startMs * 32), Math.min(audio.length, endMs * 32))
+
+    let flipSplitMs: number | null = null
+    for (let t = 1100; t <= 3720; t += 350) {
+      const ev = tracker.evaluate(t, sliceByMs)
+      if (ev?.type === 'flipped') {
+        flipSplitMs = ev.splitAtMs
+        break
+      }
+    }
+
+    expect(flipSplitMs).not.toBeNull()
+    expect(Math.abs(flipSplitMs! - 1660)).toBeLessThanOrEqual(80)
+  })
+
+  it('splits multi-turn (A -> B -> A) merged final segments with words and supports punctuation fallback without words', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-06T14:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, voiceprintMatcher, clock }
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '多轮切分与无词级兜底', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Multi-turn A -> B -> A merged into a single final with words:
+    // [0..2000] interviewer, [2000..4400] me, [4400..6800] interviewer
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    core.pushAudioPcm('mic', makePcmMs(2400, 2000))
+    core.pushAudioPcm('mic', makePcmMs(2400, -2000))
+
+    asrProvider.emitTranscript('mic', {
+      text: '先讲一下索引失效场景，主要有函数计算和隐式转换，那联合索引呢？',
+      startMs: 0,
+      endMs: 6800,
+      isFinal: true,
+      words: [
+        { text: '先讲一下', startMs: 0, endMs: 900 },
+        { text: '索引失效场景，', startMs: 900, endMs: 1900 },
+        { text: '主要有函数计算', startMs: 2200, endMs: 3200 },
+        { text: '和隐式转换，', startMs: 3200, endMs: 4200 },
+        { text: '那联合索引呢？', startMs: 4800, endMs: 6700 }
+      ]
+    })
+
+    // 2. Merged final WITHOUT words -> proportional split snaps cleanly to "？"
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    core.pushAudioPcm('mic', makePcmMs(2400, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '最左前缀原则是什么？就是联合索引按定义顺序匹配。',
+      startMs: 6800,
+      endMs: 11200,
+      isFinal: true
+    })
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.transcriptSegments.map((s) => ({ speaker: s.speaker, text: s.text }))).toEqual([
+      { speaker: 'interviewer', text: '先讲一下索引失效场景，' },
+      { speaker: 'me', text: '主要有函数计算和隐式转换，' },
+      { speaker: 'interviewer', text: '那联合索引呢？' },
+      { speaker: 'interviewer', text: '最左前缀原则是什么？' },
+      { speaker: 'me', text: '就是联合索引按定义顺序匹配。' }
+    ])
+
+    await core.stopAudioCapture()
+    core.close()
+  })
 })

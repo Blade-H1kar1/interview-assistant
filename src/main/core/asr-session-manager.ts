@@ -27,6 +27,10 @@ const SHORT_SEGMENT_INHERIT_MAX_STALE_MS = 2500
 const FINAL_INTERNAL_SPLIT_MIN_SPAN_MS = 2400
 const INTERNAL_SPLIT_WINDOW_MS = 1100
 const INTERNAL_SPLIT_HOP_MS = 350
+const MAX_INTERIM_SNAPSHOTS = 40
+const SNAPSHOT_TIME_TOLERANCE_MS = 150
+const PUNCTUATION_SNAP_RADIUS_CHARS = 4
+const CLAUSE_BOUNDARY_RE = /[，,。\.、！!？?；;：:\s]/u
 
 export interface PersistTranscriptInput {
   sessionId: string
@@ -46,13 +50,27 @@ export interface AsrSessionManagerDeps {
   clock: Clock
 }
 
+interface InterimSnapshotPoint {
+  endMs: number
+  rawText: string
+  words?: AsrWordTiming[]
+}
+
 interface ActiveMicUtterance {
   asrStartMs: number
   latestRawText: string
   latestEndMs: number
+  latestWords?: AsrWordTiming[]
+  interimSnapshots: InterimSnapshotPoint[]
   committedPrefixText: string
   committedEndMs: number
   committedCount: number
+}
+
+interface LiveSplitResolution {
+  committedText: string
+  committedRawPrefix: string
+  remainingText: string
 }
 
 function stripLeadingSplitPunctuation(text: string): string {
@@ -89,6 +107,115 @@ function stripCommittedPrefix(rawText: string, committedPrefix: string): string 
 
 function joinWordTimings(words: AsrWordTiming[]): string {
   return stripLeadingSplitPunctuation(words.map((w) => w.text).join(''))
+}
+
+function snapCutIndexToClauseBoundary(
+  text: string,
+  targetIndex: number,
+  minExclusive: number,
+  maxExclusive: number,
+  radius: number
+): number {
+  const clamped = Math.max(minExclusive + 1, Math.min(maxExclusive - 1, targetIndex))
+  let bestIndex = clamped
+  let bestDistance = Number.POSITIVE_INFINITY
+
+  const searchStart = Math.max(minExclusive + 1, clamped - radius)
+  const searchEnd = Math.min(maxExclusive - 1, clamped + radius)
+  for (let i = searchStart; i <= searchEnd; i += 1) {
+    const prevChar = text[i - 1]
+    if (prevChar && CLAUSE_BOUNDARY_RE.test(prevChar)) {
+      const dist = Math.abs(i - clamped)
+      if (dist < bestDistance) {
+        bestDistance = dist
+        bestIndex = i
+      }
+    }
+  }
+
+  return bestIndex
+}
+
+function resolveLiveSplitText(
+  utt: ActiveMicUtterance,
+  splitAtMs: number
+): LiveSplitResolution | null {
+  const latestRaw = utt.latestRawText.trim()
+  if (!latestRaw) return null
+
+  if (utt.latestWords && utt.latestWords.length > 0) {
+    const leftWords: AsrWordTiming[] = []
+    const rightWords: AsrWordTiming[] = []
+    for (const word of utt.latestWords) {
+      const midpointMs = (word.startMs + word.endMs) / 2
+      if (midpointMs <= splitAtMs) {
+        leftWords.push(word)
+      } else {
+        rightWords.push(word)
+      }
+    }
+    if (leftWords.length > 0) {
+      const committedRawPrefix = leftWords.map((w) => w.text).join('').trim()
+      const committedText = stripCommittedPrefix(committedRawPrefix, utt.committedPrefixText)
+      if (committedText) {
+        return {
+          committedText,
+          committedRawPrefix,
+          remainingText: joinWordTimings(rightWords)
+        }
+      }
+    }
+  }
+
+  let matchedSnapshot: InterimSnapshotPoint | null = null
+  for (let i = utt.interimSnapshots.length - 1; i >= 0; i -= 1) {
+    const snap = utt.interimSnapshots[i]
+    if (snap.endMs <= splitAtMs + SNAPSHOT_TIME_TOLERANCE_MS) {
+      const candidateCommitted = stripCommittedPrefix(snap.rawText, utt.committedPrefixText)
+      if (candidateCommitted) {
+        matchedSnapshot = snap
+        break
+      }
+    }
+  }
+
+  if (matchedSnapshot) {
+    const snapText = matchedSnapshot.rawText.trim()
+    if (snapText.length < latestRaw.length) {
+      const strippedCheck = stripCommittedPrefix(latestRaw, snapText)
+      if (strippedCheck !== latestRaw) {
+        const minExclusive = Math.max(0, utt.committedPrefixText.length)
+        const cutIndex = snapCutIndexToClauseBoundary(
+          latestRaw,
+          snapText.length,
+          minExclusive,
+          latestRaw.length,
+          PUNCTUATION_SNAP_RADIUS_CHARS
+        )
+        const committedRawPrefix = latestRaw.slice(0, cutIndex).trim()
+        const cleanedPrefix =
+          !CLAUSE_BOUNDARY_RE.test(snapText[snapText.length - 1] ?? '')
+            ? committedRawPrefix.replace(/[，,、；;：:\s]+$/u, '').trim()
+            : committedRawPrefix
+        const committedText = stripCommittedPrefix(cleanedPrefix, utt.committedPrefixText)
+        if (committedText) {
+          return {
+            committedText,
+            committedRawPrefix,
+            remainingText: stripCommittedPrefix(latestRaw, committedRawPrefix)
+          }
+        }
+      }
+    }
+  }
+
+  const fallbackCommitted = stripCommittedPrefix(latestRaw, utt.committedPrefixText)
+  if (!fallbackCommitted) return null
+  return {
+    committedText: fallbackCommitted,
+    committedRawPrefix: latestRaw,
+    remainingText: ''
+  }
 }
 
 export function resolveChannelSpeaker(captureMode: CaptureMode, channel: AudioChannel): Speaker {
@@ -331,19 +458,28 @@ export class AsrSessionManager {
 
     if (!this.activeMicUtterance) return
 
-    const remaining = stripCommittedPrefix(
-      this.activeMicUtterance.latestRawText,
-      this.activeMicUtterance.committedPrefixText
-    )
-    if (!remaining) return
+    const resolved = resolveLiveSplitText(this.activeMicUtterance, trackerEvent.splitAtMs)
+    if (!resolved) return
 
     const startMs = this.activeMicUtterance.committedEndMs
     const endMs = Math.max(startMs, trackerEvent.splitAtMs)
-    this.persistAndEmitFinal('mic', trackerEvent.from, remaining, startMs, endMs)
+    this.persistAndEmitFinal('mic', trackerEvent.from, resolved.committedText, startMs, endMs)
 
-    this.activeMicUtterance.committedPrefixText = this.activeMicUtterance.latestRawText
+    this.activeMicUtterance.committedPrefixText = resolved.committedRawPrefix
     this.activeMicUtterance.committedEndMs = endMs
     this.activeMicUtterance.committedCount += 1
+
+    if (resolved.remainingText) {
+      this.emit({
+        type: 'interim',
+        sessionId: this.activeSessionId,
+        channel: 'mic',
+        speaker: trackerEvent.to,
+        text: resolved.remainingText,
+        startMs: endMs,
+        endMs: Math.max(endMs, this.activeMicUtterance.latestEndMs)
+      })
+    }
   }
 
   private persistAndEmitFinal(
@@ -397,8 +533,8 @@ export class AsrSessionManager {
     return this.deps.attributeMicSegment(pcmSlice, startMs, clampedEndMs)
   }
 
-  private trySplitFinalWithWords(event: AsrTranscriptCallbackEvent): boolean {
-    if (!this.deps.classifyMicWindow || !event.words?.length) return false
+  private trySplitFinal(event: AsrTranscriptCallbackEvent, text: string): boolean {
+    if (!this.deps.classifyMicWindow) return false
     if (event.endMs - event.startMs < FINAL_INTERNAL_SPLIT_MIN_SPAN_MS) return false
 
     const range = this.micRingBuffer.getAvailableRangeMs()
@@ -413,7 +549,7 @@ export class AsrSessionManager {
       hopMs: INTERNAL_SPLIT_HOP_MS
     })
 
-    let flipEvent: { from: Speaker; to: Speaker; splitAtMs: number } | null = null
+    const flips: Array<{ from: Speaker; to: Speaker; splitAtMs: number }> = []
     for (
       let cursorMs = event.startMs + INTERNAL_SPLIT_WINDOW_MS;
       cursorMs <= clampedEndMs;
@@ -421,32 +557,106 @@ export class AsrSessionManager {
     ) {
       const ev = scanner.evaluate(cursorMs, (s, e) => this.micRingBuffer.sliceByMs(s, e))
       if (ev && ev.type === 'flipped') {
-        flipEvent = ev
-        break
+        const prevSplitMs = flips.length > 0 ? flips[flips.length - 1].splitAtMs : event.startMs
+        if (ev.splitAtMs > prevSplitMs) {
+          flips.push(ev)
+        }
       }
     }
 
-    if (!flipEvent) return false
+    if (flips.length === 0) return false
 
-    const leftWords: AsrWordTiming[] = []
-    const rightWords: AsrWordTiming[] = []
-    for (const word of event.words) {
-      const midpointMs = (word.startMs + word.endMs) / 2
-      if (midpointMs <= flipEvent.splitAtMs) {
-        leftWords.push(word)
-      } else {
-        rightWords.push(word)
+    const turns: Array<{ speaker: Speaker; startMs: number; endMs: number }> = []
+    let turnStartMs = event.startMs
+    for (const flip of flips) {
+      turns.push({ speaker: flip.from, startMs: turnStartMs, endMs: flip.splitAtMs })
+      turnStartMs = flip.splitAtMs
+    }
+    turns.push({
+      speaker: flips[flips.length - 1].to,
+      startMs: turnStartMs,
+      endMs: event.endMs
+    })
+
+    if (event.words && event.words.length > 0) {
+      const buckets: AsrWordTiming[][] = turns.map(() => [])
+      for (const word of event.words) {
+        const midpointMs = (word.startMs + word.endMs) / 2
+        let bucketIndex = turns.length - 1
+        for (let i = 0; i < turns.length - 1; i += 1) {
+          if (midpointMs <= turns[i].endMs) {
+            bucketIndex = i
+            break
+          }
+        }
+        buckets[bucketIndex].push(word)
       }
+
+      const resolvedTurns = turns
+        .map((turn, idx) => {
+          const words = buckets[idx]
+          const turnText = joinWordTimings(words)
+          if (!turnText || words.length === 0) return null
+          return {
+            speaker: turn.speaker,
+            text: turnText,
+            startMs: idx === 0 ? event.startMs : words[0].startMs,
+            endMs:
+              idx === turns.length - 1
+                ? event.endMs
+                : Math.max(words[0].startMs, words[words.length - 1].endMs)
+          }
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+
+      if (resolvedTurns.length < 2) return false
+      for (const turn of resolvedTurns) {
+        this.persistAndEmitFinal('mic', turn.speaker, turn.text, turn.startMs, turn.endMs)
+      }
+      return true
     }
 
-    const leftText = joinWordTimings(leftWords)
-    const rightText = joinWordTimings(rightWords)
-    if (!leftText || !rightText) return false
+    const totalSpanMs = Math.max(1, event.endMs - event.startMs)
+    const totalChars = text.length
+    if (totalChars < turns.length * 2) return false
 
-    const leftEndMs = Math.max(event.startMs, leftWords[leftWords.length - 1].endMs)
-    const rightStartMs = rightWords[0].startMs
-    this.persistAndEmitFinal('mic', flipEvent.from, leftText, event.startMs, leftEndMs)
-    this.persistAndEmitFinal('mic', flipEvent.to, rightText, rightStartMs, event.endMs)
+    const cutIndices: number[] = [0]
+    const snapRadius = Math.max(4, Math.floor(totalChars * 0.2))
+    for (let i = 0; i < turns.length - 1; i += 1) {
+      const ratio = Math.max(0, Math.min(1, (turns[i].endMs - event.startMs) / totalSpanMs))
+      const rawIndex = Math.round(ratio * totalChars)
+      const prevCut = cutIndices[cutIndices.length - 1]
+      const remainingTurns = turns.length - 1 - i
+      const maxExclusive = totalChars - remainingTurns
+      if (maxExclusive <= prevCut + 1) return false
+      const snapped = snapCutIndexToClauseBoundary(
+        text,
+        rawIndex,
+        prevCut,
+        maxExclusive,
+        snapRadius
+      )
+      cutIndices.push(snapped)
+    }
+    cutIndices.push(totalChars)
+
+    const resolvedTurns = turns
+      .map((turn, idx) => {
+        const piece = stripLeadingSplitPunctuation(text.slice(cutIndices[idx], cutIndices[idx + 1]))
+        if (!piece) return null
+        return {
+          speaker: turn.speaker,
+          text: piece,
+          startMs: turn.startMs,
+          endMs: turn.endMs
+        }
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+
+    if (resolvedTurns.length < 2) return false
+    for (const turn of resolvedTurns) {
+      this.persistAndEmitFinal('mic', turn.speaker, turn.text, turn.startMs, turn.endMs)
+    }
     return true
   }
 
@@ -459,13 +669,24 @@ export class AsrSessionManager {
           asrStartMs: event.startMs,
           latestRawText: text,
           latestEndMs: event.endMs,
+          latestWords: event.words,
+          interimSnapshots: [{ endMs: event.endMs, rawText: text, words: event.words }],
           committedPrefixText: '',
           committedEndMs: event.startMs,
           committedCount: 0
         }
       } else {
-        this.activeMicUtterance.latestRawText = text
-        this.activeMicUtterance.latestEndMs = Math.max(this.activeMicUtterance.latestEndMs, event.endMs)
+        const utt = this.activeMicUtterance
+        utt.latestRawText = text
+        utt.latestEndMs = Math.max(utt.latestEndMs, event.endMs)
+        utt.latestWords = event.words
+        const lastSnap = utt.interimSnapshots[utt.interimSnapshots.length - 1]
+        if (!lastSnap || lastSnap.rawText !== text || lastSnap.endMs !== event.endMs) {
+          utt.interimSnapshots.push({ endMs: event.endMs, rawText: text, words: event.words })
+          if (utt.interimSnapshots.length > MAX_INTERIM_SNAPSHOTS) {
+            utt.interimSnapshots.shift()
+          }
+        }
       }
 
       const displayText = stripCommittedPrefix(text, this.activeMicUtterance.committedPrefixText)
@@ -515,7 +736,7 @@ export class AsrSessionManager {
     }
 
     this.activeMicUtterance = null
-    if (this.trySplitFinalWithWords(event)) {
+    if (this.trySplitFinal(event, text)) {
       return
     }
 

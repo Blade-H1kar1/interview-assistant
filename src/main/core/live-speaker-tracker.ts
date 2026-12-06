@@ -1,5 +1,5 @@
 import type { Speaker } from '@shared/domain'
-import { hasActiveSpeech } from './pcm-vad'
+import { findEnergyValleyOffsetMs, hasActiveSpeech } from './pcm-vad'
 import type { SpeakerClassification } from './voiceprint-service'
 
 export type KnownSpeaker = 'me' | 'interviewer'
@@ -33,6 +33,7 @@ const DEFAULT_WINDOW_MS = 1100
 const DEFAULT_HOP_MS = 350
 const DEFAULT_CONFIRM_HOPS = 2
 const DEFAULT_MIN_SPEECH_MS = 600
+const VALLEY_SEARCH_RADIUS_MS = 350
 
 export class LiveSpeakerTracker {
   private readonly classifyWindow: LiveSpeakerTrackerOptions['classifyWindow']
@@ -97,7 +98,22 @@ export class LiveSpeakerTracker {
       return null
     }
 
-    return this.advance(classification.speaker, classification.confidence, totalDurationMs)
+    const event = this.advance(classification.speaker, classification.confidence, totalDurationMs)
+    if (event && event.type === 'flipped') {
+      const searchStart = Math.max(0, event.splitAtMs - VALLEY_SEARCH_RADIUS_MS)
+      const searchEnd = Math.min(totalDurationMs, event.splitAtMs + VALLEY_SEARCH_RADIUS_MS)
+      if (searchEnd > searchStart) {
+        const valleySlice = sliceByMs(searchStart, searchEnd)
+        const valleyOffsetMs = findEnergyValleyOffsetMs(valleySlice, 0, searchEnd - searchStart)
+        if (valleyOffsetMs !== null) {
+          return {
+            ...event,
+            splitAtMs: Math.max(searchStart, Math.min(searchEnd, searchStart + valleyOffsetMs))
+          }
+        }
+      }
+    }
+    return event
   }
 
   private advance(
@@ -134,8 +150,8 @@ export class LiveSpeakerTracker {
       if (1 >= requiredHops) {
         const from = this.state.speaker
         const splitAtMs = Math.max(
-          this.state.lastConfirmedMs,
-          totalDurationMs - Math.floor(this.windowMs / 2)
+          0,
+          Math.round((this.state.lastConfirmedMs + totalDurationMs) / 2 - this.windowMs * 0.6)
         )
         this.state = {
           kind: 'locked',
@@ -170,8 +186,10 @@ export class LiveSpeakerTracker {
         const from = this.state.currentSpeaker
         const to = this.state.candidateSpeaker
         const splitAtMs = Math.max(
-          this.state.lastConfirmedMs,
-          this.state.firstDetectedMs - Math.floor(this.windowMs / 2)
+          0,
+          Math.round(
+            (this.state.lastConfirmedMs + this.state.firstDetectedMs) / 2 - this.windowMs * 0.6
+          )
         )
         this.state = {
           kind: 'locked',
