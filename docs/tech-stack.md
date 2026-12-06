@@ -5,7 +5,7 @@
 | 领域 | 选定方案 | 约束说明 |
 | --- | --- | --- |
 | 桌面框架与构建 | Electron + `electron-vite` + `electron-builder` + TypeScript | 目标平台仅 Windows |
-| UI 与状态 | React + Tailwind CSS + Radix UI（`shadcn/ui` 风格）+ `lucide-react` + `zustand` | 弹窗、开关、滑块、下拉等交互复用 Radix 原语 |
+| UI 与状态 | React + Tailwind CSS + Radix UI（`shadcn/ui` 风格，含 `@radix-ui/react-tooltip`）+ `@fontsource-variable/inter` + `lucide-react` + `zustand` | 弹窗、开关、滑块、下拉、Tooltip 等交互复用 Radix 原语；拉丁/数字字体内置 Inter Variable，中文回退 `Microsoft YaHei UI` |
 | Markdown 渲染 | `react-markdown` + `remark-gfm` + `rehype-highlight`（`highlight.js`） | 流式输出代码与表格 |
 | 存储与检索 | `better-sqlite3`（内置 FTS5/BM25）+ Electron `safeStorage` | 仅当原生预编译失败时回退 Node 22 内置 `node:sqlite` |
 | 文档解析 | `pdf-parse`（PDF）+ 原生 UTF-8 读取 Markdown（`.md`） | 不接入 DOCX 解析库 |

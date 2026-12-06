@@ -7,6 +7,14 @@ import { ResumesView } from '@renderer/components/resumes/ResumesView'
 import { SessionListView } from '@renderer/components/sessions/SessionListView'
 import { SessionWorkbenchView } from '@renderer/components/sessions/SessionWorkbenchView'
 import { SettingsView } from '@renderer/components/settings/SettingsView'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+
+function hasSidebarShortcutConflict(shortcuts: Record<string, string>): boolean {
+  return Object.values(shortcuts).some((acc) => {
+    const normalized = acc.trim().toLowerCase().replace(/\s+/g, '')
+    return normalized === 'ctrl+[' || normalized === 'commandorcontrol+[' || normalized === 'control+['
+  })
+}
 
 export function App(): React.JSX.Element {
   const isFloating = React.useMemo(() => isFloatingOverlayWindow(), [])
@@ -96,29 +104,62 @@ export function App(): React.JSX.Element {
     root.classList.toggle('floating-window', isFloating)
   }, [settings.theme, isFloating])
 
+  const isWorkbenchOpen = activeNav === 'interviews' && Boolean(activeSessionDetail)
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
+  const prevWorkbenchOpenRef = React.useRef(isWorkbenchOpen)
+
+  React.useEffect(() => {
+    if (prevWorkbenchOpenRef.current !== isWorkbenchOpen) {
+      setSidebarCollapsed(isWorkbenchOpen)
+      prevWorkbenchOpenRef.current = isWorkbenchOpen
+    }
+  }, [isWorkbenchOpen])
+
+  React.useEffect(() => {
+    if (isFloating) return
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (
+        !event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey ||
+        event.metaKey ||
+        (event.key !== '[' && event.code !== 'BracketLeft')
+      ) {
+        return
+      }
+      if (hasSidebarShortcutConflict(settings.shortcuts)) return
+      event.preventDefault()
+      setSidebarCollapsed((prev) => !prev)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isFloating, settings.shortcuts])
+
   if (isFloating) {
     return (
-      <FloatingOverlayView
-        detail={activeSessionDetail}
-        settings={settings}
-        llmConfig={llmConfig}
-        asrConfig={asrConfig}
-        audioCaptureStatus={audioCaptureStatus}
-        interimTranscripts={interimTranscripts}
-        streamingQa={streamingQa}
-        busy={busy}
-        error={error}
-        shortcutNotice={shortcutNotice}
-        onClearError={clearError}
-        onClearShortcutNotice={clearShortcutNotice}
-        onReturnToMain={() => setWindowMode('main')}
-        onEndSession={endSession}
-        onQuickAnswer={quickAnswer}
-        onScreenshotQa={triggerScreenshotQa}
-        onStartAudioCapture={startAudioCapture}
-        onStopAudioCapture={stopAudioCapture}
-        onUpdateSettings={updateSettings}
-      />
+      <TooltipProvider delayDuration={250}>
+        <FloatingOverlayView
+          detail={activeSessionDetail}
+          settings={settings}
+          llmConfig={llmConfig}
+          asrConfig={asrConfig}
+          audioCaptureStatus={audioCaptureStatus}
+          interimTranscripts={interimTranscripts}
+          streamingQa={streamingQa}
+          busy={busy}
+          error={error}
+          shortcutNotice={shortcutNotice}
+          onClearError={clearError}
+          onClearShortcutNotice={clearShortcutNotice}
+          onReturnToMain={() => setWindowMode('main')}
+          onEndSession={endSession}
+          onQuickAnswer={quickAnswer}
+          onScreenshotQa={triggerScreenshotQa}
+          onStartAudioCapture={startAudioCapture}
+          onStopAudioCapture={stopAudioCapture}
+          onUpdateSettings={updateSettings}
+        />
+      </TooltipProvider>
     )
   }
 
@@ -244,52 +285,54 @@ export function App(): React.JSX.Element {
     )
   }
 
-  const isWorkbenchOpen = activeNav === 'interviews' && Boolean(activeSessionDetail)
-
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {!isWorkbenchOpen && (
+    <TooltipProvider delayDuration={250}>
+      <div className="flex h-full w-full overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
         <AppSidebar
           activeNav={activeNav}
+          collapsed={sidebarCollapsed}
           settings={settings}
           onSelectNav={setActiveNav}
+          onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
           onToggleContentProtection={(enabled) =>
             void updateSettings({ contentProtectionEnabled: enabled })
           }
           onToggleAlwaysOnTop={(enabled) => void updateSettings({ alwaysOnTop: enabled })}
         />
-      )}
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {error && (
-          <div
-            role="alert"
-            className="flex items-center justify-between border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]"
-          >
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={clearError}
-              className="font-medium underline cursor-pointer"
-            >
-              关闭
-            </button>
+        <div className="flex min-w-0 flex-1 p-2 pl-0">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] [box-shadow:var(--shadow-inset)]">
+            {error && (
+              <div
+                role="alert"
+                className="flex items-center justify-between border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]"
+              >
+                <span>{error}</span>
+                <button
+                  type="button"
+                  onClick={clearError}
+                  className="font-medium underline cursor-pointer"
+                >
+                  关闭
+                </button>
+              </div>
+            )}
+            {shortcutNotice && (
+              <div className="flex items-center justify-between border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-5 py-2 text-xs text-[var(--accent)]">
+                <span>{shortcutNotice}</span>
+                <button
+                  type="button"
+                  onClick={clearShortcutNotice}
+                  className="font-medium underline cursor-pointer"
+                >
+                  知道了
+                </button>
+              </div>
+            )}
+            <div className="min-h-0 flex-1 overflow-hidden">{renderMainContent()}</div>
           </div>
-        )}
-        {shortcutNotice && (
-          <div className="flex items-center justify-between border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-5 py-2 text-xs text-[var(--accent)]">
-            <span>{shortcutNotice}</span>
-            <button
-              type="button"
-              onClick={clearShortcutNotice}
-              className="font-medium underline cursor-pointer"
-            >
-              知道了
-            </button>
-          </div>
-        )}
-        <div className="min-h-0 flex-1 overflow-hidden">{renderMainContent()}</div>
+        </div>
       </div>
-    </div>
+    </TooltipProvider>
   )
 }

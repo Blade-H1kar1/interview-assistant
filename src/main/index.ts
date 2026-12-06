@@ -273,7 +273,7 @@ function createMainWindow(theme: 'light' | 'dark'): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: 'Interview Assist',
-    backgroundColor: theme === 'dark' ? '#12161d' : '#f8f7f4',
+    backgroundColor: theme === 'dark' ? '#0e0e10' : '#f4f4f5',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,

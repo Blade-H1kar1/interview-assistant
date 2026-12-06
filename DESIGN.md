@@ -1,172 +1,150 @@
 # Design System: Interview Assist
 
-> **Status:** v1.0 (Active — Anchored by Google Stitch Project `7229225396329006585` / Asset `assets/1373647220650770231`)
+> **Status:** v2.0 (Active — Anchored by Google Stitch Project `7229225396329006585` / Asset `assets/2320245496174282235`)
 > **Platform:** Windows Desktop Client (Electron + React + Tailwind CSS v4 + Radix UI)
-> **Scope:** Single source of truth for visual tokens, component patterns, and UX writing across the entire renderer codebase.
-> **Stitch Anchors:** `.stitch/designs/01-session-list.png`, `02-session-workbench.png`, `03-floating-overlay.png`
+> **Scope:** Single source of truth for visual tokens, component patterns, layout grammar, and UX writing across the entire renderer codebase.
+> **Stitch Anchors:** `.stitch/designs/v2/01-session-list-{dark,light}.png`, `02-session-workbench-{dark,light}.png`, `03-floating-overlay-dark.png`, `04-resumes-dark.png`, `05-knowledge-bases-dark.png`, `06-settings-dark.png`
 
 ---
 
 ## 1. Visual Theme & Atmosphere
 
-**Interview Assist** adopts a **Linear-inspired Precision Utilitarian** aesthetic: calm, razor-sharp, high-signal, and distraction-free for live technical interviews.
+**Interview Assist v2.0** adopts an authentic **Linear Precision Desktop** aesthetic: ultra-quiet, razor-sharp, high-signal, and distraction-free for live technical interviews.
 
-- **Mood & Density:** Quietly authoritative, compact yet breathable, engineered like a precision desktop instrument rather than a marketing web app. Every pixel serves rapid scanning under interview pressure.
-- **Dual-Theme Parity:** Both **Dark Mode** and **Light Mode** are first-class citizens with equal visual craft, calibrated contrast ratios, and identical structural hierarchy.
-- **Surface Philosophy:** Depth is communicated through **subtle tonal layering** (3–4 calibrated neutral steps from canvas to elevated surface) and **hairline 1px borders**, rather than heavy drop shadows or decorative gradients.
-- **Brand Restraint:** A single **Cool Slate-Blue** accent anchors primary actions, active focus rings, and live streaming cues. Chromatic color is strictly rationed for semantic state (live capture active, interviewer vs. me speaker attribution, destructive confirmation).
+- **Mood & Density:** Engineered like a precision desktop instrument rather than a generic SaaS dashboard. Dense yet breathable at a `13px` UI baseline.
+- **Dual-Theme Parity:** Both **Dark Mode** and **Light Mode** are first-class citizens with calibrated neutral surfaces, hairline borders, and equivalent contrast ratios. (Theme remains Light/Dark two-way toggle, Light default.)
+- **Inset Shell Philosophy:** The left navigation rail shares the outer window background (`--bg-sidebar`). The active workspace lives inside an **inset rounded content panel** (`--bg-canvas`, `10px` radius, `8px` outer padding, `1px` `--border-subtle`, subtle shadow) — unifying list views, settings, and the live workbench inside one cohesive desktop frame.
+- **Brand Restraint:** A single **Linear Indigo** accent (`#7C85F0` Dark / `#5E6AD2` Light) anchors primary actions, focus rings, active selections, and the left accent rule of brief answer callouts. All other chrome stays strictly neutral gray; chromatic color is reserved for live capture status (`--status-active-text`) and destructive states (`--danger`).
 
 ---
 
 ## 2. Color Palette & Roles
 
-All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/globals.css`. Raw hex/rgb values are prohibited in business components.
+All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/globals.css`. Raw hex/rgb/hsl literals and raw Tailwind palette classes are prohibited in business components (enforced by `npm run check:ui`).
 
-### 2.1 Dark Theme (Precision Obsidian)
+### 2.1 Dark Theme (Linear Obsidian)
 
-| Semantic Token | Descriptive Name & Hex | Functional Role |
+| Semantic Token | Value | Functional Role |
 | --- | --- | --- |
-| `--bg-canvas` | Deep Obsidian Charcoal (`#0B0D11`) | Primary application canvas and recessed reading wells |
-| `--bg-sidebar` | Muted Graphite Slate (`#101319`) | Left navigation rail and secondary structural columns |
-| `--bg-surface` | Elevated Carbon Surface (`#151922`) | Primary cards, headers, popovers, dialogs, and floating pill/card base |
-| `--bg-surface-hover` | Soft Graphite Lift (`#1B202C`) | Hover fill for interactive rows, list items, and secondary controls |
-| `--bg-subtle` | Recessed Steel Fill (`#1C212D`) | Input backgrounds, code blocks, badge fills, subtle context strips |
-| `--border-subtle` | Whisper Hairline (`rgba(255, 255, 255, 0.08)`) | Default 1px structural dividers, panel separators, and card outlines |
-| `--border-strong` | Crisp Slate Edge (`rgba(255, 255, 255, 0.15)`) | Hover borders, active inputs, floating overlay outer rim, keyboard keycaps |
-| `--text-primary` | Crisp Alabaster White (`#ECEFF4`) | Primary headings, active question text, main answer prose |
-| `--text-secondary` | Cool Pewter Gray (`#9AA4B5`) | Metadata, descriptions, inactive navigation labels, secondary prose |
-| `--text-muted` | Subdued Steel Gray (`#687385`) | Timestamps, placeholders, empty-state hints, subtle icons |
-| `--accent` | Luminous Cool Cobalt (`#4C8DFF`) | Primary CTA buttons, active focus rings, active links, streaming progress |
-| `--accent-hover` | Bright Electric Cobalt (`#669EFF`) | Hover state for primary CTA buttons |
-| `--accent-soft` | Translucent Cobalt Wash (`rgba(76, 141, 255, 0.14)`) | Active nav highlight, selected question row, interviewer speaker badge |
-| `--accent-foreground` | Pure White (`#FFFFFF`) | Text/icon on solid `--accent` buttons |
-| `--status-active-bg` | Deep Emerald Wash (`rgba(52, 211, 153, 0.14)`) | Live session / active audio capture / privacy-enabled badge fill |
-| `--status-active-text` | Crisp Mint Emerald (`#34D399`) | Live listening indicator dot, "进行中 / 实时辅助态" & "我" speaker badge text |
-| `--status-ended-bg` | Neutral Slate Wash (`rgba(148, 163, 184, 0.12)`) | Review mode ("复盘态") and archived status badge fill |
-| `--status-ended-text` | Muted Silver Slate (`#94A3B8`) | Review mode badge text |
-| `--danger` | Controlled Crimson (`#F06459`) | Destructive button fill, error alerts, stop-capture icon accent |
-| `--danger-hover` | Bright Crimson (`#F57B71`) | Hover state for destructive buttons |
-| `--danger-soft` | Translucent Crimson Wash (`rgba(240, 100, 89, 0.14)`) | Error banner background and destructive icon hover fill |
+| `--bg-sidebar` | `#0E0E10` | Outer window frame & left navigation rail |
+| `--bg-canvas` | `#141416` | Inset content panel background |
+| `--bg-surface` | `#1A1A1D` | Popovers, dialogs, floating overlay surface, segmented active item |
+| `--bg-surface-hover` | `#1F1F23` | Hover fill for list rows, nav items, ghost buttons |
+| `--bg-subtle` | `#1A1A1D` | Inputs, code blocks, brief answer callout, subtle pills |
+| `--border-subtle` | `rgba(255, 255, 255, 0.07)` | Default 1px structural dividers, inset panel outline, row separators |
+| `--border-strong` | `rgba(255, 255, 255, 0.12)` | Hover borders, active inputs, floating overlay rim, keycaps |
+| `--text-primary` | `#EEEFF1` | Headings, active question title, main prose |
+| `--text-secondary` | `#9C9DA3` | Descriptions, metadata, inactive navigation labels |
+| `--text-muted` | `#6B6C72` | Timestamps, placeholders, `#N` sequence prefixes, empty-state hints |
+| `--accent` | `#7C85F0` | Primary CTA fill, focus rings, brief callout left rule |
+| `--accent-hover` | `#8E96F3` | Primary CTA hover fill |
+| `--accent-soft` | `rgba(124, 133, 240, 0.16)` | Active selection wash, interviewer badge wash |
+| `--accent-foreground` | `#FFFFFF` | Foreground text/icon on solid `--accent` buttons |
+| `--status-active-bg` | `rgba(76, 183, 130, 0.14)` | Live session / active audio capture / privacy-enabled wash |
+| `--status-active-text` | `#4CB782` | Live listening dot, active status & "我" speaker accent |
+| `--status-ended-bg` | `rgba(156, 157, 163, 0.12)` | Review mode ("复盘态") and archived status wash |
+| `--status-ended-text` | `#9C9DA3` | Review mode text |
+| `--danger` | `#EB5757` | Destructive text, error alerts, stop-capture accent |
+| `--danger-hover` | `#F06B6B` | Destructive solid hover fill |
+| `--danger-soft` | `rgba(235, 87, 87, 0.14)` | Error banner background & destructive ghost hover fill |
 
-### 2.2 Light Theme (Precision Alabaster)
+### 2.2 Light Theme (Linear Alabaster)
 
-| Semantic Token | Descriptive Name & Hex | Functional Role |
+| Semantic Token | Value | Functional Role |
 | --- | --- | --- |
-| `--bg-canvas` | Cool Mineral Off-White (`#F6F7F9`) | Primary application canvas and recessed reading wells |
-| `--bg-sidebar` | Soft Alabaster Rail (`#EFF1F5`) | Left navigation rail and secondary structural columns |
-| `--bg-surface` | Pure Crisp White (`#FFFFFF`) | Primary cards, headers, popovers, dialogs, and floating pill/card base |
-| `--bg-surface-hover` | Whisper Mist Lift (`#F3F5F8`) | Hover fill for interactive rows, list items, and secondary controls |
-| `--bg-subtle` | Cool Pearl Tint (`#F0F2F6`) | Input backgrounds, code blocks, badge fills, context strips |
-| `--border-subtle` | Hairline Mist (`rgba(15, 23, 42, 0.08)`) | Default 1px structural dividers, panel separators, and card outlines |
-| `--border-strong` | Crisp Graphite Edge (`rgba(15, 23, 42, 0.16)`) | Hover borders, active inputs, floating overlay outer rim, keyboard keycaps |
-| `--text-primary` | Deep Ink Charcoal (`#11151C`) | Primary headings, active question text, main answer prose |
-| `--text-secondary` | Cool Slate Gray (`#525D70`) | Metadata, descriptions, inactive navigation labels, secondary prose |
-| `--text-muted` | Soft Steel Gray (`#7C8799`) | Timestamps, placeholders, empty-state hints, subtle icons |
-| `--accent` | Precision Cool Cobalt (`#2563EB`) | Primary CTA buttons, active focus rings, active links, streaming progress |
-| `--accent-hover` | Deep Cobalt Blue (`#1D4ED8`) | Hover state for primary CTA buttons |
-| `--accent-soft` | Soft Cobalt Wash (`rgba(37, 99, 235, 0.10)`) | Active nav highlight, selected question row, interviewer speaker badge |
-| `--accent-foreground` | Pure White (`#FFFFFF`) | Text/icon on solid `--accent` buttons |
-| `--status-active-bg` | Soft Emerald Tint (`rgba(16, 185, 129, 0.12)`) | Live session / active audio capture / privacy-enabled badge fill |
-| `--status-active-text` | Deep Forest Emerald (`#0F8A5F`) | Live listening indicator dot, "进行中 / 实时辅助态" & "我" speaker badge text |
-| `--status-ended-bg` | Cool Stone Wash (`rgba(100, 116, 139, 0.11)`) | Review mode ("复盘态") and archived status badge fill |
-| `--status-ended-text` | Neutral Slate (`#475569`) | Review mode badge text |
-| `--danger` | Crisp Vermilion (`#DC3545`) | Destructive button fill, error alerts, stop-capture icon accent |
-| `--danger-hover` | Deep Vermilion (`#BE2534`) | Hover state for destructive buttons |
-| `--danger-soft` | Soft Rose Wash (`rgba(220, 53, 69, 0.10)`) | Error banner background and destructive icon hover fill |
+| `--bg-sidebar` | `#F4F4F5` | Outer window frame & left navigation rail |
+| `--bg-canvas` | `#FFFFFF` | Inset content panel background |
+| `--bg-surface` | `#FFFFFF` | Popovers, dialogs, floating overlay surface, segmented active item |
+| `--bg-surface-hover` | `#F2F2F4` | Hover fill for list rows, nav items, ghost buttons |
+| `--bg-subtle` | `#F6F6F7` | Inputs, code blocks, brief answer callout, subtle pills |
+| `--border-subtle` | `rgba(0, 0, 0, 0.08)` | Default 1px structural dividers, inset panel outline, row separators |
+| `--border-strong` | `rgba(0, 0, 0, 0.14)` | Hover borders, active inputs, floating overlay rim, keycaps |
+| `--text-primary` | `#1B1C1F` | Headings, active question title, main prose |
+| `--text-secondary` | `#5F6168` | Descriptions, metadata, inactive navigation labels |
+| `--text-muted` | `#8A8C93` | Timestamps, placeholders, `#N` sequence prefixes, empty-state hints |
+| `--accent` | `#5E6AD2` | Primary CTA fill, focus rings, brief callout left rule |
+| `--accent-hover` | `#4F5BC4` | Primary CTA hover fill |
+| `--accent-soft` | `rgba(94, 106, 210, 0.10)` | Active selection wash, interviewer badge wash |
+| `--accent-foreground` | `#FFFFFF` | Foreground text/icon on solid `--accent` buttons |
+| `--status-active-bg` | `rgba(47, 143, 95, 0.11)` | Live session / active audio capture / privacy-enabled wash |
+| `--status-active-text` | `#2F8F5F` | Live listening dot, active status & "我" speaker accent |
+| `--status-ended-bg` | `rgba(95, 97, 104, 0.10)` | Review mode ("复盘态") and archived status wash |
+| `--status-ended-text` | `#5F6168` | Review mode text |
+| `--danger` | `#D93F3F` | Destructive text, error alerts, stop-capture accent |
+| `--danger-hover` | `#C23232` | Destructive solid hover fill |
+| `--danger-soft` | `rgba(217, 63, 63, 0.10)` | Error banner background & destructive ghost hover fill |
 
 ---
 
 ## 3. Typography Rules
 
-- **Primary UI Font Stack (Zero-Bundle Windows Native):**
-  `'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif`
-- **Monospace Font Stack (Code, Keycaps, IDs):**
+- **Primary UI Font Stack:**
+  `'Inter Variable', 'Inter', 'Microsoft YaHei UI', 'Segoe UI', system-ui, -apple-system, sans-serif` (bundled via `@fontsource-variable/inter` for Latin & numeric precision; CJK falls back to `Microsoft YaHei UI`).
+- **Monospace Font Stack:**
   `'Cascadia Code', 'JetBrains Mono', Consolas, monospace`
-- **Numeric Precision:** Apply `font-variant-numeric: tabular-nums` on all timestamps (`00:14:32`), question sequence numbers (`#1`, `第 3 题`), counts (`12 题`), and opacity/font-size readouts.
-- **Type Scale & Hierarchy:**
-  - **Page Title:** `15px–16px`, `font-semibold (600)`, tight tracking (`-0.015em`), `--text-primary`
-  - **Section / Card Title:** `13px–14px`, `font-semibold (600)`, `--text-primary`
-  - **List Row / Nav Item:** `13px`, `font-medium (500)`, crisp single-line truncation
-  - **Body / Answer Prose:** Configurable (`settings.answerFontSize`, default `14px`), `line-height: 1.7`, generous paragraph rhythm for fast eye-scanning
-  - **Metadata / Sub-labels:** `12px`, `font-normal (400)`, `--text-secondary`
-  - **Micro Labels / Badges / Timestamps:** `11px`, `font-medium (500)`, `--text-muted` or semantic tone
+- **Numeric Precision:** Apply `tabular-nums` (`font-variant-numeric: tabular-nums`) on timestamps, question numbers (`#4`, `3 / 3`), counts, and numeric readouts.
+- **Type Scale & Density (13px Baseline):**
+  - **Page Header Title:** `14px`, `font-semibold (600)`, `-0.01em`, `--text-primary`
+  - **Workbench Question Title:** `18px`, `font-semibold (600)`, `-0.015em`, `--text-primary` (preceded by muted monospace `#N`)
+  - **UI Baseline (Nav, List Rows, Buttons, Form Controls):** `13px`, `font-medium (500)` / `font-normal (400)`
+  - **Answer Prose:** User-configurable (`settings.answerFontSize`, default `14px`), `line-height: 1.7`, reading measure `≤ 720px`
+  - **Metadata / Helper Text / Sub-labels:** `12px`, `--text-secondary` or `--text-muted`
+  - **Micro Labels / Section Eyebrows / Badges / Timestamps:** `11px`, `font-medium (500)`
 
 ---
 
 ## 4. Geometry, Depth & Motion
 
-- **Corner Radius (Restrained & Technical):**
-  - **Inputs, Buttons, List Rows, Keycaps:** Crisp subtle rounding (`6px` / `rounded-md`)
-  - **Cards, Panels, Dialogs, Popovers:** Measured rounding (`8px–10px` / `rounded-lg`)
-  - **Badges, Status Pills, Floating Top Bar:** Full pill (`9999px` / `rounded-full`)
+- **Corner Radius:**
+  - **Buttons, Inputs, List Rows, Keycaps:** `6px` (`rounded-md`)
+  - **Panels, Dialogs, Popovers, Callouts:** `8px` (`rounded-lg`)
+  - **Inset Content Panel:** `10px` (`rounded-[10px]`)
+  - **Badges, Status Pills, Floating Pill Bar:** `9999px` (`rounded-full`)
 - **Borders & Elevation:**
-  - **Flat Structural Panels:** 0 shadow, separated solely by 1px `--border-subtle`.
-  - **Dialogs, Popovers & Floating Overlay:** 1px `--border-strong` + whisper-sharp elevation shadow (`0 8px 28px rgba(0, 0, 0, 0.28)` in dark; `0 8px 24px rgba(15, 23, 42, 0.10)` in light) to lift cleanly above underlying windows.
-- **Transitions:** Fast, taut micro-transitions (`120ms–150ms ease-out`) on color, border, and opacity only. No bouncy or decorative animations.
+  - **Inset Content Panel:** `1px` `--border-subtle` + subtle lift shadow (`--shadow-inset`).
+  - **Internal Structural Dividers:** `0` shadow, `1px` `--border-subtle` only (no card-inside-card nesting).
+  - **Dialogs, Popovers, Tooltips & Floating Overlay:** `1px` `--border-strong` + crisp elevation (`--shadow-elevated` / `--shadow-floating`). Floating overlay uses **solid surface fill (`--bg-surface`) + hairline border** (no backdrop-blur on transparent Windows frames to prevent DWM halo artifacts).
+- **Transitions:** `120ms ease-out` on color, background, border, and opacity only.
 
 ---
 
-## 5. Component Stylings
+## 5. Component & Layout Patterns
 
-- **Buttons:**
-  - *Primary:* Solid `--accent` fill, `--accent-foreground` text, subtle top inner highlight (`inset 0 1px 0 rgba(255,255,255,0.14)`), `h-7` (`28px`) for compact toolbar (`sm`) and `h-8` (`32px`) for standard (`md`).
-  - *Secondary:* `--bg-surface` fill with 1px `--border-subtle`, shifts to `--bg-surface-hover` and `--border-strong` on hover.
-  - *Ghost:* Transparent base, `--text-secondary`, lifts to `--bg-surface-hover` + `--text-primary` on hover.
-  - *Danger:* Solid `--danger` fill for irreversible modal confirmations; subtle icon tint (`--danger-soft` on hover) for inline row deletion.
-- **Badges & Pills:** Compact `20px` height, `11px` medium text, hairline border or soft semantic wash. Never oversized or loud.
-- **List Rows (Linear Issue-List Pattern):** Full-width crisp rows inside a bordered surface container (or tightly stacked rows separated by 1px `--border-subtle`), hover reveals secondary icon actions (`Edit`, `Delete`) cleanly without layout shift.
-- **Inputs & Textareas:** Recessed `--bg-subtle` or `--bg-canvas` fill with 1px `--border-subtle`, transitioning to `--accent` border + soft 2px `--accent-soft` focus ring.
-- **Floating Overlay (Live Interview HUD):**
-  - Centered pill-shaped drag bar (`--bg-surface` + `--border-strong` + crisp elevation shadow) with live pulsing emerald dot, question counter (`tabular-nums`), and icon-only quick actions.
-  - Detached answer card below with maximized contrast, highlighted brief summary block ("精简要点"), clean scannable Markdown answer body, and compact source citation chips.
-
----
-
-## 6. Layout Principles
-
-- **Compact Desktop Chrome:** Single-row page headers (`48px–56px` height) with title on the left and primary/secondary actions right-aligned. No wasted vertical hero banners.
-- **Sidebar (`AppSidebar`):** Fixed `208px` (`w-52`) left rail on `--bg-sidebar` with 1px right border; compact brand header, 4 crisp navigation items (`面试`, `简历`, `知识库`, `设置`), and bottom-pinned desktop privacy toggles (`防共享屏幕隐身`, `窗口置顶`).
-- **Three-Column Workbench (`SessionWorkbenchView`):**
-  1. **Left (`240px`):** Question list (`问题列`) with `#N` sequence index and hover-revealed delete button.
-  2. **Center (`flex-1`):** Focused Q&A reading stage with generous horizontal reading measure, brief/detailed structured answer, and prev/next navigation.
-  3. **Right (`320px–360px`):** Live transcript timeline (`转写片段`) with speaker badges (`面试官` / `我` / `未区分`) + bottom composer for text/image questions.
-- **Terminology Guardrail:** All UI labels MUST strictly follow `CONTEXT.md` canonical terms (e.g., `面试会话`, `岗位上下文`, `双路模式`, `单麦模式`, `转写片段`, `问答记录`, `悬浮模式`, `知识库`, `知识文档`, `简历`).
+- **Primitives (`src/renderer/src/components/ui/`):**
+  - `Button`, `Badge`, `Dialog`, `AlertDialog`, `Input`, `Textarea`, `Switch`, `Slider`, `Popover`, and **`Tooltip`** (`@radix-ui/react-tooltip`).
+  - Toolbar buttons use 3 visual tiers:
+    1. **Primary CTA:** solid `--accent` (`开始监听` / `快速开始`)
+    2. **Ghost Text+Icon:** transparent, hover `--bg-surface-hover`, Tooltip shows shortcut (`截屏提问`, `手动快答`, `悬浮模式`)
+    3. **Icon-Only + Tooltip:** compact `28×28` icon buttons (`答题设置`, `共享屏幕隐身`, `窗口置顶`, `导出`), plus ghost danger text button (`结束面试`)
+- **Collapsible Shell (`AppSidebar`):**
+  - Shares `--bg-sidebar` with window background; `208px` expanded, `48px` collapsed icon rail.
+  - Auto-collapses when entering the live workbench (`SessionWorkbenchView`); stays expanded on other views; toggleable manually or via `Ctrl+[` (with conflict check against global shortcuts).
+- **Document-Style Workbench (`SessionWorkbenchView`):**
+  - Left (`224px–240px`): Q&A list (`#N` muted monospace + truncated question, hover delete).
+  - Center (`flex-1`): Cardless document reading stage (`max-w-[720px]`), no redundant column header, top `N / M` pagination, `18px` question heading, recessed `--bg-subtle` + `2px` `--accent` left-border brief callout (`精简要点`), uppercase/micro section label (`详细展开`) + prose.
+  - Right (`320px`): Live transcript stream (`转写片段`) with speaker dot/tag + bottom composer.
+- **Linear Issue-List Pattern (Sessions, Resumes, Knowledge Base):**
+  - Collapsible status/group headers with muted count.
+  - `40px` single-line rows (status dot · title · context/meta · badges · right-aligned tabular date), full-row clickable, edit/delete actions revealed on hover.
+- **Two-Column Settings (`SettingsView`):**
+  - Left secondary navigation (`大模型` / `语音识别` / `麦克风` / `触发策略` / `快捷键` / `外观`) + right `max-w-[640px]` single-column content.
+  - No cards; flat section headings + `1px` `--border-subtle` dividers. Simple toggles/selects use `label + helper` on left and control on right; text inputs stack vertically.
 
 ---
 
-## 7. Engineering Governance Rules
+## 6. Engineering Governance Rules
 
-1. **Single Source of Truth:** Any visual token, component pattern, or copy-tone change updates `DESIGN.md` and `src/renderer/src/styles/globals.css` first.
-2. **Zero Hardcoded Colors:** Business components under `src/renderer/src/components/` (outside `ui/` and `globals.css`) MUST NOT contain raw hex (`#...`), `rgb(...)`, `rgba(...)`, `hsl(...)` literals or raw Tailwind palette classes (`bg-blue-500`, `text-gray-400`, etc.). Enforced automatically via `npm run check:ui`.
-3. **Primitive Reuse:** All buttons, dialogs, alert dialogs, badges, switches, inputs, textareas, popovers, and sliders MUST come from `src/renderer/src/components/ui/`.
+1. **Single Source of Truth:** Visual tokens, component patterns, and microcopy update `DESIGN.md` and `src/renderer/src/styles/globals.css` first.
+2. **Zero Hardcoded Colors:** Business components under `src/renderer/src/components/` (outside `ui/` and `globals.css`) MUST NOT contain raw hex, `rgb()`, `rgba()`, `hsl()`, or raw Tailwind palette classes (`npm run check:ui`).
+3. **Primitive Reuse:** All buttons, dialogs, alert dialogs, badges, switches, inputs, textareas, popovers, sliders, and tooltips MUST come from `src/renderer/src/components/ui/`.
 4. **Dual-Theme Parity:** Every surface, border, hover state, badge, and code highlight MUST remain crisp and legible in both Light (`:root`) and Dark (`.dark`) themes.
 
 ---
 
-## 8. UX Writing & Microcopy Guidelines（UI 文案与微文案规范）
+## 7. UX Writing & Microcopy Guidelines
 
-Linear 风格的质感一半来自视觉，一半来自**克制、精准、去噪的文案**。所有界面文案必须遵守以下原则：
-
-1. **术语唯一**：严格遵循 `CONTEXT.md` 规范术语（`面试会话`、`岗位上下文`、`双路模式`、`单麦模式`、`转写片段`、`问答记录`、`悬浮模式`、`简历`、`知识库`、`知识文档`、`触发策略`、`触发词`、`声纹模板`），禁用 `_Avoid_` 同义词。
-2. **不泄露底层实现**：面向用户的说明禁止出现工程实现词汇（如“本机 SQLite”“Preload IPC 桥接”“FTS5”），只描述用户可感知的价值（如“数据仅存于本机，支持随时复盘与续面”）。
-3. **去营销与口语化**：按钮和状态标签保持冷静、专业的工具语感，不用感叹或夸张词（用「快速开始」替代「零配置秒开面试」，用「实时监听中」替代「正在听面试官说话」）。
-4. **短平快动词结构**：
-   - 按钮：2–4 字动宾或动词短语（`新建会话`、`快速开始`、`进入工作台`、`开始监听`、`截屏提问`、`手动快答`、`结束面试`），不加句号。
-   - 页头副标题：单行 ≤ 24 字，精准点明当前模块用途；空态提示不超过 2 句。
-   - 状态徽章：2–4 字名词/状态词（`进行中`、`复盘态`、`实时辅助`、`未区分`）。
-5. **中英数字排印**：中文与英文/数字之间保留半角空格（`共 4 题`、`12 题`、`Ctrl + Shift + A`）；省略号统一使用中文 `…`；按钮、标签、表单 label 末尾不加标点。
-
-### 核心界面文案对照表（M2 / M3 落地基准）
-
-| 位置 | 旧文案（粗糙/冗长） | 规范文案（Linear 克制感） |
-| --- | --- | --- |
-| 侧边栏副标题 | `本地实时面试辅助` | `实时面试辅助` |
-| 会话列表副标题 | `所有面试会话仅保存在本机 SQLite，支持随时结束复盘与续面` | `数据仅存于本机，支持随时结束复盘与续面` |
-| 主操作按钮 | `零配置秒开面试` | `快速开始` |
-| 次操作按钮 | `新建面试会话` | `新建会话` |
-| 空态标题 | `尚无面试会话` | `还没有面试会话` |
-| 工作台状态 | `实时辅助态` | `进行中` |
-| 悬浮条监听态 | `正在听面试官说话` / `点击开始监听` | `监听中` / `未监听` |
-| 悬浮条返回按钮 | `返回主窗口` | `主窗口` |
-| 侧边栏隐私开关 | `防共享屏幕隐身` | `共享屏幕隐身` |
-
+1. **Terminology Guardrail:** Strictly follow `CONTEXT.md` canonical terms (`面试会话`, `岗位上下文`, `双路模式`, `单麦模式`, `转写片段`, `问答记录`, `悬浮模式`, `简历`, `知识库`, `知识文档`, `触发策略`, `触发词`, `声纹模板`). Never use `_Avoid_` synonyms.
+2. **No Implementation Leakage:** Never expose internals ("本机 SQLite", "仅主进程解密使用，不回传明文", "FTS5"). State user-facing facts concisely ("密钥加密存储在本机", "数据仅存于本机，支持随时结束复盘与续面").
+3. **Clean Labels & Helper Lines:** Field labels contain only nouns (`大模型`, `模型`, `API Key`, `热词表`, `转写我的发言`); supplementary explanation goes into a muted `12px` helper line beneath. Preserve universal English technical terms (`Base URL`, `API Key`), translate the rest (`模型`).
+4. **Secret Status Pattern:** Unified `已保存 sk-…2bbf` badge + `清除` text button; placeholder unified to `留空则保持不变`.
+5. **Concise Actions & Spacing:** Buttons are 2–4 CJK characters without trailing punctuation; page subtitles ≤ 24 chars or moved into empty states; half-width space between CJK and Latin/numbers (`共 4 题`, `3 / 3`, `Ctrl + [`); Chinese ellipsis `…`.

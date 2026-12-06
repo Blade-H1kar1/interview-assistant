@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Slot } from '@radix-ui/react-slot'
 import { cn } from '@renderer/lib/cn'
 
-export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'ghost-danger'
 export type ButtonSize = 'sm' | 'md' | 'icon'
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -19,7 +19,9 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     'bg-transparent text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]',
   danger:
-    'bg-[var(--danger)] text-[var(--accent-foreground)] border border-transparent hover:bg-[var(--danger-hover)]'
+    'bg-[var(--danger)] text-[var(--accent-foreground)] border border-transparent hover:bg-[var(--danger-hover)]',
+  'ghost-danger':
+    'bg-transparent text-[var(--danger)] border border-transparent hover:bg-[var(--danger-soft)]'
 }
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
