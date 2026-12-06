@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Info, Plus, RotateCcw, X } from 'lucide-react'
+import { Plus, RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_TRIGGER_PHRASES,
   MAX_SILENCE_TIMEOUT_MS,
@@ -51,28 +51,28 @@ export function TriggerPolicySettingsCard({
   }
 
   return (
-    <section
-      className={
-        embedded
-          ? 'border-t border-[var(--border-subtle)] pt-4'
-          : 'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5'
-      }
-    >
-      <h2 className={embedded ? 'text-xs font-semibold text-[var(--text-primary)]' : 'text-[13px] font-semibold text-[var(--text-primary)]'}>
+    <section className={embedded ? 'border-t border-[var(--border-subtle)] pt-4' : undefined}>
+      <h2
+        className={
+          embedded
+            ? 'text-xs font-semibold text-[var(--text-primary)]'
+            : 'text-[14px] font-semibold text-[var(--text-primary)]'
+        }
+      >
         触发策略
       </h2>
-      <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-        手动快答始终可用，可按需组合开启触发词触发与停顿自动触发
+      <p className="mt-1 text-xs text-[var(--text-secondary)]">
+        手动快答始终可用，可按需开启触发词触发与停顿自动触发
       </p>
 
-      <div className="mt-4 divide-y divide-[var(--border-subtle)]">
+      <div className="mt-5 divide-y divide-[var(--border-subtle)]">
         {/* Keyword Trigger */}
-        <div className="space-y-3 py-3 first:pt-0">
+        <div className="space-y-3 py-3.5 first:pt-0">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-sm font-medium text-[var(--text-primary)]">触发词触发</div>
+              <div className="text-[13px] font-medium text-[var(--text-primary)]">触发词触发</div>
               <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                识别到自定义口语触发词时自动剥离该词并抓取紧邻其前的未答问题；双路模式下开启将自动启用麦克风转写通道
+                命中自定义口语触发词时自动抓取紧邻其前的未答问题，双路模式下将同步开启麦克风转写
               </div>
             </div>
             <Switch
@@ -84,15 +84,15 @@ export function TriggerPolicySettingsCard({
             />
           </div>
 
-          <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[var(--text-secondary)]">
-                自定义触发词（支持中英文，不区分大小写）
+                触发词列表
               </span>
               <button
                 type="button"
                 onClick={handleResetPhrases}
-                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>恢复默认</span>
@@ -101,14 +101,12 @@ export function TriggerPolicySettingsCard({
 
             <div className="flex flex-wrap gap-1.5">
               {settings.triggerPhrases.length === 0 ? (
-                <span className="text-xs text-[var(--text-muted)]">
-                  暂未添加触发词，请在下方输入并添加
-                </span>
+                <span className="text-xs text-[var(--text-muted)]">暂未添加触发词</span>
               ) : (
                 settings.triggerPhrases.map((phrase) => (
                   <span
                     key={phrase}
-                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-0.5 text-xs text-[var(--text-primary)]"
                   >
                     <span>{phrase}</span>
                     <button
@@ -124,7 +122,7 @@ export function TriggerPolicySettingsCard({
               )}
             </div>
 
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex items-center gap-2 pt-0.5">
               <Input
                 value={phraseInput}
                 onChange={(e) => setPhraseInput(e.target.value)}
@@ -134,8 +132,8 @@ export function TriggerPolicySettingsCard({
                     handleAddPhrase()
                   }
                 }}
-                placeholder="输入新的中英文触发词，例如：稍等一下 / Good point"
-                className="h-8 text-xs"
+                placeholder="输入中英文触发词，例如：稍等一下 / Good point"
+                className="h-8 bg-[var(--bg-canvas)] text-xs"
               />
               <Button
                 type="button"
@@ -152,13 +150,12 @@ export function TriggerPolicySettingsCard({
         </div>
 
         {/* Silence Auto Trigger */}
-        <div className="space-y-4 py-3 last:pb-0">
+        <div className="space-y-3.5 py-3.5 last:pb-0">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <div className="text-sm font-medium text-[var(--text-primary)]">停顿自动触发</div>
+              <div className="text-[13px] font-medium text-[var(--text-primary)]">停顿自动触发</div>
               <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                双路模式下仅监听面试官通道停顿，候选人作答停顿绝不误触发；单麦模式下结合本地提问过滤与大模型
-                [SKIP] 静默门控防止误覆盖
+                双路模式下仅监听面试官停顿，单麦模式自动过滤非提问语句避免误覆盖
               </div>
             </div>
             <Switch
@@ -170,11 +167,11 @@ export function TriggerPolicySettingsCard({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3 sm:grid-cols-2">
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--text-secondary)]">静音停顿时长</span>
-                <span className="font-semibold text-[var(--text-primary)]">
+                <span className="font-mono font-medium tabular-nums text-[var(--text-primary)]">
                   {(settings.silenceTimeoutMs / 1000).toFixed(1)} 秒
                 </span>
               </div>
@@ -190,7 +187,7 @@ export function TriggerPolicySettingsCard({
                   }
                 }}
               />
-              <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+              <div className="flex justify-between text-[10px] tabular-nums text-[var(--text-muted)]">
                 <span>1.2 秒</span>
                 <span>默认 1.5 秒</span>
                 <span>3.0 秒</span>
@@ -200,7 +197,7 @@ export function TriggerPolicySettingsCard({
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-[var(--text-secondary)]">最短有效字数</span>
-                <span className="font-semibold text-[var(--text-primary)]">
+                <span className="font-mono font-medium tabular-nums text-[var(--text-primary)]">
                   ≥ {settings.minTriggerCharCount} 字
                 </span>
               </div>
@@ -216,20 +213,12 @@ export function TriggerPolicySettingsCard({
                   }
                 }}
               />
-              <div className="flex justify-between text-[10px] text-[var(--text-muted)]">
+              <div className="flex justify-between text-[10px] tabular-nums text-[var(--text-muted)]">
                 <span>{MIN_TRIGGER_CHAR_COUNT} 字</span>
-                <span>自动过滤寒暄短语</span>
+                <span>过滤寒暄短语</span>
                 <span>{MAX_TRIGGER_CHAR_COUNT} 字</span>
               </div>
             </div>
-          </div>
-
-          <div className="flex items-start gap-2 rounded-md bg-[var(--accent-soft)]/50 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-            <span>
-              单麦混音模式开启停顿自动触发时，系统会自动启用本地提问特征过滤与大模型 [SKIP]
-              静默门控：判定无新提问时静默跳过，不会覆盖当前答案
-            </span>
           </div>
         </div>
       </div>

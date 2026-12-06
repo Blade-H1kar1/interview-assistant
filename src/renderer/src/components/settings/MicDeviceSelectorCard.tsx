@@ -49,7 +49,7 @@ export function MicDeviceSelectorCard({
     ? '跟随系统默认麦克风'
     : selectedDevice
       ? selectedDevice.label
-      : '已保存设备（当前未连接，将自动回退系统默认）'
+      : '已保存设备（当前未连接，自动回退默认）'
 
   async function handleSelect(deviceId: string): Promise<void> {
     setOpen(false)
@@ -66,12 +66,12 @@ export function MicDeviceSelectorCard({
   }
 
   return (
-    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <section>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">麦克风输入设备</h2>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            选择采集「我」通道或单麦模式使用的麦克风，切换后即时生效
+          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">麦克风</h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            选择采集「我」通道或单麦模式使用的输入设备，切换后即时生效
           </p>
         </div>
         <Button
@@ -93,10 +93,10 @@ export function MicDeviceSelectorCard({
             <button
               type="button"
               aria-label="选择麦克风输入设备"
-              className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-left text-xs text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 cursor-pointer"
+              className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-[120ms] hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 cursor-pointer"
             >
               <span className="flex min-w-0 items-center gap-2">
-                <Mic className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                <Mic className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 <span className="truncate">{currentLabel}</span>
               </span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -109,10 +109,10 @@ export function MicDeviceSelectorCard({
                 type="button"
                 onClick={() => void handleSelect('')}
                 className={cn(
-                  'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+                  'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-[120ms] cursor-pointer',
                   selectedDeviceId === ''
                     ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                 )}
               >
                 <span className="truncate">跟随系统默认麦克风</span>
@@ -125,10 +125,10 @@ export function MicDeviceSelectorCard({
                   type="button"
                   onClick={() => void handleSelect(device.deviceId)}
                   className={cn(
-                    'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors cursor-pointer',
+                    'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-[120ms] cursor-pointer',
                     selectedDeviceId === device.deviceId
                       ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
+                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                   )}
                 >
                   <span className="truncate">{device.label}</span>
@@ -140,7 +140,7 @@ export function MicDeviceSelectorCard({
 
               {devices.length === 0 && (
                 <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
-                  未检测到其他独立麦克风设备，点击「刷新设备」可重新扫描
+                  未检测到其他独立麦克风设备，点击「刷新设备」重新扫描
                 </div>
               )}
             </div>

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { CheckCircle2, KeyRound, Loader2, Mic, Plug, XCircle } from 'lucide-react'
+import { CheckCircle2, KeyRound, Loader2, Plug, XCircle } from 'lucide-react'
 import type {
   AsrConfigSummary,
   AsrConnectionTestResult,
@@ -28,6 +28,10 @@ function parseHotwordsText(raw: string): string[] {
         .filter(Boolean)
     )
   )
+}
+
+function formatSecretMask(mask: string): string {
+  return mask.replace(/\*{2,}/g, '…')
 }
 
 export function AsrSettingsCard({
@@ -130,29 +134,28 @@ export function AsrSettingsCard({
     provider === 'tencent' ? asrConfig.tencent.secretKeyMask : asrConfig.dashscope.apiKeyMask
 
   return (
-    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-      <div className="flex items-center justify-between gap-2">
+    <section>
+      <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
-            实时语音识别（ASR）
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            支持腾讯云与阿里云百炼 DashScope 实时语音识别，密钥本机加密存储
+          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">语音识别</h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            支持腾讯云与阿里云百炼实时语音识别
           </p>
         </div>
         {currentHasSecret ? (
-          <Badge tone="active" className="shrink-0 whitespace-nowrap">
-            已配置密钥 {currentMask}
+          <Badge tone="active" className="shrink-0 whitespace-nowrap font-mono">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
+            <span>已保存 {formatSecretMask(currentMask)}</span>
           </Badge>
         ) : (
           <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
-            未配置密钥
+            未保存
           </Badge>
         )}
       </div>
 
-      <form onSubmit={handleSave} className="mt-4 space-y-3.5">
-        <div className="grid grid-cols-2 gap-3">
+      <form onSubmit={handleSave} className="mt-5 space-y-4">
+        <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => {
@@ -161,21 +164,13 @@ export function AsrSettingsCard({
               setTestResult(null)
             }}
             className={cn(
-              'flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer',
+              'flex h-9 items-center justify-center rounded-md border px-3 text-xs font-medium transition-colors duration-[120ms] cursor-pointer',
               provider === 'tencent'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)]'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
             )}
           >
-            <Mic className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-            <div>
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                腾讯云实时语音识别
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                支持自定义专业热词表直传
-              </div>
-            </div>
+            腾讯云实时语音识别
           </button>
 
           <button
@@ -186,29 +181,21 @@ export function AsrSettingsCard({
               setTestResult(null)
             }}
             className={cn(
-              'flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-left transition-colors cursor-pointer',
+              'flex h-9 items-center justify-center rounded-md border px-3 text-xs font-medium transition-colors duration-[120ms] cursor-pointer',
               provider === 'dashscope'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)]'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
             )}
           >
-            <Mic className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-            <div>
-              <div className="text-xs font-medium text-[var(--text-primary)]">
-                阿里云百炼 DashScope
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Paraformer / Fun-ASR Realtime
-              </div>
-            </div>
+            阿里云百炼 DashScope
           </button>
         </div>
 
         {provider === 'tencent' ? (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                   AppID
                 </label>
                 <Input
@@ -221,7 +208,7 @@ export function AsrSettingsCard({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                   引擎模型
                 </label>
                 <Input
@@ -236,7 +223,7 @@ export function AsrSettingsCard({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+              <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                 SecretId
               </label>
               <Input
@@ -250,44 +237,39 @@ export function AsrSettingsCard({
             </div>
 
             <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">
-                  SecretKey（仅主进程解密使用，不回传明文）
-                </label>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-medium text-[var(--text-primary)]">SecretKey</label>
                 {asrConfig.tencent.hasSecretKey && (
                   <button
                     type="button"
                     onClick={() => void handleClearCurrentSecret()}
-                    className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
+                    className="text-xs text-[var(--danger)] hover:underline cursor-pointer"
                   >
-                    清除已保存密钥
+                    清除
                   </button>
                 )}
               </div>
               <div className="relative">
-                <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
+                <KeyRound className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-[var(--text-muted)]" />
                 <Input
                   type="password"
-                  className="pl-9"
+                  className="pl-8"
                   value={tencentSecretKeyInput}
                   onChange={(e) => {
                     setTencentSecretKeyInput(e.target.value)
                     setSavedNotice(false)
                   }}
-                  placeholder={
-                    asrConfig.tencent.hasSecretKey
-                      ? `已加密保存（${asrConfig.tencent.secretKeyMask}），留空则保持不变`
-                      : '输入腾讯云 SecretKey'
-                  }
+                  placeholder={asrConfig.tencent.hasSecretKey ? '留空则保持不变' : '输入 SecretKey'}
                 />
               </div>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">密钥加密存储在本机</p>
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                   实时识别模型
                 </label>
                 <Input
@@ -296,13 +278,13 @@ export function AsrSettingsCard({
                     setDashscopeModel(e.target.value)
                     setSavedNotice(false)
                   }}
-                  placeholder="例如：paraformer-realtime-v2 / fun-asr-realtime"
+                  placeholder="paraformer-realtime-v2"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                  百炼热词表 ID（可选）
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
+                  百炼热词表 ID
                 </label>
                 <Input
                   value={dashscopeVocabId}
@@ -316,46 +298,39 @@ export function AsrSettingsCard({
             </div>
 
             <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">
-                  DashScope API Key（仅主进程解密使用，不回传明文）
-                </label>
+              <div className="mb-1.5 flex items-center justify-between">
+                <label className="text-xs font-medium text-[var(--text-primary)]">API Key</label>
                 {asrConfig.dashscope.hasApiKey && (
                   <button
                     type="button"
                     onClick={() => void handleClearCurrentSecret()}
-                    className="text-[11px] text-[var(--danger)] hover:underline cursor-pointer"
+                    className="text-xs text-[var(--danger)] hover:underline cursor-pointer"
                   >
-                    清除已保存密钥
+                    清除
                   </button>
                 )}
               </div>
               <div className="relative">
-                <KeyRound className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--text-muted)]" />
+                <KeyRound className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-[var(--text-muted)]" />
                 <Input
                   type="password"
-                  className="pl-9"
+                  className="pl-8"
                   value={dashscopeApiKeyInput}
                   onChange={(e) => {
                     setDashscopeApiKeyInput(e.target.value)
                     setSavedNotice(false)
                   }}
-                  placeholder={
-                    asrConfig.dashscope.hasApiKey
-                      ? `已加密保存（${asrConfig.dashscope.apiKeyMask}），留空则保持不变`
-                      : '输入阿里云百炼 DashScope API Key'
-                  }
+                  placeholder={asrConfig.dashscope.hasApiKey ? '留空则保持不变' : '输入 API Key'}
                 />
               </div>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">密钥加密存储在本机</p>
             </div>
           </div>
         )}
 
         <div>
-          <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-            {provider === 'tencent'
-              ? '自定义专业热词表（每行或逗号分隔，直传腾讯云 hotword_list）'
-              : '自定义专业热词表（已保存；阿里云百炼需通过上方「百炼热词表 ID」生效）'}
+          <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
+            热词表
           </label>
           <Textarea
             rows={3}
@@ -364,19 +339,24 @@ export function AsrSettingsCard({
               setHotwordsText(e.target.value)
               setSavedNotice(false)
             }}
-            placeholder={'例如：\nKubernetes\nTypeScript\nRedis\n分布式锁'}
+            placeholder={'每行一个热词，例如：\nKubernetes\n微服务架构'}
             className="text-xs"
           />
+          <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+            {provider === 'tencent'
+              ? '每行或逗号分隔，识别时自动生效'
+              : '阿里云百炼需填写上方热词表 ID 后生效'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className="flex items-center gap-2">
             <Button type="submit" variant="primary" size="sm" disabled={saving}>
-              {saving ? '保存中…' : '保存语音识别配置'}
+              {saving ? '保存中…' : '保存配置'}
             </Button>
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               size="sm"
               disabled={testing}
               onClick={() => void handleTest()}
@@ -390,15 +370,13 @@ export function AsrSettingsCard({
             </Button>
           </div>
 
-          {savedNotice && (
-            <span className="text-xs text-[var(--status-active-text)]">已加密保存</span>
-          )}
+          {savedNotice && <span className="text-xs text-[var(--status-active-text)]">已保存</span>}
         </div>
 
         {testResult && (
           <div
             className={cn(
-              'flex items-center gap-2 rounded-lg px-3 py-2 text-xs',
+              'flex items-center gap-2 rounded-md px-3 py-2 text-xs',
               testResult.ok
                 ? 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]'
                 : 'bg-[var(--danger-soft)] text-[var(--danger)]'

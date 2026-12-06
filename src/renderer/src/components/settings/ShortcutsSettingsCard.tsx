@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Keyboard, RotateCcw, X } from 'lucide-react'
+import { RotateCcw, X } from 'lucide-react'
 import {
   DEFAULT_GLOBAL_SHORTCUTS,
   type AppSettings,
@@ -23,18 +23,18 @@ const SHORTCUT_ITEMS: Array<{
 }> = [
   {
     action: 'quickAnswer',
-    label: '快速作答',
-    description: '随时抓取当前未答转写片段发起大模型解答'
+    label: '手动快答',
+    description: '抓取当前未答转写片段立即发起解答'
   },
   {
     action: 'toggleFloating',
     label: '切换悬浮模式',
-    description: '在完整主窗口与无边框悬浮模式间无缝互切'
+    description: '在主窗口与悬浮模式间快速切换'
   },
   {
     action: 'screenshotQa',
     label: '截屏提问',
-    description: '瞬时隐藏本窗口并截取当前屏幕发送给大模型解答'
+    description: '隐藏窗口并截取当前屏幕发起解答'
   }
 ]
 
@@ -51,7 +51,6 @@ function formatKeyEventToAccelerator(event: React.KeyboardEvent): string | null 
   if (event.shiftKey) parts.push('Shift')
   if (event.metaKey) parts.push('Super')
 
-  // Require at least one modifier key for global shortcuts to avoid hijacking normal typing
   if (parts.length === 0) {
     return null
   }
@@ -98,7 +97,10 @@ export function ShortcutsSettingsCard({
     await onUpdateSettings({ shortcuts: next })
   }
 
-  function handleKeyDown(action: ShortcutAction, event: React.KeyboardEvent<HTMLButtonElement>): void {
+  function handleKeyDown(
+    action: ShortcutAction,
+    event: React.KeyboardEvent<HTMLButtonElement>
+  ): void {
     if (recordingAction !== action) return
     event.preventDefault()
     event.stopPropagation()
@@ -112,7 +114,7 @@ export function ShortcutsSettingsCard({
     const accelerator = formatKeyEventToAccelerator(event)
     if (!accelerator) {
       if (!MODIFIER_KEYS.has(event.key)) {
-        setLocalError('全局快捷键需包含修饰键（如 Alt / Ctrl / Shift）+ 主键')
+        setLocalError('全局快捷键需包含修饰键（Alt / Ctrl / Shift）与主键')
       }
       return
     }
@@ -134,21 +136,18 @@ export function ShortcutsSettingsCard({
   }
 
   return (
-    <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+    <section>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
-            <Keyboard className="h-4 w-4 text-[var(--accent)]" />
-            <span>全局快捷键</span>
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">快捷键</h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
             后台或悬浮模式下均可触发，点击按键框按下组合键即时生效
           </p>
         </div>
 
         <Button
           type="button"
-          variant="secondary"
+          variant="ghost"
           size="sm"
           onClick={() => {
             setRecordingAction(null)
@@ -161,22 +160,24 @@ export function ShortcutsSettingsCard({
       </div>
 
       {localError && (
-        <div className="mt-3 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+        <div className="mt-3 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
           {localError}
         </div>
       )}
 
-      <div className="mt-4 divide-y divide-[var(--border-subtle)]">
+      <div className="mt-5 divide-y divide-[var(--border-subtle)]">
         {SHORTCUT_ITEMS.map((item) => {
           const currentValue = settings.shortcuts[item.action]
           const isRecording = recordingAction === item.action
           const hostError = desktopWindowState.shortcutErrors[item.action]
 
           return (
-            <div key={item.action} className="py-3 first:pt-0 last:pb-0">
+            <div key={item.action} className="py-3.5 first:pt-0 last:pb-0">
               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-[var(--text-primary)]">{item.label}</div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                    {item.label}
+                  </div>
                   <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
                     {item.description}
                   </div>
@@ -195,7 +196,7 @@ export function ShortcutsSettingsCard({
                     onKeyDown={(e) => handleKeyDown(item.action, e)}
                     aria-label={`${item.label}快捷键`}
                     className={cn(
-                      'min-w-[126px] rounded-md border px-3 py-1 text-center font-mono text-xs transition-colors duration-150 cursor-pointer',
+                      'min-w-[120px] rounded-md border px-3 py-1 text-center font-mono text-xs transition-colors duration-[120ms] cursor-pointer',
                       isRecording
                         ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
@@ -207,7 +208,7 @@ export function ShortcutsSettingsCard({
                   {currentValue && (
                     <button
                       type="button"
-                      title="清除该快捷键"
+                      title="清除快捷键"
                       aria-label={`清除${item.label}快捷键`}
                       onClick={() =>
                         void saveShortcuts({
@@ -215,7 +216,7 @@ export function ShortcutsSettingsCard({
                           [item.action]: ''
                         })
                       }
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
