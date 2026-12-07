@@ -7,6 +7,7 @@ import type {
   KnowledgeBase,
   Resume
 } from '@shared/domain'
+import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -28,6 +29,7 @@ interface SessionFormDialogProps {
   submitting?: boolean
   onOpenChange: (open: boolean) => void
   onSubmit: (values: NonNullable<CreateInterviewSessionInput>) => Promise<void>
+  onExtractHotwords?: (sessionId: string) => Promise<string[]>
 }
 
 export function SessionFormDialog({
@@ -38,7 +40,8 @@ export function SessionFormDialog({
   knowledgeBases,
   submitting = false,
   onOpenChange,
-  onSubmit
+  onSubmit,
+  onExtractHotwords
 }: SessionFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState('')
   const [position, setPosition] = React.useState('')
@@ -46,6 +49,8 @@ export function SessionFormDialog({
   const [captureMode, setCaptureMode] = React.useState<CaptureMode>('dual')
   const [resumeId, setResumeId] = React.useState<string | null>(null)
   const [mountedKbIds, setMountedKbIds] = React.useState<string[]>([])
+  const [hotwords, setHotwords] = React.useState<string[]>([])
+  const [extractingHotwords, setExtractingHotwords] = React.useState(false)
   const [resumePickerOpen, setResumePickerOpen] = React.useState(false)
 
   const selectedResume = resumeId ? resumes.find((item) => item.id === resumeId) ?? null : null
@@ -58,12 +63,26 @@ export function SessionFormDialog({
     setCaptureMode(initialSession?.captureMode ?? 'dual')
     setResumeId(initialSession?.resumeId ?? null)
     setMountedKbIds(initialSession?.mountedKbIds ?? [])
+    setHotwords(initialSession?.hotwords ?? [])
   }, [open, initialSession])
 
   function toggleKb(id: string): void {
     setMountedKbIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     )
+  }
+
+  async function handleExtractSessionHotwords(): Promise<void> {
+    if (!initialSession?.id || !onExtractHotwords) return
+    setExtractingHotwords(true)
+    try {
+      const extracted = await onExtractHotwords(initialSession.id)
+      setHotwords(extracted)
+    } catch {
+      // Store surfaces error banner
+    } finally {
+      setExtractingHotwords(false)
+    }
   }
 
   async function handleSubmit(event: React.FormEvent): Promise<void> {
@@ -74,7 +93,8 @@ export function SessionFormDialog({
       jd,
       captureMode,
       resumeId,
-      mountedKbIds
+      mountedKbIds,
+      hotwords
     })
     onOpenChange(false)
   }
@@ -254,6 +274,25 @@ export function SessionFormDialog({
                   })}
                 </div>
               )}
+            </div>
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <HotwordsEditor
+                variant="inline"
+                hotwords={hotwords}
+                onChange={setHotwords}
+                onExtract={
+                  mode === 'edit' && initialSession?.id && onExtractHotwords
+                    ? handleExtractSessionHotwords
+                    : undefined
+                }
+                extracting={extractingHotwords}
+                disabled={submitting}
+                helperText={
+                  mode === 'edit'
+                    ? '可手动维护或一键从岗位上下文提取专业术语，监听时自动注入语音识别'
+                    : '可提前手动添加岗位相关专业术语，创建后也可在编辑时一键提取'
+                }
+              />
             </div>
           </div>
 

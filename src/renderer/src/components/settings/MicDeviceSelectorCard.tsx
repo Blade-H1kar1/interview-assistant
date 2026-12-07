@@ -1,9 +1,14 @@
 import * as React from 'react'
-import { Check, ChevronDown, Mic, RefreshCw } from 'lucide-react'
+import { Activity, Check, ChevronDown, Mic, RefreshCw, Square, Volume2 } from 'lucide-react'
 import {
   listAudioInputDevices,
-  type AudioInputDeviceOption
+  runAudioSelfCheck,
+  type AudioInputDeviceOption,
+  type AudioLevels,
+  type AudioSelfCheckChannelResult,
+  type AudioSelfCheckResult
 } from '@renderer/lib/audio-capture'
+import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { cn } from '@renderer/lib/cn'
@@ -13,6 +18,17 @@ interface MicDeviceSelectorCardProps {
   onSelectDevice: (deviceId: string) => Promise<void>
 }
 
+function renderChannelStatusBadge(result?: AudioSelfCheckChannelResult): React.JSX.Element | null {
+  if (!result) return null
+  if (result.status === 'detected') {
+    return <Badge tone="active">{result.message}</Badge>
+  }
+  if (result.status === 'error') {
+    return <Badge tone="danger">采集异常</Badge>
+  }
+  return <Badge tone="neutral">{result.message}</Badge>
+}
+
 export function MicDeviceSelectorCard({
   selectedDeviceId,
   onSelectDevice
@@ -20,6 +36,44 @@ export function MicDeviceSelectorCard({
   const [devices, setDevices] = React.useState<AudioInputDeviceOption[]>([])
   const [open, setOpen] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
+  const [selfChecking, setSelfChecking] = React.useState(false)
+  const [selfCheckLevels, setSelfCheckLevels] = React.useState<AudioLevels>({ system: 0, mic: 0 })
+  const [selfCheckResult, setSelfCheckResult] = React.useState<AudioSelfCheckResult | null>(null)
+  const selfCheckAbortRef = React.useRef<AbortController | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      selfCheckAbortRef.current?.abort()
+    }
+  }, [])
+
+  async function handleToggleSelfCheck(): Promise<void> {
+    if (selfChecking) {
+      selfCheckAbortRef.current?.abort()
+      return
+    }
+    const controller = new AbortController()
+    selfCheckAbortRef.current = controller
+    setSelfChecking(true)
+    setSelfCheckResult(null)
+    setSelfCheckLevels({ system: 0, mic: 0 })
+    try {
+      const result = await runAudioSelfCheck({
+        captureMode: 'dual',
+        micDeviceId: selectedDeviceId,
+        durationMs: 3000,
+        signal: controller.signal,
+        onLevel: setSelfCheckLevels
+      })
+      setSelfCheckResult(result)
+    } finally {
+      if (selfCheckAbortRef.current === controller) {
+        selfCheckAbortRef.current = null
+      }
+      setSelfChecking(false)
+      setSelfCheckLevels({ system: 0, mic: 0 })
+    }
+  }
 
   const loadDevices = React.useCallback(async (requestPermission: boolean) => {
     setLoading(true)
@@ -146,6 +200,83 @@ export function MicDeviceSelectorCard({
             </div>
           </PopoverContent>
         </Popover>
+      </div>
+      {/* Dual-channel Audio Self-Check */}
+      <div className="mt-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-medium text-[var(--text-primary)]">双通道音频自检</div>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              仅在本地检测 3 秒，不连接云端语音识别，用于确认系统音频与麦克风均有输入
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant={selfChecking ? 'danger' : 'secondary'}
+            size="sm"
+            onClick={() => void handleToggleSelfCheck()}
+            className="shrink-0"
+          >
+            {selfChecking ? (
+              <Square className="h-3 w-3" />
+            ) : (
+              <Activity className="h-3.5 w-3.5" />
+            )}
+            <span>{selfChecking ? '停止自检' : '一键自检'}</span>
+          </Button>
+        </div>
+
+        <div className="mt-3 space-y-2.5">
+          {(
+            [
+              {
+                key: 'system',
+                label: '系统音频（面试官）',
+                level: selfCheckLevels.system,
+                result: selfCheckResult?.system
+              },
+              {
+                key: 'mic',
+                label: '麦克风（我）',
+                level: selfCheckLevels.mic,
+                result: selfCheckResult?.mic
+              }
+            ] as const
+          ).map((item) => (
+            <div key={item.key} className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  {item.key === 'system' ? (
+                    <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  ) : (
+                    <Mic className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  )}
+                  <span>{item.label}</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  {selfChecking && (
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                      {Math.round(item.level * 100)}%
+                    </span>
+                  )}
+                  {renderChannelStatusBadge(item.result)}
+                </div>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
+                <div
+                  className={cn(
+                    'h-full rounded-full transition-all duration-[120ms]',
+                    item.key === 'system' ? 'bg-[var(--accent)]' : 'bg-[var(--status-active-text)]'
+                  )}
+                  style={{ width: `${Math.round(item.level * 100)}%` }}
+                />
+              </div>
+              {item.result?.status === 'error' && (
+                <p className="text-[11px] text-[var(--danger)]">{item.result.message}</p>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
     </section>
   )

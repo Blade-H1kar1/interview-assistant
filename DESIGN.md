@@ -124,8 +124,8 @@ All UI code MUST consume semantic tokens defined in `src/renderer/src/styles/glo
   - Center (`flex-1`, min `360px`): Cardless document reading stage adapting to available width, no redundant column header, top `N / M` pagination, `18px` question heading, recessed `--bg-subtle` + `2px` `--accent` left-border brief callout (`精简要点`), uppercase/micro section label (`详细展开`) + prose.
   - Right (default `320px`, resizable `240px–520px`): Live transcript stream (`转写片段`) with speaker dot/tag + bottom composer. Both column dividers support drag-to-resize, double-click reset, and local persistence.
 - **Linear Issue-List Pattern (Sessions, Resumes, Knowledge Base):**
-  - Single chronological list (sessions) or collapsible group headers (resumes/knowledge bases), with live `监听中` dot/badge on the actively capturing session.
-  - `40px` single-line rows (status dot · title · context/meta · badges · right-aligned tabular date), full-row clickable, edit/delete actions revealed on hover.
+  - Sessions use a two-tier list row pattern (`py-3 px-5`) with lightweight chronological grouping (`今天` / `近 7 天` / `更早` shown when spanning 2+ periods), primary row (status dot · title · `监听中`/`复盘态` badge · fixed-width right-aligned mode/count/timestamp columns flush with the header's right edge, with hover/focus-within edit/delete actions cleanly replacing the timestamp cell without layout shift), and secondary metadata row (position, linked resume, mounted knowledge bases, hotword count).
+  - Resumes and knowledge bases use single-line rows (`40px`) or collapsible group headers, full-row clickable, edit/delete actions revealed on hover.
 - **Two-Column Settings (`SettingsView`):**
   - Left secondary navigation (`大模型` / `语音识别` / `麦克风` / `声纹模板` / `触发策略` / `快捷键` / `外观`) + right `max-w-[640px]` single-column content.
   - No cards; flat section headings + `1px` `--border-subtle` dividers. Simple toggles/selects use `label + helper` on left and control on right; text inputs stack vertically.

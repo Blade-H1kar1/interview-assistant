@@ -1,8 +1,36 @@
+import { computePcm16RmsLevel } from '@shared/audio-level'
 import {
   resolveDesiredAudioChannels,
   type AudioChannel,
   type CaptureMode
 } from '@shared/domain'
+
+const LEVEL_EMIT_INTERVAL_MS = 100
+const SELF_CHECK_DETECT_THRESHOLD = 0.05
+
+export interface AudioLevels {
+  system: number
+  mic: number
+}
+
+export interface AudioSelfCheckChannelResult {
+  status: 'detected' | 'silent' | 'error'
+  peakLevel: number
+  message: string
+}
+
+export interface AudioSelfCheckResult {
+  system?: AudioSelfCheckChannelResult
+  mic: AudioSelfCheckChannelResult
+}
+
+export interface RunAudioSelfCheckOptions {
+  captureMode: CaptureMode
+  micDeviceId?: string
+  durationMs?: number
+  signal?: AbortSignal
+  onLevel?: (levels: AudioLevels) => void
+}
 
 const WORKLET_PROCESSOR_NAME = 'pcm16k-resampler'
 
@@ -204,19 +232,34 @@ export class RendererAudioCaptureController {
   private activeMicDeviceId = ''
   private activeMicProcessingDisabled: boolean | null = null
   private syncQueue: Promise<void> = Promise.resolve()
+  private levels: AudioLevels = { system: 0, mic: 0 }
+  private lastLevelEmitAt = 0
+  private onLevelCallback: ((levels: AudioLevels) => void) | null = null
 
   sync(
     active: boolean,
     captureMode: CaptureMode,
     transcribeMyVoice: boolean,
     onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
-    micDeviceId = ''
+    micDeviceId = '',
+    onLevel?: (levels: AudioLevels) => void
   ): Promise<void> {
+    this.onLevelCallback = onLevel ?? null
     const task = this.syncQueue.then(() =>
       this.applySync(active, captureMode, transcribeMyVoice, onPcm, micDeviceId)
     )
     this.syncQueue = task.catch(() => {})
     return task
+  }
+
+  private emitLevels(force = false): void {
+    if (!this.onLevelCallback) return
+    const now = performance.now()
+    if (!force && now - this.lastLevelEmitAt < LEVEL_EMIT_INTERVAL_MS) {
+      return
+    }
+    this.lastLevelEmitAt = now
+    this.onLevelCallback({ ...this.levels })
   }
 
   private async applySync(
@@ -234,6 +277,12 @@ export class RendererAudioCaptureController {
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
     const disableMicProcessing = captureMode === 'mic'
 
+    const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array): void => {
+      this.levels[channel] = computePcm16RmsLevel(pcmBytes)
+      this.emitLevels(false)
+      onPcm(channel, pcmBytes)
+    }
+
     // Restart mic pipeline if selected device or processing mode changed while capturing
     if (
       desired.has('mic') &&
@@ -245,15 +294,19 @@ export class RendererAudioCaptureController {
       this.pipelines.delete('mic')
       stopChannelPipeline(existingMic)
       this.activeMicProcessingDisabled = null
+      this.levels.mic = 0
+      this.emitLevels(true)
     }
 
     for (const [channel, pipeline] of Array.from(this.pipelines.entries())) {
       if (!desired.has(channel)) {
         this.pipelines.delete(channel)
         stopChannelPipeline(pipeline)
+        this.levels[channel] = 0
         if (channel === 'mic') {
           this.activeMicProcessingDisabled = null
         }
+        this.emitLevels(true)
       }
     }
 
@@ -261,7 +314,7 @@ export class RendererAudioCaptureController {
       if (!this.pipelines.has(channel)) {
         const pipeline = await startChannelPipeline(
           channel,
-          onPcm,
+          handlePcm,
           micDeviceId,
           channel === 'mic' ? disableMicProcessing : false
         )
@@ -281,10 +334,129 @@ export class RendererAudioCaptureController {
     this.pipelines.clear()
     this.activeMicDeviceId = ''
     this.activeMicProcessingDisabled = null
+    this.levels = { system: 0, mic: 0 }
+    this.lastLevelEmitAt = 0
+    this.emitLevels(true)
   }
 }
 
 export const rendererAudioCapture = new RendererAudioCaptureController()
+
+/**
+ * Runs a lightweight local-only audio self-check without connecting to cloud ASR.
+ * Opens local system loopback (when `captureMode === 'dual'`) and microphone streams,
+ * reports throttled real-time levels for `durationMs` (default 3000ms) or until aborted,
+ * and cleanly closes all tracks and AudioContexts before returning per-channel status.
+ */
+export async function runAudioSelfCheck(
+  options: RunAudioSelfCheckOptions
+): Promise<AudioSelfCheckResult> {
+  const durationMs = options.durationMs ?? 3000
+  const channels: AudioChannel[] = options.captureMode === 'dual' ? ['system', 'mic'] : ['mic']
+  const pipelines: ActiveChannelPipeline[] = []
+  const levels: AudioLevels = { system: 0, mic: 0 }
+  const peaks: Record<AudioChannel, number> = { system: 0, mic: 0 }
+  const errors: Partial<Record<AudioChannel, string>> = {}
+  let lastEmitAt = 0
+
+  const emitLevels = (force = false): void => {
+    if (!options.onLevel) return
+    const now = performance.now()
+    if (!force && now - lastEmitAt < LEVEL_EMIT_INTERVAL_MS) {
+      return
+    }
+    lastEmitAt = now
+    options.onLevel({ ...levels })
+  }
+
+  try {
+    await Promise.all(
+      channels.map(async (channel) => {
+        try {
+          const pipeline = await startChannelPipeline(
+            channel,
+            (ch, pcmBytes) => {
+              const level = computePcm16RmsLevel(pcmBytes)
+              levels[ch] = level
+              if (level > peaks[ch]) {
+                peaks[ch] = level
+              }
+              emitLevels(false)
+            },
+            options.micDeviceId,
+            options.captureMode === 'mic'
+          )
+          if (options.signal?.aborted) {
+            stopChannelPipeline(pipeline)
+            return
+          }
+          pipelines.push(pipeline)
+        } catch (err) {
+          errors[channel] =
+            err instanceof Error ? err.message : channel === 'system' ? '无法捕获系统音频' : '无法打开麦克风'
+        }
+      })
+    )
+
+    if (pipelines.length > 0 && !options.signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(() => {
+          options.signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }, durationMs)
+
+        const onAbort = (): void => {
+          window.clearTimeout(timer)
+          resolve()
+        }
+
+        if (options.signal) {
+          if (options.signal.aborted) {
+            onAbort()
+          } else {
+            options.signal.addEventListener('abort', onAbort, { once: true })
+          }
+        }
+      })
+    }
+  } finally {
+    for (const pipeline of pipelines) {
+      stopChannelPipeline(pipeline)
+    }
+    levels.system = 0
+    levels.mic = 0
+    emitLevels(true)
+  }
+
+  const buildChannelResult = (channel: AudioChannel): AudioSelfCheckChannelResult => {
+    const errorMessage = errors[channel]
+    if (errorMessage) {
+      return {
+        status: 'error',
+        peakLevel: 0,
+        message: errorMessage
+      }
+    }
+    const peak = peaks[channel]
+    if (peak >= SELF_CHECK_DETECT_THRESHOLD) {
+      return {
+        status: 'detected',
+        peakLevel: peak,
+        message: '已检测到声音'
+      }
+    }
+    return {
+      status: 'silent',
+      peakLevel: peak,
+      message: '未检测到声音'
+    }
+  }
+
+  return {
+    ...(options.captureMode === 'dual' ? { system: buildChannelResult('system') } : {}),
+    mic: buildChannelResult('mic')
+  }
+}
 
 /**
  * Starts a standalone 16kHz / 16-bit / mono microphone PCM capture stream

@@ -410,6 +410,10 @@ export function SettingsView({
                 profile={voiceprintProfile}
                 downloadProgress={voiceprintDownloadProgress}
                 micDeviceId={settings.micDeviceId}
+                singleMicSpeakerMode={settings.singleMicSpeakerMode}
+                onUpdateSingleMicSpeakerMode={(singleMicSpeakerMode) =>
+                  onUpdateSettings({ singleMicSpeakerMode })
+                }
                 onEnroll={onEnrollVoiceprint}
                 onSelect={onSelectVoiceprint}
                 onDelete={onDeleteVoiceprint}

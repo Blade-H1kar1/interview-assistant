@@ -2,12 +2,15 @@ import * as React from 'react'
 import {
   Edit3,
   FileUp,
+  Pin,
+  PinOff,
   Plus,
   Save,
   Trash2
 } from 'lucide-react'
 import {
   KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
+  KNOWLEDGE_PINNED_WARN_CHAR_LIMIT,
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type DocumentSourceType,
@@ -16,6 +19,7 @@ import {
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput
 } from '@shared/domain'
+import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
@@ -53,7 +57,9 @@ interface KnowledgeBasesViewProps {
     id: string,
     input: UpdateKnowledgeDocumentInput
   ) => Promise<KnowledgeDocument>
+  onToggleDocumentPin: (docId: string, isPinned: boolean) => Promise<KnowledgeDocument>
   onDeleteDocument: (kbId: string, id: string) => Promise<void>
+  onExtractHotwords: (kbId: string) => Promise<string[]>
 }
 
 const SOURCE_TYPE_LABEL: Record<DocumentSourceType, string> = {
@@ -73,7 +79,9 @@ export function KnowledgeBasesView({
   onCreateDocument,
   onImportDocuments,
   onUpdateDocument,
-  onDeleteDocument
+  onToggleDocumentPin,
+  onDeleteDocument,
+  onExtractHotwords
 }: KnowledgeBasesViewProps): React.JSX.Element {
   const [selectedKbId, setSelectedKbId] = React.useState<string | null>(
     knowledgeBases[0]?.id ?? null
@@ -83,6 +91,8 @@ export function KnowledgeBasesView({
   const [draftContent, setDraftContent] = React.useState('')
   const [docViewMode, setDocViewMode] = React.useState<'preview' | 'edit'>('preview')
   const [savedHint, setSavedHint] = React.useState(false)
+  const [extractingHotwords, setExtractingHotwords] = React.useState(false)
+  const [pinConfirmDoc, setPinConfirmDoc] = React.useState<KnowledgeDocument | null>(null)
 
   // KB create/edit modal state
   const [kbModalMode, setKbModalMode] = React.useState<'create' | 'edit' | null>(null)
@@ -200,6 +210,26 @@ export function KnowledgeBasesView({
     setSavedHint(true)
   }
 
+  function handlePinButtonClick(doc: KnowledgeDocument): void {
+    if (doc.isPinned) {
+      void onToggleDocumentPin(doc.id, false)
+    } else {
+      setPinConfirmDoc(doc)
+    }
+  }
+
+  async function handleExtractKbHotwords(): Promise<void> {
+    if (!selectedKb) return
+    setExtractingHotwords(true)
+    try {
+      await onExtractHotwords(selectedKb.id)
+    } catch {
+      // Store surfaces error banner
+    } finally {
+      setExtractingHotwords(false)
+    }
+  }
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5">
@@ -305,8 +335,22 @@ export function KnowledgeBasesView({
             </div>
           </main>
         ) : (
-          <div className="flex min-w-0 flex-1 overflow-hidden">
-            {/* Column 2: Document List */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Selected KB Hotwords Summary Bar */}
+            <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-5 py-1.5">
+              <HotwordsEditor
+                variant="summary-dialog"
+                hotwords={selectedKb.hotwords}
+                extracting={extractingHotwords}
+                disabled={busy}
+                label={`知识库热词表（${selectedKb.name}）`}
+                onChange={(hotwords) => void onUpdateKnowledgeBase(selectedKb.id, { hotwords })}
+                onExtract={handleExtractKbHotwords}
+              />
+            </div>
+
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* Column 2: Document List */}
             <div className="flex w-60 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
               <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3">
                 <div className="flex min-w-0 items-center gap-1.5">
@@ -376,13 +420,20 @@ export function KnowledgeBasesView({
                             onClick={() => setSelectedDocId(doc.id)}
                             className="min-w-0 flex-1 text-left cursor-pointer"
                           >
-                            <div
-                              className={cn(
-                                'truncate text-[13px] font-medium',
-                                active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'truncate text-[13px] font-medium',
+                                  active ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
+                                )}
+                              >
+                                {doc.title}
+                              </span>
+                              {doc.isPinned && (
+                                <Badge tone="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                  常驻
+                                </Badge>
                               )}
-                            >
-                              {doc.title}
                             </div>
                             <div className="mt-1 flex items-center gap-1.5 text-[11px] tabular-nums text-[var(--text-muted)]">
                               <span>{SOURCE_TYPE_LABEL[doc.sourceType]}</span>
@@ -390,17 +441,39 @@ export function KnowledgeBasesView({
                               <span>{doc.charCount} 字</span>
                             </div>
                           </button>
-                          <SimpleTooltip label="删除知识文档">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label="删除知识文档"
-                              onClick={() => setDeletingDoc(doc)}
-                              className="h-6 w-6 opacity-0 transition-opacity duration-[120ms] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          </SimpleTooltip>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <SimpleTooltip label={doc.isPinned ? '取消常驻' : '设为常驻知识文档'}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={doc.isPinned ? '取消常驻' : '设为常驻知识文档'}
+                                onClick={() => handlePinButtonClick(doc)}
+                                className={cn(
+                                  'h-6 w-6 transition-opacity duration-[120ms]',
+                                  doc.isPinned
+                                    ? 'text-[var(--accent)] opacity-100'
+                                    : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                )}
+                              >
+                                {doc.isPinned ? (
+                                  <PinOff className="h-3 w-3" />
+                                ) : (
+                                  <Pin className="h-3 w-3" />
+                                )}
+                              </Button>
+                            </SimpleTooltip>
+                            <SimpleTooltip label="删除知识文档">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="删除知识文档"
+                                onClick={() => setDeletingDoc(doc)}
+                                className="h-6 w-6 opacity-0 transition-opacity duration-[120ms] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            </SimpleTooltip>
+                          </div>
                         </div>
                       )
                     })}
@@ -432,6 +505,11 @@ export function KnowledgeBasesView({
                       <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
                         {SOURCE_TYPE_LABEL[selectedDoc.sourceType]}
                       </Badge>
+                      {selectedDoc.isPinned && (
+                        <Badge tone="accent" className="shrink-0 whitespace-nowrap">
+                          常驻
+                        </Badge>
+                      )}
                       <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-[var(--text-muted)]">
                         {draftContent.trim().length} 字
                       </span>
@@ -478,6 +556,27 @@ export function KnowledgeBasesView({
                         <Save className="h-3.5 w-3.5" />
                         <span>保存</span>
                       </Button>
+                      <SimpleTooltip
+                        label={selectedDoc.isPinned ? '取消常驻' : '设为常驻知识文档'}
+                      >
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={selectedDoc.isPinned ? '取消常驻' : '设为常驻知识文档'}
+                          aria-pressed={selectedDoc.isPinned}
+                          onClick={() => handlePinButtonClick(selectedDoc)}
+                          className={cn(
+                            selectedDoc.isPinned &&
+                              'bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+                          )}
+                        >
+                          {selectedDoc.isPinned ? (
+                            <PinOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Pin className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      </SimpleTooltip>
                       <SimpleTooltip label="删除知识文档">
                         <Button
                           variant="ghost"
@@ -519,6 +618,7 @@ export function KnowledgeBasesView({
                   )}
                 </>
               )}
+            </div>
             </div>
           </div>
         )}
@@ -637,6 +737,43 @@ export function KnowledgeBasesView({
                 }}
               >
                 确认删除
+              </Button>
+            </AlertDialogAction>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Pin Document Confirm */}
+      <AlertDialog
+        open={Boolean(pinConfirmDoc)}
+        onOpenChange={(open) => {
+          if (!open) setPinConfirmDoc(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogTitle>设为常驻知识文档？</AlertDialogTitle>
+          <AlertDialogDescription>
+            设为常驻后，整篇文档将全量注入每次提问上下文，请控制篇幅不要太长（当前共{' '}
+            {pinConfirmDoc?.charCount ?? 0} 字）。
+            {pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_WARN_CHAR_LIMIT
+              ? ` 当前文档已超过建议长度（${KNOWLEDGE_PINNED_WARN_CHAR_LIMIT} 字），可能占用较多上下文空间。`
+              : ''}
+          </AlertDialogDescription>
+          <div className="mt-5 flex justify-end gap-2">
+            <AlertDialogCancel asChild>
+              <Button variant="secondary">取消</Button>
+            </AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button
+                variant="primary"
+                onClick={() => {
+                  if (pinConfirmDoc) {
+                    void onToggleDocumentPin(pinConfirmDoc.id, true)
+                    setPinConfirmDoc(null)
+                  }
+                }}
+              >
+                设为常驻
               </Button>
             </AlertDialogAction>
           </div>

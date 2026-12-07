@@ -6,6 +6,7 @@ import type {
   Resume,
   UpdateResumeInput
 } from '@shared/domain'
+import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
@@ -35,6 +36,7 @@ interface ResumesViewProps {
   onImportResume: () => Promise<Resume | null>
   onUpdateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
   onDeleteResume: (id: string) => Promise<void>
+  onExtractHotwords: (resumeId: string) => Promise<string[]>
 }
 
 const SOURCE_TYPE_LABEL: Record<DocumentSourceType, string> = {
@@ -49,13 +51,15 @@ export function ResumesView({
   onCreateResume,
   onImportResume,
   onUpdateResume,
-  onDeleteResume
+  onDeleteResume,
+  onExtractHotwords
 }: ResumesViewProps): React.JSX.Element {
   const [selectedId, setSelectedId] = React.useState<string | null>(resumes[0]?.id ?? null)
   const [draftTitle, setDraftTitle] = React.useState('')
   const [draftContent, setDraftContent] = React.useState('')
   const [viewMode, setViewMode] = React.useState<'preview' | 'edit'>('preview')
   const [savedHint, setSavedHint] = React.useState(false)
+  const [extractingHotwords, setExtractingHotwords] = React.useState(false)
 
   const [createOpen, setCreateOpen] = React.useState(false)
   const [newTitle, setNewTitle] = React.useState('')
@@ -115,6 +119,18 @@ export function ResumesView({
       content: draftContent
     })
     setSavedHint(true)
+  }
+
+  async function handleExtractHotwords(): Promise<void> {
+    if (!selectedResume) return
+    setExtractingHotwords(true)
+    try {
+      await onExtractHotwords(selectedResume.id)
+    } catch {
+      // Store surfaces error banner
+    } finally {
+      setExtractingHotwords(false)
+    }
   }
 
   return (
@@ -290,6 +306,18 @@ export function ResumesView({
                     <span>保存</span>
                   </Button>
                 </div>
+              </div>
+
+              <div className="shrink-0 border-b border-[var(--border-subtle)] px-5 py-1.5">
+                <HotwordsEditor
+                  variant="summary-dialog"
+                  hotwords={selectedResume.hotwords}
+                  extracting={extractingHotwords}
+                  disabled={busy}
+                  onChange={(hotwords) => void onUpdateResume(selectedResume.id, { hotwords })}
+                  onExtract={handleExtractHotwords}
+                  helperText="关联该简历的面试会话监听时，会自动将热词注入语音识别以提升专业术语准确度"
+                />
               </div>
 
               {viewMode === 'preview' ? (

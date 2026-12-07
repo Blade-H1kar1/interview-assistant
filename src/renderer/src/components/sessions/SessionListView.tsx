@@ -1,7 +1,11 @@
 import * as React from 'react'
 import {
+  BookOpen,
+  Briefcase,
   Edit3,
+  FileText,
   Plus,
+  Sparkles,
   Trash2,
   Zap
 } from 'lucide-react'
@@ -25,6 +29,7 @@ import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
+import { groupByTimeBucket } from '@renderer/lib/format'
 import { SessionFormDialog } from './SessionFormDialog'
 
 interface SessionListViewProps {
@@ -38,6 +43,7 @@ interface SessionListViewProps {
   onUpdateSession: (id: string, input: UpdateInterviewSessionInput) => Promise<void>
   onOpenSession: (id: string) => Promise<void>
   onDeleteSession: (id: string) => Promise<void>
+  onExtractSessionHotwords?: (sessionId: string) => Promise<string[]>
 }
 
 function formatDateTime(iso: string): string {
@@ -51,6 +57,18 @@ function formatDateTime(iso: string): string {
   })
 }
 
+function formatMountedKbSummary(
+  mountedKbIds: readonly string[],
+  kbNameById: ReadonlyMap<string, string>
+): string | null {
+  const names = mountedKbIds
+    .map((id) => kbNameById.get(id))
+    .filter((name): name is string => Boolean(name))
+  if (names.length === 0) return null
+  if (names.length <= 2) return names.join('、')
+  return `${names.slice(0, 2).join('、')} +${names.length - 2}`
+}
+
 export function SessionListView({
   sessions,
   resumes,
@@ -61,11 +79,29 @@ export function SessionListView({
   onCreateSession,
   onUpdateSession,
   onOpenSession,
-  onDeleteSession
+  onDeleteSession,
+  onExtractSessionHotwords
 }: SessionListViewProps): React.JSX.Element {
   const [createOpen, setCreateOpen] = React.useState(false)
   const [editingSession, setEditingSession] = React.useState<InterviewSession | null>(null)
   const [deletingSession, setDeletingSession] = React.useState<InterviewSession | null>(null)
+
+  const resumeTitleById = React.useMemo(
+    () => new Map(resumes.map((resume) => [resume.id, resume.title])),
+    [resumes]
+  )
+
+  const kbNameById = React.useMemo(
+    () => new Map(knowledgeBases.map((kb) => [kb.id, kb.name])),
+    [knowledgeBases]
+  )
+
+  const sessionGroups = React.useMemo(
+    () => groupByTimeBucket(sessions, (session) => session.updatedAt),
+    [sessions]
+  )
+
+  const showGroupHeaders = sessionGroups.length >= 2
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -108,92 +144,158 @@ export function SessionListView({
             </div>
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
-            {sessions.map((session) => {
-              const contextParts = [session.position].filter(Boolean)
-              const isListening =
-                audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
-
-              return (
-                <div
-                  key={session.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => void onOpenSession(session.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      void onOpenSession(session.id)
-                    }
-                  }}
-                  className="group flex h-10 items-center justify-between gap-4 px-5 transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] cursor-pointer focus-visible:bg-[var(--bg-surface-hover)] focus-visible:outline-none"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span
-                      className={cn(
-                        'h-2 w-2 shrink-0 rounded-full',
-                        isListening
-                          ? 'bg-[var(--status-active-text)] animate-pulse'
-                          : 'bg-[var(--text-muted)]/45'
-                      )}
-                    />
-                    <span className="shrink-0 max-w-[45%] truncate text-[13px] font-medium text-[var(--text-primary)]">
-                      {session.title}
+          <div className="border-b border-[var(--border-subtle)]">
+            {sessionGroups.map((group) => (
+              <section key={group.key}>
+                {showGroupHeaders && (
+                  <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 px-5 py-1.5">
+                    <span className="text-[11px] font-medium tracking-wide text-[var(--text-muted)]">
+                      {group.label}
                     </span>
-                    {isListening && (
-                      <Badge tone="active" className="shrink-0">
-                        监听中
-                      </Badge>
-                    )}
-                    <span className="min-w-0 truncate text-xs text-[var(--text-muted)]">
-                      {contextParts.length > 0
-                        ? contextParts.join(' / ')
-                        : ''}
+                    <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                      {group.items.length}
                     </span>
                   </div>
+                )}
 
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Badge tone="neutral">
-                      {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
-                    </Badge>
-                    <Badge tone="neutral">{session.qaCount} 题</Badge>
-                    <span className="w-[82px] text-right font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {formatDateTime(session.updatedAt)}
-                    </span>
-                    <div className="flex w-14 items-center justify-end gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">
-                      <SimpleTooltip label="编辑岗位上下文">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label="编辑岗位上下文"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setEditingSession(session)
-                          }}
-                          className="h-6 w-6"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </Button>
-                      </SimpleTooltip>
-                      <SimpleTooltip label="删除面试会话">
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          aria-label="删除面试会话"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setDeletingSession(session)
-                          }}
-                          className="h-6 w-6 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </SimpleTooltip>
-                    </div>
-                  </div>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {group.items.map((session) => {
+                    const isListening =
+                      audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
+                    const isActive = isListening || session.status === 'active'
+                    const position = session.position.trim()
+                    const resumeTitle = session.resumeId
+                      ? resumeTitleById.get(session.resumeId) ?? null
+                      : null
+                    const kbSummary = formatMountedKbSummary(session.mountedKbIds, kbNameById)
+                    const hotwordCount = session.hotwords.length
+                    const hasMetadata = Boolean(position || resumeTitle || kbSummary || hotwordCount > 0)
+
+                    return (
+                      <div
+                        key={session.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => void onOpenSession(session.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            void onOpenSession(session.id)
+                          }
+                        }}
+                        className="group cursor-pointer px-5 py-3 transition-colors duration-[120ms] hover:bg-[var(--bg-surface-hover)] focus-within:bg-[var(--bg-surface-hover)] focus-visible:outline-none"
+                      >
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                            <span
+                              className={cn(
+                                'h-2 w-2 shrink-0 rounded-full',
+                                isListening
+                                  ? 'bg-[var(--status-active-text)] animate-pulse'
+                                  : isActive
+                                    ? 'bg-[var(--status-active-text)]'
+                                    : 'bg-[var(--text-muted)]/45'
+                              )}
+                            />
+                            <span className="min-w-0 truncate text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
+                              {session.title}
+                            </span>
+                            {isListening ? (
+                              <Badge tone="active" className="shrink-0">
+                                监听中
+                              </Badge>
+                            ) : session.status === 'ended' ? (
+                              <Badge tone="ended" className="shrink-0">
+                                复盘态
+                              </Badge>
+                            ) : null}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-3">
+                            <div className="flex w-[72px] shrink-0 justify-end">
+                              <Badge tone="neutral">
+                                {session.captureMode === 'dual' ? '双路模式' : '单麦模式'}
+                              </Badge>
+                            </div>
+                            <span className="w-[68px] shrink-0 text-right text-xs tabular-nums text-[var(--text-secondary)]">
+                              共 {session.qaCount} 题
+                            </span>
+                            <div className="relative flex h-6 w-[92px] shrink-0 items-center justify-end">
+                              <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] transition-opacity duration-[120ms] group-hover:opacity-0 group-focus-within:opacity-0">
+                                {formatDateTime(session.updatedAt)}
+                              </span>
+                              <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center justify-end gap-0.5 bg-[var(--bg-surface-hover)] pl-2 opacity-0 transition-opacity duration-[120ms] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                                <SimpleTooltip label="编辑岗位上下文">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="编辑岗位上下文"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setEditingSession(session)
+                                    }}
+                                    className="h-6 w-6"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </SimpleTooltip>
+                                <SimpleTooltip label="删除面试会话">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    aria-label="删除面试会话"
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      setDeletingSession(session)
+                                    }}
+                                    className="h-6 w-6 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                </SimpleTooltip>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 pl-[18px] text-xs text-[var(--text-secondary)]">
+                          {hasMetadata ? (
+                            <>
+                              {position && (
+                                <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1.5">
+                                  <Briefcase className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                  <span className="truncate">{position}</span>
+                                </span>
+                              )}
+                              {resumeTitle && (
+                                <span className="inline-flex min-w-0 max-w-[240px] items-center gap-1.5">
+                                  <FileText className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                  <span className="truncate">{resumeTitle}</span>
+                                </span>
+                              )}
+                              {kbSummary && (
+                                <span className="inline-flex min-w-0 max-w-[280px] items-center gap-1.5">
+                                  <BookOpen className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                  <span className="truncate">{kbSummary}</span>
+                                </span>
+                              )}
+                              {hotwordCount > 0 && (
+                                <span className="inline-flex shrink-0 items-center gap-1.5 tabular-nums">
+                                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                                  <span>热词 {hotwordCount}</span>
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[var(--text-muted)]">未关联资料</span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
-              )
-            })}
+              </section>
+            ))}
           </div>
         )}
       </main>
@@ -223,6 +325,7 @@ export function SessionListView({
             await onUpdateSession(editingSession.id, values)
           }
         }}
+        onExtractHotwords={onExtractSessionHotwords}
       />
 
       <AlertDialog

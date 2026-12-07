@@ -35,6 +35,21 @@ const SHORTCUT_ITEMS: Array<{
     action: 'screenshotQa',
     label: '截屏提问',
     description: '隐藏窗口并截取当前屏幕发起解答'
+  },
+  {
+    action: 'prevQuestion',
+    label: '上一题',
+    description: '在悬浮模式中切换到上一条问答记录'
+  },
+  {
+    action: 'nextQuestion',
+    label: '下一题',
+    description: '在悬浮模式中切换到下一条问答记录'
+  },
+  {
+    action: 'toggleClickThrough',
+    label: '切换鼠标穿透',
+    description: '开启或关闭悬浮窗的鼠标点击穿透'
   }
 ]
 

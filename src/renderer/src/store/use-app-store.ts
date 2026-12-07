@@ -20,6 +20,7 @@ import {
   type DesktopWindowState,
   type ExportSessionMarkdownInput,
   type ExportSessionMarkdownResult,
+  type HotwordExtractTargetType,
   type InterviewSession,
   type InterviewSessionDetail,
   type KnowledgeBase,
@@ -45,7 +46,9 @@ import {
   type VoiceprintProfileSummary,
   type WindowMode
 } from '@shared/domain'
-import { rendererAudioCapture } from '@renderer/lib/audio-capture'
+import { rendererAudioCapture, type AudioLevels } from '@renderer/lib/audio-capture'
+
+const ZERO_AUDIO_LEVELS: AudioLevels = { system: 0, mic: 0 }
 
 export function isFloatingOverlayWindow(): boolean {
   if (typeof window === 'undefined') return false
@@ -54,7 +57,8 @@ export function isFloatingOverlayWindow(): boolean {
 
 async function syncMainWindowAudioCapture(
   status: AudioCaptureStatus,
-  micDeviceId: string
+  micDeviceId: string,
+  onLevel?: (levels: AudioLevels) => void
 ): Promise<void> {
   if (isFloatingOverlayWindow()) return
   await rendererAudioCapture.sync(
@@ -62,13 +66,27 @@ async function syncMainWindowAudioCapture(
     status.captureMode,
     status.transcribeMyVoice,
     (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
-    micDeviceId
+    micDeviceId,
+    onLevel
   )
 }
 
 function stopMainWindowAudioCapture(): void {
   if (isFloatingOverlayWindow()) return
   rendererAudioCapture.stopAll()
+}
+
+export interface AsrReconnectNotice {
+  sessionId: string
+  channel: AudioChannel
+  attempt: number
+  maxAttempts: number
+  reason?: string
+}
+
+export interface AsrErrorState {
+  sessionId: string | null
+  message: string
 }
 
 export interface InterimTranscriptState {
@@ -95,6 +113,9 @@ interface AppState {
   voiceprintProfile: VoiceprintProfileSummary
   voiceprintDownloadProgress: VoiceprintDownloadProgress | null
   audioCaptureStatus: AudioCaptureStatus
+  audioLevels: AudioLevels
+  asrReconnectNotice: AsrReconnectNotice | null
+  asrError: AsrErrorState | null
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
@@ -106,9 +127,11 @@ interface AppState {
   bootstrap: () => Promise<void>
   setActiveNav: (nav: NavSection) => void
   clearError: () => void
+  clearAsrError: () => void
   clearShortcutNotice: () => void
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
   setWindowMode: (mode: WindowMode, sessionId?: string) => Promise<void>
+  setFloatingClickThrough: (enabled: boolean) => Promise<void>
   triggerScreenshotQa: (sessionId?: string) => Promise<void>
   handleDesktopEvent: (event: DesktopEvent) => void
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
@@ -163,7 +186,9 @@ interface AppState {
     id: string,
     input: UpdateKnowledgeDocumentInput
   ) => Promise<KnowledgeDocument>
+  toggleDocumentPin: (docId: string, isPinned: boolean) => Promise<KnowledgeDocument>
   deleteKnowledgeDocument: (kbId: string, id: string) => Promise<void>
+  extractHotwords: (targetType: HotwordExtractTargetType, targetId: string) => Promise<string[]>
 }
 
 function formatErrorMessage(err: unknown): string {
@@ -218,6 +243,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   voiceprintProfile: DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   voiceprintDownloadProgress: null,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+  audioLevels: ZERO_AUDIO_LEVELS,
+  asrReconnectNotice: null,
+  asrError: null,
   interimTranscripts: {},
   sessions: [],
   activeSessionDetail: null,
@@ -289,6 +317,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ error: null })
   },
 
+  clearAsrError: () => {
+    set({ asrError: null })
+  },
+
   clearShortcutNotice: () => {
     set({ shortcutNotice: null })
   },
@@ -301,7 +333,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (patch.micDeviceId !== undefined) {
         const status = get().audioCaptureStatus
         if (status.active) {
-          await syncMainWindowAudioCapture(status, settings.micDeviceId)
+          await syncMainWindowAudioCapture(status, settings.micDeviceId, (audioLevels) =>
+            set({ audioLevels })
+          )
         }
       }
     } catch (err) {
@@ -313,6 +347,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       set({ error: null })
       const desktopWindowState = await window.interviewAssist.setWindowMode(mode, sessionId)
+      set({ desktopWindowState })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  setFloatingClickThrough: async (enabled) => {
+    try {
+      set({ error: null })
+      const desktopWindowState = await window.interviewAssist.setFloatingClickThrough(enabled)
       set({ desktopWindowState })
     } catch (err) {
       set({ error: formatErrorMessage(err) })
@@ -411,18 +455,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   startAudioCapture: async (sessionId) => {
-    set({ error: null })
+    set({ error: null, asrError: null, asrReconnectNotice: null })
     try {
       const status = await window.interviewAssist.startAudioCapture(sessionId)
       set({ audioCaptureStatus: status, interimTranscripts: {} })
-      await syncMainWindowAudioCapture(status, get().settings.micDeviceId)
+      await syncMainWindowAudioCapture(status, get().settings.micDeviceId, (audioLevels) =>
+        set({ audioLevels })
+      )
     } catch (err) {
       stopMainWindowAudioCapture()
       await window.interviewAssist.stopAudioCapture().catch(() => {})
+      const message = formatErrorMessage(err)
       set({
         audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+        audioLevels: ZERO_AUDIO_LEVELS,
+        asrReconnectNotice: null,
+        asrError: { sessionId, message },
         interimTranscripts: {},
-        error: formatErrorMessage(err)
+        error: message
       })
     }
   },
@@ -431,10 +481,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     stopMainWindowAudioCapture()
     try {
       const status = await window.interviewAssist.stopAudioCapture()
-      set({ audioCaptureStatus: status, interimTranscripts: {} })
+      set({
+        audioCaptureStatus: status,
+        audioLevels: ZERO_AUDIO_LEVELS,
+        asrReconnectNotice: null,
+        asrError: null,
+        interimTranscripts: {}
+      })
     } catch (err) {
       set({
         audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+        audioLevels: ZERO_AUDIO_LEVELS,
+        asrReconnectNotice: null,
         interimTranscripts: {},
         error: formatErrorMessage(err)
       })
@@ -445,9 +503,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (event.type === 'status') {
       set({
         audioCaptureStatus: event.status,
-        ...(event.status.active ? {} : { interimTranscripts: {} })
+        ...(event.status.active
+          ? {}
+          : {
+              interimTranscripts: {},
+              audioLevels: ZERO_AUDIO_LEVELS,
+              asrReconnectNotice: null
+            })
       })
-      void syncMainWindowAudioCapture(event.status, get().settings.micDeviceId).catch((err) => {
+      void syncMainWindowAudioCapture(
+        event.status,
+        get().settings.micDeviceId,
+        (audioLevels) => set({ audioLevels })
+      ).catch((err) => {
         set({ error: formatErrorMessage(err) })
       })
       return
@@ -494,8 +562,62 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    if (event.type === 'speakerUpdated') {
+      const targetIds = new Set(event.segmentIds)
+      set((state) => {
+        const detail = state.activeSessionDetail
+        if (!detail || detail.session.id !== event.sessionId) return state
+        let changed = false
+        const nextSegments = detail.transcriptSegments.map((segment) => {
+          if (!targetIds.has(segment.id) || segment.speaker === event.speaker) {
+            return segment
+          }
+          changed = true
+          return { ...segment, speaker: event.speaker }
+        })
+        if (!changed) return state
+        return {
+          activeSessionDetail: {
+            ...detail,
+            transcriptSegments: nextSegments
+          }
+        }
+      })
+      return
+    }
+
+    if (event.type === 'reconnecting') {
+      set({
+        asrError: null,
+        asrReconnectNotice: {
+          sessionId: event.sessionId,
+          channel: event.channel,
+          attempt: event.attempt,
+          maxAttempts: event.maxAttempts,
+          reason: event.reason
+        }
+      })
+      return
+    }
+
+    if (event.type === 'reconnected') {
+      set({
+        asrReconnectNotice: null,
+        asrError: null,
+        shortcutNotice: '语音识别连接已恢复'
+      })
+      return
+    }
+
     if (event.type === 'error') {
-      set({ error: event.message })
+      set({
+        error: event.message,
+        asrReconnectNotice: null,
+        asrError: {
+          sessionId: event.sessionId,
+          message: event.message
+        }
+      })
     }
   },
 
@@ -710,6 +832,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    if (event.type === 'aborted') {
+      set({
+        streamingQa: null,
+        qaCheckingSessionId: null
+      })
+      return
+    }
+
     if (event.type === 'error') {
       set({
         streamingQa: null,
@@ -903,6 +1033,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  toggleDocumentPin: async (docId, isPinned) => {
+    set({ error: null })
+    try {
+      const updated = await window.interviewAssist.updateKnowledgeDocument(docId, { isPinned })
+      set((state) => {
+        const existing = state.knowledgeDocumentsByKbId[updated.kbId]
+        if (!existing) return state
+        return {
+          knowledgeDocumentsByKbId: {
+            ...state.knowledgeDocumentsByKbId,
+            [updated.kbId]: existing.map((doc) => (doc.id === updated.id ? updated : doc))
+          }
+        }
+      })
+      return updated
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      throw err
+    }
+  },
+
   deleteKnowledgeDocument: async (kbId, id) => {
     set({ busy: true, error: null })
     try {
@@ -911,6 +1062,46 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ busy: false })
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
+    }
+  },
+
+  extractHotwords: async (targetType, targetId) => {
+    set({ error: null })
+    try {
+      const result = await window.interviewAssist.extractHotwords({ targetType, targetId })
+      if (targetType === 'resume') {
+        set((state) => ({
+          resumes: state.resumes.map((item) =>
+            item.id === targetId ? { ...item, hotwords: result.hotwords } : item
+          )
+        }))
+      } else if (targetType === 'knowledgeBase') {
+        set((state) => ({
+          knowledgeBases: state.knowledgeBases.map((item) =>
+            item.id === targetId ? { ...item, hotwords: result.hotwords } : item
+          )
+        }))
+      } else if (targetType === 'session') {
+        set((state) => ({
+          sessions: state.sessions.map((item) =>
+            item.id === targetId ? { ...item, hotwords: result.hotwords } : item
+          ),
+          activeSessionDetail:
+            state.activeSessionDetail && state.activeSessionDetail.session.id === targetId
+              ? {
+                  ...state.activeSessionDetail,
+                  session: {
+                    ...state.activeSessionDetail.session,
+                    hotwords: result.hotwords
+                  }
+                }
+              : state.activeSessionDetail
+        }))
+      }
+      return result.hotwords
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      throw err
     }
   },
 

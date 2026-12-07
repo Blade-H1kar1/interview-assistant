@@ -31,6 +31,9 @@ export function App(): React.JSX.Element {
     voiceprintProfile,
     voiceprintDownloadProgress,
     audioCaptureStatus,
+    audioLevels,
+    asrReconnectNotice,
+    asrError,
     interimTranscripts,
     sessions,
     activeSessionDetail,
@@ -42,9 +45,11 @@ export function App(): React.JSX.Element {
     bootstrap,
     setActiveNav,
     clearError,
+    clearAsrError,
     clearShortcutNotice,
     updateSettings,
     setWindowMode,
+    setFloatingClickThrough,
     triggerScreenshotQa,
     handleDesktopEvent,
     updateLlmConfig,
@@ -85,7 +90,9 @@ export function App(): React.JSX.Element {
     createKnowledgeDocument,
     importKnowledgeDocumentsFromDialog,
     updateKnowledgeDocument,
-    deleteKnowledgeDocument
+    toggleDocumentPin,
+    deleteKnowledgeDocument,
+    extractHotwords
   } = useAppStore()
 
   React.useEffect(() => {
@@ -159,6 +166,7 @@ export function App(): React.JSX.Element {
         <FloatingOverlayView
           detail={activeSessionDetail}
           settings={settings}
+          desktopWindowState={desktopWindowState}
           llmConfig={llmConfig}
           asrConfig={asrConfig}
           audioCaptureStatus={audioCaptureStatus}
@@ -170,6 +178,7 @@ export function App(): React.JSX.Element {
           onClearError={clearError}
           onClearShortcutNotice={clearShortcutNotice}
           onReturnToMain={() => setWindowMode('main')}
+          onSetFloatingClickThrough={setFloatingClickThrough}
           onQuickAnswer={quickAnswer}
           onScreenshotQa={triggerScreenshotQa}
           onStartAudioCapture={startAudioCapture}
@@ -215,6 +224,9 @@ export function App(): React.JSX.Element {
             llmConfig={llmConfig}
             asrConfig={asrConfig}
             audioCaptureStatus={audioCaptureStatus}
+            audioLevels={audioLevels}
+            asrReconnectNotice={asrReconnectNotice}
+            asrError={asrError}
             interimTranscripts={interimTranscripts}
             streamingQa={streamingQa}
             qaCheckingSessionId={qaCheckingSessionId}
@@ -232,6 +244,7 @@ export function App(): React.JSX.Element {
             onEnterFloatingMode={(sessionId) => setWindowMode('floating', sessionId)}
             onStartAudioCapture={startAudioCapture}
             onStopAudioCapture={stopAudioCapture}
+            onClearAsrError={clearAsrError}
           />
         )
       }
@@ -252,6 +265,7 @@ export function App(): React.JSX.Element {
           onUpdateSession={updateSession}
           onOpenSession={openSession}
           onDeleteSession={deleteSession}
+          onExtractSessionHotwords={(sessionId) => extractHotwords('session', sessionId)}
         />
       )
     }
@@ -265,6 +279,7 @@ export function App(): React.JSX.Element {
           onImportResume={importResumeFromDialog}
           onUpdateResume={updateResume}
           onDeleteResume={deleteResume}
+          onExtractHotwords={(resumeId) => extractHotwords('resume', resumeId)}
         />
       )
     }
@@ -282,7 +297,9 @@ export function App(): React.JSX.Element {
           onCreateDocument={createKnowledgeDocument}
           onImportDocuments={importKnowledgeDocumentsFromDialog}
           onUpdateDocument={updateKnowledgeDocument}
+          onToggleDocumentPin={toggleDocumentPin}
           onDeleteDocument={deleteKnowledgeDocument}
+          onExtractHotwords={(kbId) => extractHotwords('knowledgeBase', kbId)}
         />
       )
     }

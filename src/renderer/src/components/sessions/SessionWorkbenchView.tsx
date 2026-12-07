@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Activity,
   ArrowLeft,
   BookOpen,
   Check,
@@ -15,11 +16,14 @@ import {
   MicOff,
   PictureInPicture2,
   Pin,
+  RefreshCw,
   Scan,
   Send,
   Settings,
   SlidersHorizontal,
+  Square,
   Trash2,
+  Volume2,
   X,
   Zap
 } from 'lucide-react'
@@ -44,11 +48,23 @@ import {
   type Speaker,
   type UpdateInterviewSessionInput
 } from '@shared/domain'
-import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
+import type {
+  AsrErrorState,
+  AsrReconnectNotice,
+  InterimTranscriptState,
+  StreamingQaState
+} from '@renderer/store/use-app-store'
+import {
+  runAudioSelfCheck,
+  type AudioLevels,
+  type AudioSelfCheckChannelResult,
+  type AudioSelfCheckResult
+} from '@renderer/lib/audio-capture'
 import { AnswerPreferencesDialog } from '@renderer/components/qa/AnswerPreferencesDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { SimpleTooltip } from '@renderer/components/ui/tooltip'
@@ -63,6 +79,9 @@ interface SessionWorkbenchViewProps {
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   audioCaptureStatus: AudioCaptureStatus
+  audioLevels: AudioLevels
+  asrReconnectNotice: AsrReconnectNotice | null
+  asrError: AsrErrorState | null
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
   qaCheckingSessionId: string | null
@@ -82,6 +101,7 @@ interface SessionWorkbenchViewProps {
   onEnterFloatingMode: (sessionId: string) => Promise<void>
   onStartAudioCapture: (sessionId: string) => Promise<void>
   onStopAudioCapture: () => Promise<void>
+  onClearAsrError: () => void
 }
 
 const SPEAKER_BADGE_CLASS: Record<Speaker, string> = {
@@ -140,6 +160,17 @@ function saveColumnWidths(widths: WorkbenchColumnWidths): void {
   }
 }
 
+function renderSelfCheckBadge(result?: AudioSelfCheckChannelResult): React.JSX.Element | null {
+  if (!result) return null
+  if (result.status === 'detected') {
+    return <Badge tone="active">{result.message}</Badge>
+  }
+  if (result.status === 'error') {
+    return <Badge tone="danger">采集异常</Badge>
+  }
+  return <Badge tone="neutral">{result.message}</Badge>
+}
+
 export function SessionWorkbenchView({
   detail,
   resumes,
@@ -148,6 +179,9 @@ export function SessionWorkbenchView({
   llmConfig,
   asrConfig,
   audioCaptureStatus,
+  audioLevels,
+  asrReconnectNotice,
+  asrError,
   interimTranscripts,
   streamingQa,
   qaCheckingSessionId,
@@ -164,10 +198,16 @@ export function SessionWorkbenchView({
   onExportSessionMarkdown,
   onEnterFloatingMode,
   onStartAudioCapture,
-  onStopAudioCapture
+  onStopAudioCapture,
+  onClearAsrError
 }: SessionWorkbenchViewProps): React.JSX.Element {
   const { session, transcriptSegments, qaRecords } = detail
   const [prefsOpen, setPrefsOpen] = React.useState(false)
+  const [selfCheckOpen, setSelfCheckOpen] = React.useState(false)
+  const [selfChecking, setSelfChecking] = React.useState(false)
+  const [selfCheckLevels, setSelfCheckLevels] = React.useState<AudioLevels>({ system: 0, mic: 0 })
+  const [selfCheckResult, setSelfCheckResult] = React.useState<AudioSelfCheckResult | null>(null)
+  const selfCheckAbortRef = React.useRef<AbortController | null>(null)
   const [questionInput, setQuestionInput] = React.useState('')
   const [pastedImageDataUrl, setPastedImageDataUrl] = React.useState<string | null>(null)
   const [capturingScreenshot, setCapturingScreenshot] = React.useState(false)
@@ -195,6 +235,54 @@ export function SessionWorkbenchView({
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession =
     audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
+  const activeReconnectNotice =
+    asrReconnectNotice && asrReconnectNotice.sessionId === session.id ? asrReconnectNotice : null
+  const activeAsrError =
+    asrError && (asrError.sessionId === null || asrError.sessionId === session.id)
+      ? asrError
+      : null
+  const showMicLiveBar =
+    session.captureMode === 'mic' || isMicTranscriptionRequired(settings)
+
+  React.useEffect(() => {
+    return () => {
+      selfCheckAbortRef.current?.abort()
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (isCapturingThisSession && selfChecking) {
+      selfCheckAbortRef.current?.abort()
+    }
+  }, [isCapturingThisSession, selfChecking])
+
+  async function handleToggleSelfCheck(): Promise<void> {
+    if (selfChecking) {
+      selfCheckAbortRef.current?.abort()
+      return
+    }
+    const controller = new AbortController()
+    selfCheckAbortRef.current = controller
+    setSelfChecking(true)
+    setSelfCheckResult(null)
+    setSelfCheckLevels({ system: 0, mic: 0 })
+    try {
+      const result = await runAudioSelfCheck({
+        captureMode: session.captureMode,
+        micDeviceId: settings.micDeviceId,
+        durationMs: 3000,
+        signal: controller.signal,
+        onLevel: setSelfCheckLevels
+      })
+      setSelfCheckResult(result)
+    } finally {
+      if (selfCheckAbortRef.current === controller) {
+        selfCheckAbortRef.current = null
+      }
+      setSelfChecking(false)
+      setSelfCheckLevels({ system: 0, mic: 0 })
+    }
+  }
   const activeInterims = Object.values(interimTranscripts).filter(
     (item): item is InterimTranscriptState => Boolean(item && item.sessionId === session.id)
   )
@@ -946,10 +1034,168 @@ export function SessionWorkbenchView({
                 </Badge>
               )}
             </div>
-            <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
-              共 {transcriptSegments.length} 条
-            </span>
+            <div className="flex items-center gap-1.5">
+              {!isCapturingThisSession && (
+                <Popover
+                  open={selfCheckOpen}
+                  onOpenChange={(nextOpen) => {
+                    setSelfCheckOpen(nextOpen)
+                    if (!nextOpen) {
+                      selfCheckAbortRef.current?.abort()
+                    }
+                  }}
+                >
+                  <PopoverTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]">
+                      <Activity className="h-3 w-3" />
+                      <span>音频自检</span>
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-64 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">
+                        面试前音频自检
+                      </span>
+                      <Button
+                        type="button"
+                        variant={selfChecking ? 'danger' : 'primary'}
+                        size="sm"
+                        onClick={() => void handleToggleSelfCheck()}
+                        className="h-6 px-2 text-[11px]"
+                      >
+                        {selfChecking ? (
+                          <Square className="h-2.5 w-2.5" />
+                        ) : (
+                          <Activity className="h-3 w-3" />
+                        )}
+                        <span>{selfChecking ? '停止' : '开始检测'}</span>
+                      </Button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                      本地检测 3 秒，不消耗云端识别额度
+                    </p>
+                    <div className="mt-2.5 space-y-2">
+                      {session.captureMode === 'dual' && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                              <Volume2 className="h-3 w-3 text-[var(--text-muted)]" />
+                              <span>系统音频</span>
+                            </span>
+                            {renderSelfCheckBadge(selfCheckResult?.system)}
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
+                            <div
+                              className="h-full rounded-full bg-[var(--accent)] transition-all duration-[120ms]"
+                              style={{ width: `${Math.round(selfCheckLevels.system * 100)}%` }}
+                            />
+                          </div>
+                          {selfCheckResult?.system?.status === 'error' && (
+                            <p className="text-[11px] text-[var(--danger)]">
+                              {selfCheckResult.system.message}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                            <Mic className="h-3 w-3 text-[var(--text-muted)]" />
+                            <span>麦克风</span>
+                          </span>
+                          {renderSelfCheckBadge(selfCheckResult?.mic)}
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--status-active-text)] transition-all duration-[120ms]"
+                            style={{ width: `${Math.round(selfCheckLevels.mic * 100)}%` }}
+                          />
+                        </div>
+                        {selfCheckResult?.mic?.status === 'error' && (
+                          <p className="text-[11px] text-[var(--danger)]">
+                            {selfCheckResult.mic.message}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+              )}
+              <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                共 {transcriptSegments.length} 条
+              </span>
+            </div>
           </div>
+
+          {/* Live Audio Level Bars while capturing */}
+          {isCapturingThisSession && (
+            <div className="flex items-center gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2">
+              {session.captureMode === 'dual' && (
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <Volume2 className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">系统</span>
+                  <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--accent)] transition-all duration-[120ms]"
+                      style={{ width: `${Math.round(audioLevels.system * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {showMicLiveBar && (
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <Mic className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">麦克风</span>
+                  <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
+                    <div
+                      className="h-full rounded-full bg-[var(--status-active-text)] transition-all duration-[120ms]"
+                      style={{ width: `${Math.round(audioLevels.mic * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ASR Reconnecting / Reconnect Failed Status Banner */}
+          {activeReconnectNotice && (
+            <div className="flex items-center gap-2 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3.5 py-2 text-[11px] text-[var(--accent)]">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              <span className="min-w-0 flex-1 truncate">
+                语音识别重连中（{activeReconnectNotice.attempt}/{activeReconnectNotice.maxAttempts}）…
+              </span>
+            </div>
+          )}
+
+          {activeAsrError && !activeReconnectNotice && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2 text-[11px] text-[var(--danger)]"
+            >
+              <span className="min-w-0 flex-1 truncate">{activeAsrError.message}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={togglingCapture}
+                  onClick={() => void onStartAudioCapture(session.id)}
+                  className="h-6 px-2 text-[11px]"
+                >
+                  <RefreshCw className={cn('h-3 w-3', togglingCapture && 'animate-spin')} />
+                  <span>重新连接</span>
+                </Button>
+                <button
+                  type="button"
+                  aria-label="关闭语音识别错误提示"
+                  onClick={onClearAsrError}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {session.captureMode === 'dual' && (
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
