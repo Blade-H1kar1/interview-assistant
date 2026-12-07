@@ -31,6 +31,7 @@ import {
   UpdateKnowledgeDocumentInputSchema,
   UpdateLlmConfigInputSchema,
   UpdateResumeInputSchema,
+  UpdateTranscriptSpeakerInputSchema,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -60,12 +61,12 @@ import {
   type KnowledgeDocument,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
+  type ManualSpeaker,
   type QaRecord,
   type QaStreamEvent,
   type QaTriggerType,
   type Resume,
   type ShortcutAction,
-  type SingleMicSpeakerMode,
   type Speaker,
   type StreamingQaSnapshot,
   type TranscriptSegment,
@@ -84,7 +85,13 @@ import {
   type WindowMode
 } from '@shared/domain'
 import { AsrSessionManager } from './asr-session-manager'
-import { openDatabase, updateTranscriptSegmentsSpeaker, type SqliteDb } from './db'
+import {
+  deleteTranscriptSegmentById,
+  openDatabase,
+  updateTranscriptSegmentSpeaker,
+  updateTranscriptSegmentText,
+  type SqliteDb
+} from './db'
 import {
   cleanupSessionAttachments,
   deleteSessionImageFile,
@@ -105,12 +112,10 @@ import {
   buildQaMessages,
   maskApiKey,
   SKIP_GATE_TOKEN,
-  SKIP_INTERVIEWER_TOKEN,
-  SKIP_ME_TOKEN,
-  splitTwoSectionAnswer,
-  type SkipGateMode
+  splitTwoSectionAnswer
 } from './prompt-builder'
-import { selectSegmentIdsToUpdate, TriggerEngine } from './trigger-engine'
+import { TranscriptPostProcessor } from './transcript-post-processor'
+import { TriggerEngine } from './trigger-engine'
 import { VoiceprintService } from './voiceprint-service'
 
 export interface CreateApplicationCoreOptions {
@@ -154,6 +159,11 @@ export interface ApplicationCore {
   quickAnswer(sessionId: string): Promise<QaRecord | null>
   deleteQaRecord(sessionId: string, qaRecordId: string): InterviewSessionDetail
   deleteTranscriptSegment(sessionId: string, segmentId: string): InterviewSessionDetail
+  updateTranscriptSegmentSpeaker(
+    sessionId: string,
+    segmentId: string,
+    speaker: ManualSpeaker
+  ): TranscriptSegment
   getActiveQaStream(): StreamingQaSnapshot | null
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   listResumes(): Resume[]
@@ -415,27 +425,11 @@ function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
 
 interface SkipGateStreamController {
   readonly skipped: boolean
-  readonly skippedSpeaker: Speaker | null
   pushDelta(delta: string): void
   finalize(streamedResult: string): string | null
 }
 
-const SKIP_CONTROL_TOKENS: ReadonlyArray<{ token: string; speaker: Speaker | null }> = [
-  { token: SKIP_INTERVIEWER_TOKEN, speaker: 'interviewer' },
-  { token: SKIP_ME_TOKEN, speaker: 'me' },
-  { token: SKIP_GATE_TOKEN, speaker: null }
-]
-
-const MAX_SKIP_PREFIX_BUFFER_CHARS = SKIP_INTERVIEWER_TOKEN.length
-
-function matchSkipControlToken(upperText: string): { matched: true; speaker: Speaker | null } | null {
-  for (const entry of SKIP_CONTROL_TOKENS) {
-    if (upperText.startsWith(entry.token)) {
-      return { matched: true, speaker: entry.speaker }
-    }
-  }
-  return null
-}
+const MAX_SKIP_PREFIX_BUFFER_CHARS = SKIP_GATE_TOKEN.length
 
 function isPotentialSkipTokenPrefix(upperText: string, rawLength: number): boolean {
   if (upperText.length === 0) {
@@ -444,22 +438,18 @@ function isPotentialSkipTokenPrefix(upperText: string, rawLength: number): boole
   if (upperText.length >= MAX_SKIP_PREFIX_BUFFER_CHARS) {
     return false
   }
-  return SKIP_CONTROL_TOKENS.some(({ token }) => token.startsWith(upperText))
+  return SKIP_GATE_TOKEN.startsWith(upperText)
 }
 
 function createSkipGateStreamController(params: {
   enableSkipGate: boolean
-  attributionOnly?: boolean
   abortController: AbortController
-  onPass?: () => void
   onStart: () => void
   onDelta: (delta: string, rawAnswer: string) => void
 }): SkipGateStreamController {
   let state: 'buffering' | 'passing' | 'skipped' = params.enableSkipGate ? 'buffering' : 'passing'
-  let skippedSpeaker: Speaker | null = null
   let buffer = ''
   let rawAnswer = ''
-  const attributionOnly = Boolean(params.attributionOnly)
 
   if (state === 'passing') {
     params.onStart()
@@ -470,34 +460,22 @@ function createSkipGateStreamController(params: {
       return state === 'skipped'
     },
 
-    get skippedSpeaker(): Speaker | null {
-      return skippedSpeaker
-    },
-
     pushDelta(delta: string): void {
       if (state === 'skipped') return
 
       if (state === 'buffering') {
         buffer += delta
         const upper = buffer.trimStart().toUpperCase()
-        const matched = matchSkipControlToken(upper)
-        if (matched) {
+        if (upper.startsWith(SKIP_GATE_TOKEN)) {
           state = 'skipped'
-          skippedSpeaker = matched.speaker
           params.abortController.abort()
           return
         }
         if (isPotentialSkipTokenPrefix(upper, buffer.length)) {
           return
         }
-        if (attributionOnly) {
-          state = 'skipped'
-          params.abortController.abort()
-          return
-        }
         state = 'passing'
         rawAnswer = buffer
-        params.onPass?.()
         params.onStart()
         params.onDelta(buffer, rawAnswer)
         return
@@ -512,23 +490,12 @@ function createSkipGateStreamController(params: {
 
       if (state === 'buffering') {
         const candidate = (buffer || streamedResult).trim()
-        if (!candidate) {
-          state = 'skipped'
-          return null
-        }
-        const matched = matchSkipControlToken(candidate.toUpperCase())
-        if (matched) {
-          state = 'skipped'
-          skippedSpeaker = matched.speaker
-          return null
-        }
-        if (attributionOnly) {
+        if (!candidate || candidate.toUpperCase().startsWith(SKIP_GATE_TOKEN)) {
           state = 'skipped'
           return null
         }
         state = 'passing'
         rawAnswer = buffer || streamedResult
-        params.onPass?.()
         params.onStart()
         params.onDelta(rawAnswer, rawAnswer)
         return rawAnswer
@@ -659,7 +626,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     segmentIds: string[]
     questionText: string
     startedAtMs: number
-    attributionOnly: boolean
   }
 
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
@@ -747,10 +713,21 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     try {
       const parsed = JSON.parse(raw) as Partial<AppSettings> & {
         answerStyle?: string
+        singleMicSpeakerMode?: string
         shortcuts?: Partial<GlobalShortcuts> & { toggleStealth?: string }
       }
       const parsedShortcuts: Partial<GlobalShortcuts> = parsed.shortcuts ?? {}
       const normalizedAnswerStyle = parsed.answerStyle === 'custom' ? 'custom' : 'default'
+      const normalizedSingleMicAiSpeakerEnabled =
+        typeof parsed.singleMicAiSpeakerEnabled === 'boolean'
+          ? parsed.singleMicAiSpeakerEnabled
+          : typeof parsed.singleMicSpeakerMode === 'string'
+            ? parsed.singleMicSpeakerMode !== 'voiceprint_only'
+            : DEFAULT_APP_SETTINGS.singleMicAiSpeakerEnabled
+      const normalizedPolishLevel =
+        parsed.transcriptPolishLevel === 'standard' || parsed.transcriptPolishLevel === 'advanced'
+          ? parsed.transcriptPolishLevel
+          : 'off'
       const normalizedSilenceTimeoutMs =
         typeof parsed.silenceTimeoutMs === 'number' && Number.isFinite(parsed.silenceTimeoutMs)
           ? Math.max(
@@ -771,6 +748,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
         answerStyle: normalizedAnswerStyle,
+        singleMicAiSpeakerEnabled: normalizedSingleMicAiSpeakerEnabled,
+        transcriptPolishLevel: normalizedPolishLevel,
         silenceTimeoutMs: normalizedSilenceTimeoutMs,
         uiFontScale: normalizedUiFontScale,
         floatingBounds: {
@@ -1043,6 +1022,30 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return normalizeHotwords(merged)
   }
 
+  function transcriptSegmentExists(sessionId: string, segmentId: string): boolean {
+    const row = db
+      .prepare('SELECT id FROM transcript_segments WHERE id = ? AND session_id = ?')
+      .get(segmentId, sessionId) as { id?: string } | undefined
+    return Boolean(row?.id)
+  }
+
+  const transcriptPostProcessor = new TranscriptPostProcessor({
+    getLlmClient: () => llmClient,
+    resolveLlmConfig: () => resolveLlmConfig(),
+    getSessionSegments: listTranscriptSegments,
+    getSessionHotwords: resolveSessionHotwords,
+    segmentExists: transcriptSegmentExists,
+    applySegmentUpdate: (sessionId, segmentId, patch) => {
+      if (patch.speaker !== undefined) {
+        updateTranscriptSegmentSpeaker(db, sessionId, segmentId, patch.speaker)
+      }
+      if (patch.text !== undefined) {
+        updateTranscriptSegmentText(db, sessionId, segmentId, patch.text)
+      }
+      asrSessionManager.emitSegmentUpdated(sessionId, segmentId, patch)
+    }
+  })
+
   const asrSessionManager: AsrSessionManager = new AsrSessionManager({
     getAsrProvider: () => asrProvider,
     resolveAsrConfig: (): AsrResolvedConfig => {
@@ -1055,12 +1058,24 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     },
     persistFinalSegment: insertTranscriptSegment,
-    getSingleMicSpeakerMode: () => readSettings().singleMicSpeakerMode,
-    attributeMicSegment: (pcmSlice, startMs, endMs) =>
-      voiceprintService.attributeSpeaker(pcmSlice, startMs, endMs),
-    classifyMicWindow: (pcmSlice, minDurationMs) =>
-      voiceprintService.classifyPcmWindow(pcmSlice, minDurationMs),
-    onSessionReset: () => voiceprintService.resetSessionAdaptation(),
+    retractMicSegment: (sessionId, segmentId) => {
+      deleteTranscriptSegmentById(db, sessionId, segmentId)
+      triggerEngine.removeSegment(segmentId)
+    },
+    onSegmentPersisted: ({ sessionId, segment, needsSpeaker, voiceprintScore }) => {
+      const settings = readSettings()
+      transcriptPostProcessor.enqueue({
+        sessionId,
+        segment,
+        needsSpeaker,
+        polishLevel: settings.transcriptPolishLevel,
+        voiceprintScore
+      })
+    },
+    scoreMicSegment: (pcmSlice) => voiceprintService.scoreSegment(pcmSlice),
+    isVoiceprintReady: () => voiceprintService.hasReadyProfile(),
+    canUseAiSpeakerAttribution: () =>
+      readSettings().singleMicAiSpeakerEnabled && isLlmReadyForAutoTrigger(),
     clock
   })
 
@@ -1287,23 +1302,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return Boolean(config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl)))
   }
 
-  function applyAiSpeakerAttribution(
-    sessionId: string,
-    captureMode: CaptureMode,
-    mode: SingleMicSpeakerMode,
-    segmentIds: string[],
-    aiSpeaker: Speaker
-  ): void {
-    if (captureMode !== 'mic' || segmentIds.length === 0) return
-    const allSegments = listTranscriptSegments(sessionId)
-    const idSet = new Set(segmentIds)
-    const candidates = allSegments.filter((seg) => idSet.has(seg.id))
-    const idsToUpdate = selectSegmentIdsToUpdate(mode, candidates, aiSpeaker)
-    if (idsToUpdate.length === 0) return
-    updateTranscriptSegmentsSpeaker(db, sessionId, idsToUpdate, aiSpeaker)
-    asrSessionManager.emitSpeakerUpdated(sessionId, idsToUpdate, aiSpeaker)
-  }
-
   function abortActiveQaExecution(): void {
     if (!activeQaExecution) return
     const prev = activeQaExecution
@@ -1324,7 +1322,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     triggerType: QaTriggerType
     enableSkipGate: boolean
     segmentIds?: string[]
-    attributionOnly?: boolean
   }): Promise<QaRecord | null> {
     const session = requireSessionById(params.sessionId)
     if (!llmClient) {
@@ -1341,14 +1338,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       parseImageDataUrl(normalizedImageDataUrl)
     }
 
-    const attributionOnly = Boolean(params.attributionOnly)
     const nowMs = clock.now().getTime()
     const isContinuationMerge =
       activeQaExecution !== null &&
       params.triggerType === 'silence' &&
-      !attributionOnly &&
       activeQaExecution.triggerType === 'silence' &&
-      !activeQaExecution.attributionOnly &&
       activeQaExecution.sessionId === session.id &&
       nowMs - activeQaExecution.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS
 
@@ -1396,14 +1390,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     )
     sourceBadges.push(...retrievedKnowledge.sourceBadges)
 
-    const skipGateMode: SkipGateMode = !params.enableSkipGate
-      ? 'none'
-      : session.captureMode === 'dual'
-        ? 'dual'
-        : attributionOnly
-          ? 'single_mic_attribution_only'
-          : 'single_mic'
-
     const sessionHotwords = resolveSessionHotwords(session.id)
     const messages = buildQaMessages({
       session,
@@ -1416,8 +1402,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       directKnowledgeBlocks: retrievedKnowledge.directBlocks,
       retrievedKnowledgeBlocks: retrievedKnowledge.retrievedBlocks,
       recentTranscripts,
-      enableSkipGate: params.enableSkipGate,
-      skipGateMode
+      enableSkipGate: params.enableSkipGate
     })
 
     const debugLogFilePath = llmDebugLogDir
@@ -1468,18 +1453,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     const streamController = createSkipGateStreamController({
       enableSkipGate: params.enableSkipGate,
-      attributionOnly,
       abortController,
-      onPass: () => {
-        if (myGeneration !== qaGeneration) return
-        applyAiSpeakerAttribution(
-          session.id,
-          session.captureMode,
-          settings.singleMicSpeakerMode,
-          effectiveSegmentIds,
-          'interviewer'
-        )
-      },
       onStart: emitStart,
       onDelta: emitDelta
     })
@@ -1501,8 +1475,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       abortController,
       segmentIds: effectiveSegmentIds,
       questionText: effectiveQuestionText,
-      startedAtMs: requestStartedAtMs,
-      attributionOnly
+      startedAtMs: requestStartedAtMs
     }
 
     let firstDeltaAtMs: number | null = null
@@ -1512,15 +1485,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     })
 
     const finalizeSkipped = (): null => {
-      if (streamController.skippedSpeaker !== null) {
-        applyAiSpeakerAttribution(
-          session.id,
-          session.captureMode,
-          settings.singleMicSpeakerMode,
-          effectiveSegmentIds,
-          streamController.skippedSpeaker
-        )
-      }
       appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
       emitQaEvent({
         type: 'skipped',
@@ -1655,7 +1619,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return {
         keywordTriggerEnabled: s.keywordTriggerEnabled,
         silenceTriggerEnabled: s.silenceTriggerEnabled,
-        singleMicSpeakerMode: s.singleMicSpeakerMode,
         triggerPhrases: s.triggerPhrases,
         silenceTimeoutMs: s.silenceTimeoutMs,
         minTriggerCharCount: s.minTriggerCharCount
@@ -1664,16 +1627,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     getCaptureMode: () => asrSessionManager.getStatus().captureMode,
     getSessionSegments: listTranscriptSegments,
     onTrigger: async (request) => {
-      if (request.attributionOnly && !isLlmReadyForAutoTrigger()) {
-        return false
-      }
       const record = await executeQaRequest({
         sessionId: request.sessionId,
         questionText: request.questionText,
         triggerType: request.triggerType,
         enableSkipGate: request.enableSkipGate,
-        segmentIds: request.segmentIds,
-        attributionOnly: request.attributionOnly
+        segmentIds: request.segmentIds
       })
       return record !== null
     },
@@ -1682,10 +1641,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         ? {
             sessionId: activeQaExecution.sessionId,
             triggerType: activeQaExecution.triggerType,
-            startedAtMs: activeQaExecution.startedAtMs,
-            attributionOnly: activeQaExecution.attributionOnly
+            startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
+    waitForPendingSpeakerAttribution: (segmentIds) =>
+      transcriptPostProcessor.waitForSpeakerResolution(segmentIds),
     clock
   })
 
@@ -2168,6 +2128,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     async stopAudioCapture(): Promise<AudioCaptureStatus> {
+      const activeId = asrSessionManager.getActiveSessionId()
+      if (activeId) {
+        transcriptPostProcessor.cancelSession(activeId)
+      }
       return asrSessionManager.stop()
     },
 
@@ -2303,6 +2267,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     endSession(id: string): InterviewSession {
+      transcriptPostProcessor.cancelSession(id)
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
       }
@@ -2322,6 +2287,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     deleteSession(id: string): void {
       requireSessionById(id)
+      transcriptPostProcessor.cancelSession(id)
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
       }
@@ -2419,10 +2385,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (!row) {
         throw new Error(`Transcript segment not found: ${segmentId}`)
       }
-      db.prepare('DELETE FROM transcript_segments WHERE id = ? AND session_id = ?').run(
-        segmentId,
-        sessionId
-      )
+      deleteTranscriptSegmentById(db, sessionId, segmentId)
       triggerEngine.removeSegment(segmentId)
       const nowIso = clock.now().toISOString()
       db.prepare('UPDATE interview_sessions SET updated_at = ? WHERE id = ?').run(nowIso, sessionId)
@@ -2432,6 +2395,39 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         transcriptSegments: listTranscriptSegments(sessionId),
         qaRecords: listQaRecords(sessionId)
       }
+    },
+
+    updateTranscriptSegmentSpeaker(
+      sessionId: string,
+      segmentId: string,
+      speaker: ManualSpeaker
+    ): TranscriptSegment {
+      const parsed = UpdateTranscriptSpeakerInputSchema.parse({
+        sessionId,
+        segmentId,
+        speaker
+      })
+      requireSessionById(parsed.sessionId)
+      const changes = updateTranscriptSegmentSpeaker(
+        db,
+        parsed.sessionId,
+        parsed.segmentId,
+        parsed.speaker
+      )
+      if (changes === 0) {
+        throw new Error(`Transcript segment not found: ${parsed.segmentId}`)
+      }
+      transcriptPostProcessor.markManualSpeakerOverride(parsed.segmentId)
+      asrSessionManager.emitSegmentUpdated(parsed.sessionId, parsed.segmentId, {
+        speaker: parsed.speaker
+      })
+      const row = db
+        .prepare('SELECT * FROM transcript_segments WHERE id = ? AND session_id = ?')
+        .get(parsed.segmentId, parsed.sessionId) as TranscriptRow | undefined
+      if (!row) {
+        throw new Error(`Transcript segment not found: ${parsed.segmentId}`)
+      }
+      return mapTranscriptRow(row)
     },
 
     getActiveQaStream(): StreamingQaSnapshot | null {
@@ -2778,6 +2774,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     close(): void {
       abortActiveQaExecution()
+      transcriptPostProcessor.cancelAll()
       unsubscribeFloatingBounds?.()
       desktopHost.unregisterAllShortcuts?.()
       unsubscribeTriggerEngine()

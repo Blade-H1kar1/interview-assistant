@@ -19,7 +19,8 @@ const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inferen
 const CONNECT_TIMEOUT_MS = 8_000
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 5_000
 const SILENCE_KEEPALIVE_FRAME = Buffer.alloc(5_120)
-const DEFAULT_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 600
+const SILENCE_KEEPALIVE_DURATION_MS = 160
+const DEFAULT_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 500
 const MIN_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 200
 const MAX_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 6_000
 
@@ -253,6 +254,7 @@ export class DashscopeAsrAdapter implements AsrProviderPort {
         if (closed || stopped || !taskStarted || ws.readyState !== WebSocket.OPEN) return
         try {
           ws.send(SILENCE_KEEPALIVE_FRAME)
+          callbacks.onKeepaliveSent?.(SILENCE_KEEPALIVE_DURATION_MS)
         } catch {
           // ignore send failure on closing socket
         }

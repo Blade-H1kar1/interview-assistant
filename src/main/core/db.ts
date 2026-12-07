@@ -185,3 +185,46 @@ export function updateTranscriptSegmentsSpeaker(
     .run(speaker, sessionId, ...ids) as { changes?: number } | undefined
   return Number(result?.changes ?? 0)
 }
+
+export function updateTranscriptSegmentSpeaker(
+  db: SqliteDb,
+  sessionId: string,
+  segmentId: string,
+  speaker: Speaker
+): number {
+  const result = db
+    .prepare(
+      `UPDATE transcript_segments
+       SET speaker = ?
+       WHERE session_id = ? AND id = ?`
+    )
+    .run(speaker, sessionId, segmentId) as { changes?: number } | undefined
+  return Number(result?.changes ?? 0)
+}
+
+export function updateTranscriptSegmentText(
+  db: SqliteDb,
+  sessionId: string,
+  segmentId: string,
+  text: string
+): number {
+  const result = db
+    .prepare(
+      `UPDATE transcript_segments
+       SET text = ?
+       WHERE session_id = ? AND id = ?`
+    )
+    .run(text, sessionId, segmentId) as { changes?: number } | undefined
+  return Number(result?.changes ?? 0)
+}
+
+export function deleteTranscriptSegmentById(
+  db: SqliteDb,
+  sessionId: string,
+  segmentId: string
+): number {
+  const result = db
+    .prepare('DELETE FROM transcript_segments WHERE session_id = ? AND id = ?')
+    .run(sessionId, segmentId) as { changes?: number } | undefined
+  return Number(result?.changes ?? 0)
+}

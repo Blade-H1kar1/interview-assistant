@@ -21,10 +21,12 @@ import type {
   KnowledgeDocument,
   LlmConfigSummary,
   LlmConnectionTestResult,
+  ManualSpeaker,
   QaRecord,
   QaStreamEvent,
   Resume,
   StreamingQaSnapshot,
+  TranscriptSegment,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
@@ -73,6 +75,7 @@ export const IPC_CHANNELS = {
   QA_QUICK_ANSWER: 'qa:quickAnswer',
   QA_DELETE_RECORD: 'qa:deleteRecord',
   TRANSCRIPT_DELETE_SEGMENT: 'transcript:deleteSegment',
+  TRANSCRIPT_UPDATE_SPEAKER: 'transcript:updateSpeaker',
   QA_GET_ACTIVE_STREAM: 'qa:getActiveStream',
   QA_READ_IMAGE_DATA_URL: 'qa:readImageDataUrl',
   QA_STREAM_EVENT: 'qa:streamEvent',
@@ -138,6 +141,11 @@ export interface InterviewAssistApi {
   quickAnswer(sessionId: string): Promise<QaRecord | null>
   deleteQaRecord(sessionId: string, qaRecordId: string): Promise<InterviewSessionDetail>
   deleteTranscriptSegment(sessionId: string, segmentId: string): Promise<InterviewSessionDetail>
+  updateTranscriptSegmentSpeaker(
+    sessionId: string,
+    segmentId: string,
+    speaker: ManualSpeaker
+  ): Promise<TranscriptSegment>
   getActiveQaStream(): Promise<StreamingQaSnapshot | null>
   readQaImageDataUrl(imagePath: string): Promise<string | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void

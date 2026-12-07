@@ -78,6 +78,7 @@ export function App(): React.JSX.Element {
     quickAnswer,
     deleteQaRecord,
     deleteTranscriptSegment,
+    updateTranscriptSegmentSpeaker,
     handleQaStreamEvent,
     createResume,
     importResumeFromDialog,
@@ -239,6 +240,7 @@ export function App(): React.JSX.Element {
             onQuickAnswer={quickAnswer}
             onDeleteQaRecord={deleteQaRecord}
             onDeleteTranscriptSegment={deleteTranscriptSegment}
+            onUpdateTranscriptSegmentSpeaker={updateTranscriptSegmentSpeaker}
             onTriggerScreenshotQa={triggerScreenshotQa}
             onExportSessionMarkdown={exportSessionMarkdown}
             onEnterFloatingMode={(sessionId) => setWindowMode('floating', sessionId)}

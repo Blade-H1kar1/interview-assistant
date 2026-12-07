@@ -12,6 +12,7 @@ import type {
   ExportSessionMarkdownInput,
   ExtractHotwordsInput,
   FloatingWindowBounds,
+  ManualSpeaker,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -194,6 +195,11 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     IPC_CHANNELS.TRANSCRIPT_DELETE_SEGMENT,
     (_event, sessionId: string, segmentId: string) =>
       appCore.deleteTranscriptSegment(sessionId, segmentId)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.TRANSCRIPT_UPDATE_SPEAKER,
+    (_event, sessionId: string, segmentId: string, speaker: ManualSpeaker) =>
+      appCore.updateTranscriptSegmentSpeaker(sessionId, segmentId, speaker)
   )
   ipcMain.handle(IPC_CHANNELS.QA_GET_ACTIVE_STREAM, () => appCore.getActiveQaStream())
   ipcMain.handle(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, (_event, imagePath: string) =>

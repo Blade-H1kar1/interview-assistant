@@ -44,6 +44,7 @@ import {
   type InterviewSessionDetail,
   type KnowledgeBase,
   type LlmConfigSummary,
+  type ManualSpeaker,
   type Resume,
   type Speaker,
   type UpdateInterviewSessionInput
@@ -94,6 +95,11 @@ interface SessionWorkbenchViewProps {
   onQuickAnswer: (sessionId: string) => Promise<void>
   onDeleteQaRecord: (sessionId: string, qaRecordId: string) => Promise<void>
   onDeleteTranscriptSegment: (sessionId: string, segmentId: string) => Promise<void>
+  onUpdateTranscriptSegmentSpeaker: (
+    sessionId: string,
+    segmentId: string,
+    speaker: ManualSpeaker
+  ) => Promise<void>
   onTriggerScreenshotQa: (sessionId?: string) => Promise<void>
   onExportSessionMarkdown: (
     input: ExportSessionMarkdownInput
@@ -108,6 +114,10 @@ const SPEAKER_BADGE_CLASS: Record<Speaker, string> = {
   interviewer: 'bg-[var(--accent-soft)] text-[var(--accent)]',
   me: 'bg-[var(--status-active-bg)] text-[var(--status-active-text)]',
   unknown: 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
+}
+
+function nextManualSpeaker(current: Speaker): ManualSpeaker {
+  return current === 'interviewer' ? 'me' : 'interviewer'
 }
 
 const WORKBENCH_WIDTHS_STORAGE_KEY = 'interview-assist:workbench-column-widths'
@@ -194,6 +204,7 @@ export function SessionWorkbenchView({
   onQuickAnswer,
   onDeleteQaRecord,
   onDeleteTranscriptSegment,
+  onUpdateTranscriptSegmentSpeaker,
   onTriggerScreenshotQa,
   onExportSessionMarkdown,
   onEnterFloatingMode,
@@ -1230,16 +1241,25 @@ export function SessionWorkbenchView({
                 {transcriptSegments.map((segment) => (
                   <div key={segment.id} className="group">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      {segment.speaker !== 'unknown' && (
-                        <span
+                      <SimpleTooltip label="点击切换说话人">
+                        <button
+                          type="button"
+                          aria-label={`切换说话人（当前：${SPEAKER_LABEL[segment.speaker]}）`}
+                          onClick={() =>
+                            void onUpdateTranscriptSegmentSpeaker(
+                              session.id,
+                              segment.id,
+                              nextManualSpeaker(segment.speaker)
+                            )
+                          }
                           className={cn(
-                            'rounded px-1.5 py-0.5 text-[11px] font-medium leading-none',
+                            'rounded-full border border-transparent px-2 py-0.5 text-[11px] font-medium leading-none transition-colors duration-[120ms] hover:border-[var(--border-strong)] cursor-pointer',
                             SPEAKER_BADGE_CLASS[segment.speaker]
                           )}
                         >
                           {SPEAKER_LABEL[segment.speaker]}
-                        </span>
-                      )}
+                        </button>
+                      </SimpleTooltip>
 
                       <div className="ml-auto flex items-center gap-1">
                         <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 focus-within:opacity-100">

@@ -27,6 +27,7 @@ import {
   type KnowledgeDocument,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
+  type ManualSpeaker,
   type NavSection,
   type QaStreamEvent,
   type Resume,
@@ -170,6 +171,11 @@ interface AppState {
   quickAnswer: (sessionId: string) => Promise<void>
   deleteQaRecord: (sessionId: string, qaRecordId: string) => Promise<void>
   deleteTranscriptSegment: (sessionId: string, segmentId: string) => Promise<void>
+  updateTranscriptSegmentSpeaker: (
+    sessionId: string,
+    segmentId: string,
+    speaker: ManualSpeaker
+  ) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
   createResume: (input: CreateResumeInput) => Promise<Resume>
   importResumeFromDialog: () => Promise<Resume | null>
@@ -562,20 +568,42 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (event.type === 'speakerUpdated') {
-      const targetIds = new Set(event.segmentIds)
+    if (event.type === 'segmentUpdated') {
       set((state) => {
         const detail = state.activeSessionDetail
         if (!detail || detail.session.id !== event.sessionId) return state
         let changed = false
         const nextSegments = detail.transcriptSegments.map((segment) => {
-          if (!targetIds.has(segment.id) || segment.speaker === event.speaker) {
+          if (segment.id !== event.segmentId) {
+            return segment
+          }
+          const nextSpeaker = event.speaker ?? segment.speaker
+          const nextText = event.text ?? segment.text
+          if (nextSpeaker === segment.speaker && nextText === segment.text) {
             return segment
           }
           changed = true
-          return { ...segment, speaker: event.speaker }
+          return { ...segment, speaker: nextSpeaker, text: nextText }
         })
         if (!changed) return state
+        return {
+          activeSessionDetail: {
+            ...detail,
+            transcriptSegments: nextSegments
+          }
+        }
+      })
+      return
+    }
+
+    if (event.type === 'segmentRemoved') {
+      set((state) => {
+        const detail = state.activeSessionDetail
+        if (!detail || detail.session.id !== event.sessionId) return state
+        const nextSegments = detail.transcriptSegments.filter(
+          (segment) => segment.id !== event.segmentId
+        )
+        if (nextSegments.length === detail.transcriptSegments.length) return state
         return {
           activeSessionDetail: {
             ...detail,
@@ -762,6 +790,31 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeSessionDetail:
           state.activeSessionDetail?.session.id === sessionId ? detail : state.activeSessionDetail
       }))
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  updateTranscriptSegmentSpeaker: async (sessionId, segmentId, speaker) => {
+    set({ error: null })
+    try {
+      const updated = await window.interviewAssist.updateTranscriptSegmentSpeaker(
+        sessionId,
+        segmentId,
+        speaker
+      )
+      set((state) => {
+        const detail = state.activeSessionDetail
+        if (!detail || detail.session.id !== sessionId) return state
+        return {
+          activeSessionDetail: {
+            ...detail,
+            transcriptSegments: detail.transcriptSegments.map((seg) =>
+              seg.id === segmentId ? { ...seg, speaker: updated.speaker } : seg
+            )
+          }
+        }
+      })
     } catch (err) {
       set({ error: formatErrorMessage(err) })
     }

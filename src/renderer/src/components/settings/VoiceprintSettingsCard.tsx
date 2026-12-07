@@ -21,7 +21,6 @@ import {
   VOICEPRINT_MIN_SEGMENT_MS,
   VOICEPRINT_MODEL_FILE_NAME,
   VOICEPRINT_PCM_BYTES_PER_MS,
-  type SingleMicSpeakerMode,
   type VoiceprintDownloadProgress,
   type VoiceprintEnrollOptions,
   type VoiceprintMatchResult,
@@ -32,6 +31,7 @@ import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Slider } from '@renderer/components/ui/slider'
+import { Switch } from '@renderer/components/ui/switch'
 import { cn } from '@renderer/lib/cn'
 
 const CALIBRATION_WINDOW_BYTES = Math.floor(1600 * VOICEPRINT_PCM_BYTES_PER_MS)
@@ -72,33 +72,6 @@ const CALIBRATION_ROLE_OPTIONS: { value: CalibrationSampleRole; label: string }[
   { value: 'observe', label: '仅观察' },
   { value: 'me', label: '记录「我」' },
   { value: 'other', label: '记录「面试官」' }
-]
-
-const SINGLE_MIC_SPEAKER_MODE_OPTIONS: Array<{
-  value: SingleMicSpeakerMode
-  label: string
-  helper: string
-}> = [
-  {
-    value: 'voiceprint_only',
-    label: '仅声纹',
-    helper: '仅使用本地声纹模型比对，无额外大模型调用，需先录入声纹模板'
-  },
-  {
-    value: 'ai_only',
-    label: '仅 AI',
-    helper: '结合上下文语义由大模型异步判定说话人，无需录入声纹模板'
-  },
-  {
-    value: 'voiceprint_first',
-    label: '声纹优先，AI 兜底',
-    helper: '优先使用本地声纹比对，短句或不确定片段交由 AI 补充判定'
-  },
-  {
-    value: 'ai_first',
-    label: 'AI 优先，声纹兜底',
-    helper: '优先使用 AI 语义判定，大模型不可用时自动回退至本地声纹比对'
-  }
 ]
 
 function summarizeScores(scores: number[]): ScoreSummary | null {
@@ -515,8 +488,8 @@ interface VoiceprintSettingsCardProps {
   profile: VoiceprintProfileSummary
   downloadProgress: VoiceprintDownloadProgress | null
   micDeviceId: string
-  singleMicSpeakerMode: SingleMicSpeakerMode
-  onUpdateSingleMicSpeakerMode: (mode: SingleMicSpeakerMode) => Promise<void>
+  singleMicAiSpeakerEnabled: boolean
+  onUpdateSingleMicAiSpeakerEnabled: (enabled: boolean) => Promise<void>
   onEnroll: (
     pcmData: Uint8Array,
     options?: VoiceprintEnrollOptions
@@ -534,8 +507,8 @@ export function VoiceprintSettingsCard({
   profile,
   downloadProgress,
   micDeviceId,
-  singleMicSpeakerMode,
-  onUpdateSingleMicSpeakerMode,
+  singleMicAiSpeakerEnabled,
+  onUpdateSingleMicAiSpeakerEnabled,
   onEnroll,
   onSelect,
   onDelete,
@@ -879,39 +852,21 @@ export function VoiceprintSettingsCard({
         {renderStatusBadge(profile)}
       </div>
 
-      {/* Single-Mic Speaker Strategy Selector */}
-      <div className="mt-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
-        <div className="text-xs font-medium text-[var(--text-primary)]">单麦说话人识别策略</div>
-        <div
-          role="radiogroup"
-          aria-label="单麦说话人识别策略"
-          className="mt-2.5 grid grid-cols-2 gap-1.5"
-        >
-          {SINGLE_MIC_SPEAKER_MODE_OPTIONS.map((option) => {
-            const active = singleMicSpeakerMode === option.value
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => void onUpdateSingleMicSpeakerMode(option.value)}
-                className={cn(
-                  'rounded-md border px-2.5 py-1.5 text-left text-xs font-medium transition-colors duration-[120ms] cursor-pointer',
-                  active
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-                )}
-              >
-                {option.label}
-              </button>
-            )
-          })}
+      {/* Single-Mic AI Speaker Assist Switch */}
+      <div className="mt-4 flex items-center justify-between gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium text-[var(--text-primary)]">
+            AI 辅助说话人判别
+          </div>
+          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+            声纹不确定、短句或未录入声纹模板时，结合近期上下文异步判定说话人
+          </p>
         </div>
-        <p className="mt-2 text-xs text-[var(--text-muted)]">
-          {SINGLE_MIC_SPEAKER_MODE_OPTIONS.find((item) => item.value === singleMicSpeakerMode)
-            ?.helper ?? ''}
-        </p>
+        <Switch
+          aria-label="AI 辅助说话人判别"
+          checked={singleMicAiSpeakerEnabled}
+          onCheckedChange={(checked) => void onUpdateSingleMicAiSpeakerEnabled(checked)}
+        />
       </div>
 
       {/* Always-visible Model Management Strip */}

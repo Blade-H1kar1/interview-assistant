@@ -3,7 +3,6 @@ import {
   DEFAULT_VOICEPRINT_THRESHOLD,
   UpdateVoiceprintThresholdInputSchema,
   VOICEPRINT_ENROLL_MIN_MS,
-  VOICEPRINT_MIN_SEGMENT_MS,
   VOICEPRINT_PCM_BYTES_PER_MS,
   type Speaker,
   type VoiceprintDownloadProgress,
@@ -18,32 +17,24 @@ import type { Clock, VoiceprintMatcherPort, VoiceprintModelStatusInfo } from './
 
 const ACTIVE_PROFILE_SETTING_KEY = 'voiceprint_active_id'
 const DEFAULT_PROFILE_NAME = '我的声纹模板'
-const HIGH_ME_MARGIN = 0.06
-const INTERVIEWER_LEARN_MARGIN = 0.04
-const DUAL_REF_MARGIN = 0.04
-const DUAL_REF_HIGH_MARGIN = 0.1
-const ME_CENTROID_EMA_ALPHA = 0.12
-const ME_SESSION_BLEND_WEIGHT = 0.3
-const INTERVIEWER_EMA_ALPHA = 0.22
 const WINDOW_DURATION_MS = 1500
 const WINDOW_HOP_MS = 750
 const ENROLL_MULTI_WINDOW_MIN_MS = 2250
 const ENROLL_TRAILING_MIN_MS = 1000
 const ENROLL_FULL_CLIP_MAX_MS = 20_000
 const ENROLL_FULL_CLIP_BLEND_WEIGHT = 0.2
-const CONSENSUS_MIN_DURATION_MS = 2400
 
-const CONFIDENCE_WEIGHT: Record<SpeakerClassification['confidence'], number> = {
-  high: 3,
-  medium: 2,
-  low: 1
-}
+export const VOICEPRINT_HIGH_CONFIDENCE_MIN_SPEECH_MS = 1000
+export const VOICEPRINT_HIGH_ME_MARGIN = 0.1
+export const VOICEPRINT_HIGH_INTERVIEWER_MARGIN = 0.12
 
-export interface SpeakerClassification {
-  speaker: Speaker
-  meSimilarity: number
-  interviewerSimilarity: number | null
-  confidence: 'high' | 'medium' | 'low'
+export type VoiceprintDecision = 'me' | 'interviewer' | 'uncertain'
+
+export interface VoiceprintScoreResult {
+  similarity: number | null
+  threshold: number | null
+  activeSpeechMs: number
+  decision: VoiceprintDecision
 }
 
 interface VoiceprintProfileRow {
@@ -139,12 +130,6 @@ function averageNormalized(vectors: Float32Array[]): Float32Array {
   return l2Normalize(mean)
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
-}
-
 function sliceOverlappingWindows(
   pcm: Buffer,
   windowMs: number,
@@ -165,6 +150,20 @@ function sliceOverlappingWindows(
   return windows
 }
 
+export function resolveVoiceprintFallbackSpeaker(score: VoiceprintScoreResult): Speaker {
+  if (score.decision === 'me' || score.decision === 'interviewer') {
+    return score.decision
+  }
+  if (
+    score.activeSpeechMs >= VOICEPRINT_HIGH_CONFIDENCE_MIN_SPEECH_MS &&
+    score.similarity !== null &&
+    score.threshold !== null
+  ) {
+    return score.similarity >= score.threshold ? 'me' : 'interviewer'
+  }
+  return 'unknown'
+}
+
 export interface VoiceprintServiceDeps {
   db: SqliteDb
   matcher?: VoiceprintMatcherPort
@@ -181,14 +180,21 @@ export class VoiceprintService {
   private profilesById = new Map<string, CachedVoiceprintProfile>()
   private activeProfileId: string | null = null
   private loaded = false
-  private sessionMeCentroid: Float32Array | null = null
-  private interviewerCentroid: Float32Array | null = null
 
   constructor(deps: VoiceprintServiceDeps) {
     this.db = deps.db
     this.matcher = deps.matcher
     this.clock = deps.clock
     this.generateId = deps.generateId ?? randomUUID
+  }
+
+  hasReadyProfile(): boolean {
+    this.ensureLoaded()
+    return Boolean(
+      this.getActiveProfile() &&
+        this.matcher &&
+        this.matcher.getModelStatus().status === 'ready'
+    )
   }
 
   getProfileSummary(): VoiceprintProfileSummary {
@@ -237,10 +243,7 @@ export class VoiceprintService {
     const existing = targetId ? this.profilesById.get(targetId) ?? null : null
     const id = existing ? existing.id : targetId ?? this.generateId()
     const trimmedName = options?.name?.trim()
-    const name =
-      trimmedName ||
-      existing?.name ||
-      this.deriveNextProfileName()
+    const name = trimmedName || existing?.name || this.deriveNextProfileName()
     const threshold = existing?.threshold ?? DEFAULT_VOICEPRINT_THRESHOLD
     const updatedAt = this.clock.now().toISOString()
     const blob = float32ToBuffer(embedding)
@@ -376,104 +379,89 @@ export class VoiceprintService {
     return this.getProfileSummary()
   }
 
-  resetSessionAdaptation(): void {
-    this.sessionMeCentroid = null
-    this.interviewerCentroid = null
-  }
-
-  classifyPcmWindow(
-    pcmSlice: Buffer,
-    minDurationMs = VOICEPRINT_MIN_SEGMENT_MS
-  ): SpeakerClassification | null {
-    this.ensureLoaded()
-    const profile = this.getActiveProfile()
-    if (!profile || !this.matcher) {
-      return null
-    }
-
-    if (this.matcher.getModelStatus().status !== 'ready') {
-      return null
-    }
-
-    if (pcmDurationMs(pcmSlice.length) < minDurationMs) {
-      return null
-    }
-
-    try {
-      const activeSpeech = extractActiveSpeechPcm(pcmSlice)
-      const embedding = this.matcher.extractEmbedding(activeSpeech.pcm)
-      if (!embedding || embedding.length !== profile.embedding.length) {
-        return null
-      }
-
-      return this.classifyEmbedding(embedding, profile)
-    } catch {
-      return null
-    }
-  }
-
-  attributeSpeaker(pcmSlice: Buffer, startMs: number, endMs: number): Speaker {
-    const spanMs = endMs - startMs
-    if (spanMs < VOICEPRINT_MIN_SEGMENT_MS) {
-      return 'unknown'
-    }
-
+  scoreSegment(pcmSlice: Buffer): VoiceprintScoreResult {
     this.ensureLoaded()
     const profile = this.getActiveProfile()
     if (!profile || !this.matcher || this.matcher.getModelStatus().status !== 'ready') {
-      return 'unknown'
+      return {
+        similarity: null,
+        threshold: profile?.threshold ?? null,
+        activeSpeechMs: 0,
+        decision: 'uncertain'
+      }
     }
 
-    if (pcmDurationMs(pcmSlice.length) < VOICEPRINT_MIN_SEGMENT_MS) {
-      return 'unknown'
+    if (pcmSlice.length === 0) {
+      return {
+        similarity: null,
+        threshold: profile.threshold,
+        activeSpeechMs: 0,
+        decision: 'uncertain'
+      }
     }
 
     const activeSpeech = extractActiveSpeechPcm(pcmSlice)
-    if (pcmDurationMs(activeSpeech.pcm.length) < CONSENSUS_MIN_DURATION_MS) {
-      const classification = this.classifyPcmWindow(pcmSlice, VOICEPRINT_MIN_SEGMENT_MS)
-      return classification ? classification.speaker : 'unknown'
-    }
-
-    const windows = sliceOverlappingWindows(
-      activeSpeech.pcm,
-      WINDOW_DURATION_MS,
-      WINDOW_HOP_MS,
-      VOICEPRINT_MIN_SEGMENT_MS
-    )
-    const results: SpeakerClassification[] = []
-    for (const windowPcm of windows) {
-      const classification = this.classifyPcmWindow(windowPcm, VOICEPRINT_MIN_SEGMENT_MS)
-      if (classification && classification.speaker !== 'unknown') {
-        results.push(classification)
+    const activeSpeechMs = activeSpeech.activeMs
+    if (activeSpeechMs < 200) {
+      return {
+        similarity: null,
+        threshold: profile.threshold,
+        activeSpeechMs,
+        decision: 'uncertain'
       }
     }
 
-    if (results.length === 0) {
-      return 'unknown'
-    }
+    try {
+      const embedding = this.matcher.extractEmbedding(activeSpeech.pcm)
+      if (!embedding || embedding.length !== profile.embedding.length) {
+        return {
+          similarity: null,
+          threshold: profile.threshold,
+          activeSpeechMs,
+          decision: 'uncertain'
+        }
+      }
 
-    let meScore = 0
-    let interviewerScore = 0
-    for (const item of results) {
-      const weight = CONFIDENCE_WEIGHT[item.confidence]
-      if (item.speaker === 'me') {
-        meScore += weight
-      } else if (item.speaker === 'interviewer') {
-        interviewerScore += weight
+      const rawSim = cosineSimilarity(l2Normalize(embedding), l2Normalize(profile.embedding))
+      const similarity = Math.max(-1, Math.min(1, Number(rawSim.toFixed(4))))
+
+      if (activeSpeechMs >= VOICEPRINT_HIGH_CONFIDENCE_MIN_SPEECH_MS) {
+        if (similarity >= profile.threshold + VOICEPRINT_HIGH_ME_MARGIN) {
+          return {
+            similarity,
+            threshold: profile.threshold,
+            activeSpeechMs,
+            decision: 'me'
+          }
+        }
+        if (similarity <= profile.threshold - VOICEPRINT_HIGH_INTERVIEWER_MARGIN) {
+          return {
+            similarity,
+            threshold: profile.threshold,
+            activeSpeechMs,
+            decision: 'interviewer'
+          }
+        }
+      }
+
+      return {
+        similarity,
+        threshold: profile.threshold,
+        activeSpeechMs,
+        decision: 'uncertain'
+      }
+    } catch {
+      return {
+        similarity: null,
+        threshold: profile.threshold,
+        activeSpeechMs,
+        decision: 'uncertain'
       }
     }
+  }
 
-    if (meScore > interviewerScore) return 'me'
-    if (interviewerScore > meScore) return 'interviewer'
-
-    const medianMeSim = median(results.map((r) => r.meSimilarity))
-    const intSims = results
-      .map((r) => r.interviewerSimilarity)
-      .filter((v): v is number => v !== null)
-    if (intSims.length > 0) {
-      return medianMeSim >= median(intSims) ? 'me' : 'interviewer'
-    }
-    return medianMeSim >= profile.threshold ? 'me' : 'interviewer'
+  isHighConfidenceMe(pcmSlice: Buffer): boolean {
+    return this.scoreSegment(pcmSlice).decision === 'me'
   }
 
   private extractEnrollmentEmbedding(
@@ -531,105 +519,6 @@ export class VoiceprintService {
 
     const single = matcher.extractEmbedding(activePcm)
     return single && single.length > 0 ? l2Normalize(single) : null
-  }
-
-  private getEffectiveMeCentroid(profile: CachedVoiceprintProfile): Float32Array {
-    const anchor = l2Normalize(profile.embedding)
-    if (this.sessionMeCentroid && this.sessionMeCentroid.length === anchor.length) {
-      return blendNormalized(anchor, this.sessionMeCentroid, ME_SESSION_BLEND_WEIGHT)
-    }
-    return anchor
-  }
-
-  private classifyEmbedding(
-    embedding: Float32Array,
-    profile: CachedVoiceprintProfile
-  ): SpeakerClassification {
-    const normalized = l2Normalize(embedding)
-    const effectiveMe = this.getEffectiveMeCentroid(profile)
-    const meSimilarity = cosineSimilarity(normalized, effectiveMe)
-    const existingIntSim =
-      this.interviewerCentroid && this.interviewerCentroid.length === normalized.length
-        ? cosineSimilarity(normalized, this.interviewerCentroid)
-        : null
-
-    if (meSimilarity >= profile.threshold + HIGH_ME_MARGIN) {
-      this.updateSessionMeCentroid(normalized)
-      return {
-        speaker: 'me',
-        meSimilarity,
-        interviewerSimilarity: existingIntSim,
-        confidence: 'high'
-      }
-    }
-
-    if (meSimilarity <= profile.threshold - INTERVIEWER_LEARN_MARGIN) {
-      this.updateInterviewerCentroid(normalized)
-      const updatedIntSim = this.interviewerCentroid
-        ? cosineSimilarity(normalized, this.interviewerCentroid)
-        : existingIntSim
-      return {
-        speaker: 'interviewer',
-        meSimilarity,
-        interviewerSimilarity: updatedIntSim,
-        confidence: 'high'
-      }
-    }
-
-    if (existingIntSim !== null) {
-      const margin = meSimilarity - existingIntSim
-      if (margin <= -DUAL_REF_MARGIN) {
-        this.updateInterviewerCentroid(normalized)
-        const updatedIntSim = this.interviewerCentroid
-          ? cosineSimilarity(normalized, this.interviewerCentroid)
-          : existingIntSim
-        return {
-          speaker: 'interviewer',
-          meSimilarity,
-          interviewerSimilarity: updatedIntSim,
-          confidence: margin <= -DUAL_REF_HIGH_MARGIN ? 'high' : 'medium'
-        }
-      }
-      if (margin >= DUAL_REF_MARGIN) {
-        return {
-          speaker: 'me',
-          meSimilarity,
-          interviewerSimilarity: existingIntSim,
-          confidence: margin >= DUAL_REF_HIGH_MARGIN ? 'high' : 'medium'
-        }
-      }
-    }
-
-    return {
-      speaker: meSimilarity >= profile.threshold ? 'me' : 'interviewer',
-      meSimilarity,
-      interviewerSimilarity: existingIntSim,
-      confidence: 'low'
-    }
-  }
-
-  private updateSessionMeCentroid(normalized: Float32Array): void {
-    if (!this.sessionMeCentroid || this.sessionMeCentroid.length !== normalized.length) {
-      this.sessionMeCentroid = normalized
-      return
-    }
-    this.sessionMeCentroid = blendNormalized(
-      this.sessionMeCentroid,
-      normalized,
-      ME_CENTROID_EMA_ALPHA
-    )
-  }
-
-  private updateInterviewerCentroid(normalized: Float32Array): void {
-    if (!this.interviewerCentroid || this.interviewerCentroid.length !== normalized.length) {
-      this.interviewerCentroid = normalized
-      return
-    }
-    this.interviewerCentroid = blendNormalized(
-      this.interviewerCentroid,
-      normalized,
-      INTERVIEWER_EMA_ALPHA
-    )
   }
 
   private ensureLoaded(): void {
@@ -709,7 +598,6 @@ export class VoiceprintService {
 
   private setActiveProfileId(id: string | null): void {
     this.activeProfileId = id
-    this.resetSessionAdaptation()
     if (!id) {
       this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(ACTIVE_PROFILE_SETTING_KEY)
       return

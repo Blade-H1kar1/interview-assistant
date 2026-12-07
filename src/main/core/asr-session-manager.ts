@@ -1,39 +1,30 @@
 import {
   DEFAULT_AUDIO_CAPTURE_STATUS,
-  VOICEPRINT_MIN_SEGMENT_MS,
   resolveDesiredAudioChannels,
   type AudioCaptureStatus,
   type AudioChannel,
   type CaptureMode,
-  type SingleMicSpeakerMode,
   type Speaker,
   type TranscriptSegment,
   type TranscriptStreamEvent
 } from '@shared/domain'
 import { EchoDeduplicator } from './echo-dedup'
-import { LiveSpeakerTracker } from './live-speaker-tracker'
+import { AdaptiveEchoGate } from './echo-gate'
 import { PcmRingBuffer } from './pcm-ring-buffer'
-import { shouldRunVoiceprint } from './trigger-engine'
 import type {
   AsrProviderPort,
   AsrResolvedConfig,
   AsrStreamSession,
   AsrTranscriptCallbackEvent,
-  AsrWordTiming,
   Clock,
   TimerHandle
 } from './ports'
-import type { SpeakerClassification } from './voiceprint-service'
+import {
+  resolveVoiceprintFallbackSpeaker,
+  type VoiceprintScoreResult
+} from './voiceprint-service'
 
 const TAIL_ROUNDING_TOLERANCE_MS = 250
-const SHORT_SEGMENT_INHERIT_MAX_STALE_MS = 2500
-const FINAL_INTERNAL_SPLIT_MIN_SPAN_MS = 2400
-const INTERNAL_SPLIT_WINDOW_MS = 1100
-const INTERNAL_SPLIT_HOP_MS = 350
-const MAX_INTERIM_SNAPSHOTS = 40
-const SNAPSHOT_TIME_TOLERANCE_MS = 150
-const PUNCTUATION_SNAP_RADIUS_CHARS = 4
-const CLAUSE_BOUNDARY_RE = /[，,。\.、！!？?；;：:\s]/u
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 const RECONNECT_EXHAUSTED_MESSAGE = '语音识别连接已断开，自动重连失败，请重新开始监听'
 
@@ -45,183 +36,24 @@ export interface PersistTranscriptInput {
   endMs: number
 }
 
+export interface PersistedSegmentNotification {
+  sessionId: string
+  channel: AudioChannel
+  segment: TranscriptSegment
+  needsSpeaker: boolean
+  voiceprintScore?: VoiceprintScoreResult
+}
+
 export interface AsrSessionManagerDeps {
   getAsrProvider: () => AsrProviderPort | undefined
   resolveAsrConfig: () => AsrResolvedConfig
   persistFinalSegment: (input: PersistTranscriptInput) => TranscriptSegment
-  getSingleMicSpeakerMode?: () => SingleMicSpeakerMode
-  attributeMicSegment?: (pcmSlice: Buffer, startMs: number, endMs: number) => Speaker
-  classifyMicWindow?: (pcmSlice: Buffer, minDurationMs: number) => SpeakerClassification | null
-  onSessionReset?: () => void
+  retractMicSegment?: (sessionId: string, segmentId: string) => void
+  onSegmentPersisted?: (info: PersistedSegmentNotification) => void
+  scoreMicSegment?: (pcmSlice: Buffer) => VoiceprintScoreResult
+  isVoiceprintReady?: () => boolean
+  canUseAiSpeakerAttribution?: () => boolean
   clock: Clock
-}
-
-interface InterimSnapshotPoint {
-  endMs: number
-  rawText: string
-  words?: AsrWordTiming[]
-}
-
-interface ActiveMicUtterance {
-  asrStartMs: number
-  latestRawText: string
-  latestEndMs: number
-  latestWords?: AsrWordTiming[]
-  interimSnapshots: InterimSnapshotPoint[]
-  committedPrefixText: string
-  committedEndMs: number
-  committedCount: number
-}
-
-interface LiveSplitResolution {
-  committedText: string
-  committedRawPrefix: string
-  remainingText: string
-}
-
-function stripLeadingSplitPunctuation(text: string): string {
-  return text.replace(/^[\s，,。\.、！!？?；;：:]+/u, '').trim()
-}
-
-function stripCommittedPrefix(rawText: string, committedPrefix: string): string {
-  const trimmedRaw = rawText.trim()
-  if (!committedPrefix) return trimmedRaw
-
-  if (trimmedRaw.startsWith(committedPrefix)) {
-    return stripLeadingSplitPunctuation(trimmedRaw.slice(committedPrefix.length))
-  }
-
-  const trimmedPrefix = committedPrefix.replace(/[\s，,。\.、！!？?；;：:]+$/u, '')
-  if (trimmedPrefix && trimmedRaw.startsWith(trimmedPrefix)) {
-    return stripLeadingSplitPunctuation(trimmedRaw.slice(trimmedPrefix.length))
-  }
-
-  let lcp = 0
-  const maxLen = Math.min(trimmedRaw.length, trimmedPrefix.length)
-  while (lcp < maxLen && trimmedRaw[lcp] === trimmedPrefix[lcp]) {
-    lcp += 1
-  }
-  if (trimmedPrefix.length > 0 && lcp >= Math.floor(trimmedPrefix.length * 0.6)) {
-    if (trimmedRaw.length <= committedPrefix.length) {
-      return ''
-    }
-    return stripLeadingSplitPunctuation(trimmedRaw.slice(committedPrefix.length))
-  }
-
-  return trimmedRaw
-}
-
-function joinWordTimings(words: AsrWordTiming[]): string {
-  return stripLeadingSplitPunctuation(words.map((w) => w.text).join(''))
-}
-
-function snapCutIndexToClauseBoundary(
-  text: string,
-  targetIndex: number,
-  minExclusive: number,
-  maxExclusive: number,
-  radius: number
-): number {
-  const clamped = Math.max(minExclusive + 1, Math.min(maxExclusive - 1, targetIndex))
-  let bestIndex = clamped
-  let bestDistance = Number.POSITIVE_INFINITY
-
-  const searchStart = Math.max(minExclusive + 1, clamped - radius)
-  const searchEnd = Math.min(maxExclusive - 1, clamped + radius)
-  for (let i = searchStart; i <= searchEnd; i += 1) {
-    const prevChar = text[i - 1]
-    if (prevChar && CLAUSE_BOUNDARY_RE.test(prevChar)) {
-      const dist = Math.abs(i - clamped)
-      if (dist < bestDistance) {
-        bestDistance = dist
-        bestIndex = i
-      }
-    }
-  }
-
-  return bestIndex
-}
-
-function resolveLiveSplitText(
-  utt: ActiveMicUtterance,
-  splitAtMs: number
-): LiveSplitResolution | null {
-  const latestRaw = utt.latestRawText.trim()
-  if (!latestRaw) return null
-
-  if (utt.latestWords && utt.latestWords.length > 0) {
-    const leftWords: AsrWordTiming[] = []
-    const rightWords: AsrWordTiming[] = []
-    for (const word of utt.latestWords) {
-      const midpointMs = (word.startMs + word.endMs) / 2
-      if (midpointMs <= splitAtMs) {
-        leftWords.push(word)
-      } else {
-        rightWords.push(word)
-      }
-    }
-    if (leftWords.length > 0) {
-      const committedRawPrefix = leftWords.map((w) => w.text).join('').trim()
-      const committedText = stripCommittedPrefix(committedRawPrefix, utt.committedPrefixText)
-      if (committedText) {
-        return {
-          committedText,
-          committedRawPrefix,
-          remainingText: joinWordTimings(rightWords)
-        }
-      }
-    }
-  }
-
-  let matchedSnapshot: InterimSnapshotPoint | null = null
-  for (let i = utt.interimSnapshots.length - 1; i >= 0; i -= 1) {
-    const snap = utt.interimSnapshots[i]
-    if (snap.endMs <= splitAtMs + SNAPSHOT_TIME_TOLERANCE_MS) {
-      const candidateCommitted = stripCommittedPrefix(snap.rawText, utt.committedPrefixText)
-      if (candidateCommitted) {
-        matchedSnapshot = snap
-        break
-      }
-    }
-  }
-
-  if (matchedSnapshot) {
-    const snapText = matchedSnapshot.rawText.trim()
-    if (snapText.length < latestRaw.length) {
-      const strippedCheck = stripCommittedPrefix(latestRaw, snapText)
-      if (strippedCheck !== latestRaw) {
-        const minExclusive = Math.max(0, utt.committedPrefixText.length)
-        const cutIndex = snapCutIndexToClauseBoundary(
-          latestRaw,
-          snapText.length,
-          minExclusive,
-          latestRaw.length,
-          PUNCTUATION_SNAP_RADIUS_CHARS
-        )
-        const committedRawPrefix = latestRaw.slice(0, cutIndex).trim()
-        const cleanedPrefix =
-          !CLAUSE_BOUNDARY_RE.test(snapText[snapText.length - 1] ?? '')
-            ? committedRawPrefix.replace(/[，,、；;：:\s]+$/u, '').trim()
-            : committedRawPrefix
-        const committedText = stripCommittedPrefix(cleanedPrefix, utt.committedPrefixText)
-        if (committedText) {
-          return {
-            committedText,
-            committedRawPrefix,
-            remainingText: stripCommittedPrefix(latestRaw, committedRawPrefix)
-          }
-        }
-      }
-    }
-  }
-
-  const fallbackCommitted = stripCommittedPrefix(latestRaw, utt.committedPrefixText)
-  if (!fallbackCommitted) return null
-  return {
-    committedText: fallbackCommitted,
-    committedRawPrefix: latestRaw,
-    remainingText: ''
-  }
 }
 
 export function resolveChannelSpeaker(captureMode: CaptureMode, channel: AudioChannel): Speaker {
@@ -235,26 +67,27 @@ export class AsrSessionManager {
   private readonly deps: AsrSessionManagerDeps
   private readonly listeners = new Set<(event: TranscriptStreamEvent) => void>()
   private readonly micRingBuffer = new PcmRingBuffer({ maxDurationMs: 30_000 })
-  private readonly echoDedup = new EchoDeduplicator({ windowMs: 5_000, similarityThreshold: 0.65 })
+  private readonly echoGate = new AdaptiveEchoGate()
+  private readonly echoDedup = new EchoDeduplicator({
+    windowMs: 8_000,
+    micRetractWindowMs: 5_000,
+    similarityThreshold: 0.65
+  })
   private readonly activeStreams = new Map<AudioChannel, AsrStreamSession>()
   private readonly channelTokens = new Map<AudioChannel, number>()
   private readonly reconnectingChannels = new Set<AudioChannel>()
   private readonly reconnectTimers = new Map<AudioChannel, TimerHandle>()
-  private readonly liveSpeakerTracker: LiveSpeakerTracker | null
 
   private activeSessionId: string | null = null
   private captureMode: CaptureMode = 'dual'
   private transcribeMyVoice = false
   private active = false
   private nextStreamToken = 0
-  private activeMicUtterance: ActiveMicUtterance | null = null
-  private firstLockedAtMs: number | null = null
+  private micStreamBaseMs = 0
+  private micKeepaliveOffsetMs = 0
 
   constructor(deps: AsrSessionManagerDeps) {
     this.deps = deps
-    this.liveSpeakerTracker = deps.classifyMicWindow
-      ? new LiveSpeakerTracker({ classifyWindow: deps.classifyMicWindow })
-      : null
   }
 
   onEvent(listener: (event: TranscriptStreamEvent) => void): () => void {
@@ -295,8 +128,10 @@ export class AsrSessionManager {
     this.transcribeMyVoice = transcribeMyVoice
     this.active = true
     this.micRingBuffer.clear()
+    this.echoGate.reset()
     this.echoDedup.clear()
-    this.resetMicTracking()
+    this.micStreamBaseMs = 0
+    this.micKeepaliveOffsetMs = 0
 
     const desiredChannels = resolveDesiredAudioChannels(captureMode, transcribeMyVoice)
     try {
@@ -323,11 +158,15 @@ export class AsrSessionManager {
       return this.getStatus()
     }
 
+    const modeChanged = this.captureMode !== captureMode
     this.captureMode = captureMode
     this.transcribeMyVoice = transcribeMyVoice
+    if (modeChanged) {
+      this.echoGate.reset()
+      this.echoDedup.clear()
+    }
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
 
-    // Stop channels no longer needed
     for (const channel of Array.from(this.reconnectingChannels)) {
       if (!desired.has(channel)) {
         this.cancelReconnect(channel)
@@ -339,24 +178,17 @@ export class AsrSessionManager {
         this.activeStreams.delete(channel)
         this.channelTokens.delete(channel)
         this.cancelReconnect(channel)
-        if (channel === 'mic') {
-          this.activeMicUtterance = null
-          this.firstLockedAtMs = null
-          this.liveSpeakerTracker?.reset()
-        }
         await stream.stop().catch(() => {})
       }
     }
 
-    // Open newly required channels
     const config = this.deps.resolveAsrConfig()
     for (const channel of desired) {
       if (!this.activeStreams.has(channel) && !this.reconnectingChannels.has(channel)) {
         if (channel === 'mic') {
           this.micRingBuffer.clear()
-          this.activeMicUtterance = null
-          this.firstLockedAtMs = null
-          this.liveSpeakerTracker?.reset()
+          this.micStreamBaseMs = 0
+          this.micKeepaliveOffsetMs = 0
         }
         try {
           await this.openChannel(provider, config, channel)
@@ -380,8 +212,10 @@ export class AsrSessionManager {
 
     this.active = false
     this.activeSessionId = null
+    this.echoGate.reset()
     this.echoDedup.clear()
-    this.resetMicTracking()
+    this.micStreamBaseMs = 0
+    this.micKeepaliveOffsetMs = 0
 
     await Promise.all(streams.map((stream) => stream.stop().catch(() => {})))
 
@@ -397,16 +231,24 @@ export class AsrSessionManager {
       ? pcmData
       : Buffer.from(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength)
 
+    const nowMs = this.deps.clock.now().getTime()
+    let outgoingChunk = chunk
+
     if (channel === 'mic') {
       this.micRingBuffer.append(chunk)
-      if (this.captureMode === 'mic' && this.isVoiceprintEnabled()) {
-        this.evaluateLiveSpeaker()
+    }
+
+    if (this.captureMode === 'dual') {
+      if (channel === 'system') {
+        this.echoGate.onSystemPcm(chunk, nowMs)
+      } else if (channel === 'mic' && this.activeStreams.has('system')) {
+        outgoingChunk = this.echoGate.processMicPcm(chunk, nowMs).pcm
       }
     }
 
     const stream = this.activeStreams.get(channel)
     if (stream) {
-      stream.sendPcm(chunk)
+      stream.sendPcm(outgoingChunk)
     }
   }
 
@@ -418,19 +260,27 @@ export class AsrSessionManager {
     return this.active ? this.activeSessionId : null
   }
 
-  emitSpeakerUpdated(sessionId: string, segmentIds: string[], speaker: Speaker): void {
-    if (segmentIds.length === 0) return
+  emitSegmentUpdated(
+    sessionId: string,
+    segmentId: string,
+    patch: { speaker?: Speaker; text?: string }
+  ): void {
+    if (patch.speaker === undefined && patch.text === undefined) return
     this.emit({
-      type: 'speakerUpdated',
+      type: 'segmentUpdated',
       sessionId,
-      segmentIds: [...segmentIds],
-      speaker
+      segmentId,
+      ...(patch.speaker !== undefined ? { speaker: patch.speaker } : {}),
+      ...(patch.text !== undefined ? { text: patch.text } : {})
     })
   }
 
-  private isVoiceprintEnabled(): boolean {
-    const mode = this.deps.getSingleMicSpeakerMode?.() ?? 'voiceprint_only'
-    return shouldRunVoiceprint(mode)
+  emitSegmentRemoved(sessionId: string, segmentId: string): void {
+    this.emit({
+      type: 'segmentRemoved',
+      sessionId,
+      segmentId
+    })
   }
 
   private scheduleTimer(callback: () => void, delayMs: number): TimerHandle {
@@ -484,12 +334,23 @@ export class AsrSessionManager {
       },
       onClose: (reason) => {
         this.handleUnexpectedClose(channel, token, reason)
+      },
+      onKeepaliveSent: (durationMs) => {
+        if (!this.active || this.channelTokens.get(channel) !== token) return
+        if (channel === 'mic' && durationMs > 0) {
+          this.micKeepaliveOffsetMs += durationMs
+        }
       }
     })
 
     if (!this.active || this.channelTokens.get(channel) !== token) {
       await stream.stop().catch(() => {})
       return false
+    }
+
+    if (channel === 'mic') {
+      this.micStreamBaseMs = this.micRingBuffer.getTotalDurationMs()
+      this.micKeepaliveOffsetMs = 0
     }
 
     this.activeStreams.set(channel, stream)
@@ -598,70 +459,22 @@ export class AsrSessionManager {
     }
   }
 
-  private resetMicTracking(): void {
-    this.activeMicUtterance = null
-    this.firstLockedAtMs = null
-    this.liveSpeakerTracker?.reset()
-    this.deps.onSessionReset?.()
-  }
-
-  private evaluateLiveSpeaker(): void {
-    if (!this.liveSpeakerTracker || !this.activeSessionId) return
-
-    const totalDurationMs = this.micRingBuffer.getTotalDurationMs()
-    const trackerEvent = this.liveSpeakerTracker.evaluate(totalDurationMs, (startMs, endMs) =>
-      this.micRingBuffer.sliceByMs(startMs, endMs)
+  private sliceMicForAsrRange(asrStartMs: number, asrEndMs: number): Buffer {
+    const bufStartMs = Math.max(0, this.micStreamBaseMs + asrStartMs - this.micKeepaliveOffsetMs)
+    const bufEndMs = Math.max(
+      bufStartMs,
+      this.micStreamBaseMs + asrEndMs - this.micKeepaliveOffsetMs
     )
-    if (!trackerEvent) return
-
-    if (trackerEvent.type === 'locked') {
-      if (this.firstLockedAtMs === null) {
-        this.firstLockedAtMs = trackerEvent.atMs
-      }
-      if (this.activeMicUtterance) {
-        const displayText = stripCommittedPrefix(
-          this.activeMicUtterance.latestRawText,
-          this.activeMicUtterance.committedPrefixText
-        )
-        if (displayText) {
-          this.emit({
-            type: 'interim',
-            sessionId: this.activeSessionId,
-            channel: 'mic',
-            speaker: trackerEvent.speaker,
-            text: displayText,
-            startMs: this.activeMicUtterance.committedEndMs,
-            endMs: this.activeMicUtterance.latestEndMs
-          })
-        }
-      }
-      return
+    if (bufEndMs <= bufStartMs) {
+      return Buffer.alloc(0)
     }
 
-    if (!this.activeMicUtterance) return
-
-    const resolved = resolveLiveSplitText(this.activeMicUtterance, trackerEvent.splitAtMs)
-    if (!resolved) return
-
-    const startMs = this.activeMicUtterance.committedEndMs
-    const endMs = Math.max(startMs, trackerEvent.splitAtMs)
-    this.persistAndEmitFinal('mic', trackerEvent.from, resolved.committedText, startMs, endMs)
-
-    this.activeMicUtterance.committedPrefixText = resolved.committedRawPrefix
-    this.activeMicUtterance.committedEndMs = endMs
-    this.activeMicUtterance.committedCount += 1
-
-    if (resolved.remainingText) {
-      this.emit({
-        type: 'interim',
-        sessionId: this.activeSessionId,
-        channel: 'mic',
-        speaker: trackerEvent.to,
-        text: resolved.remainingText,
-        startMs: endMs,
-        endMs: Math.max(endMs, this.activeMicUtterance.latestEndMs)
-      })
+    const range = this.micRingBuffer.getAvailableRangeMs()
+    if (bufStartMs < range.startMs || bufEndMs > range.endMs + TAIL_ROUNDING_TOLERANCE_MS) {
+      return Buffer.alloc(0)
     }
+
+    return this.micRingBuffer.sliceByMs(bufStartMs, Math.min(bufEndMs, range.endMs))
   }
 
   private persistAndEmitFinal(
@@ -670,8 +483,8 @@ export class AsrSessionManager {
     text: string,
     startMs: number,
     endMs: number
-  ): void {
-    if (!this.activeSessionId) return
+  ): TranscriptSegment | null {
+    if (!this.activeSessionId) return null
     const segment = this.deps.persistFinalSegment({
       sessionId: this.activeSessionId,
       speaker,
@@ -686,250 +499,58 @@ export class AsrSessionManager {
       channel,
       segment
     })
-  }
 
-  private attributeMicRange(startMs: number, endMs: number, allowShortInherit: boolean): Speaker {
-    if (!this.isVoiceprintEnabled()) {
-      return 'unknown'
-    }
-    const range = this.micRingBuffer.getAvailableRangeMs()
-    if (startMs < range.startMs || endMs > range.endMs + TAIL_ROUNDING_TOLERANCE_MS) {
-      return 'unknown'
-    }
-
-    const clampedEndMs = Math.min(endMs, range.endMs)
-    if (endMs - startMs < VOICEPRINT_MIN_SEGMENT_MS) {
-      if (
-        allowShortInherit &&
-        this.liveSpeakerTracker &&
-        this.firstLockedAtMs !== null &&
-        this.firstLockedAtMs <= startMs
-      ) {
-        return this.liveSpeakerTracker.getCurrentSpeaker(startMs, SHORT_SEGMENT_INHERIT_MAX_STALE_MS)
-      }
-      return 'unknown'
-    }
-
-    if (!this.deps.attributeMicSegment) {
-      return 'unknown'
-    }
-
-    const pcmSlice = this.micRingBuffer.sliceByMs(startMs, clampedEndMs)
-    return this.deps.attributeMicSegment(pcmSlice, startMs, clampedEndMs)
-  }
-
-  private trySplitFinal(event: AsrTranscriptCallbackEvent, text: string): boolean {
-    if (!this.isVoiceprintEnabled()) return false
-    if (!this.deps.classifyMicWindow) return false
-    if (event.endMs - event.startMs < FINAL_INTERNAL_SPLIT_MIN_SPAN_MS) return false
-
-    const range = this.micRingBuffer.getAvailableRangeMs()
-    if (event.startMs < range.startMs || event.endMs > range.endMs + TAIL_ROUNDING_TOLERANCE_MS) {
-      return false
-    }
-
-    const clampedEndMs = Math.min(event.endMs, range.endMs)
-    const scanner = new LiveSpeakerTracker({
-      classifyWindow: this.deps.classifyMicWindow,
-      windowMs: INTERNAL_SPLIT_WINDOW_MS,
-      hopMs: INTERNAL_SPLIT_HOP_MS
-    })
-
-    const flips: Array<{ from: Speaker; to: Speaker; splitAtMs: number }> = []
-    for (
-      let cursorMs = event.startMs + INTERNAL_SPLIT_WINDOW_MS;
-      cursorMs <= clampedEndMs;
-      cursorMs += INTERNAL_SPLIT_HOP_MS
-    ) {
-      const ev = scanner.evaluate(cursorMs, (s, e) => this.micRingBuffer.sliceByMs(s, e))
-      if (ev && ev.type === 'flipped') {
-        const prevSplitMs = flips.length > 0 ? flips[flips.length - 1].splitAtMs : event.startMs
-        if (ev.splitAtMs > prevSplitMs) {
-          flips.push(ev)
-        }
-      }
-    }
-
-    if (flips.length === 0) return false
-
-    const turns: Array<{ speaker: Speaker; startMs: number; endMs: number }> = []
-    let turnStartMs = event.startMs
-    for (const flip of flips) {
-      turns.push({ speaker: flip.from, startMs: turnStartMs, endMs: flip.splitAtMs })
-      turnStartMs = flip.splitAtMs
-    }
-    turns.push({
-      speaker: flips[flips.length - 1].to,
-      startMs: turnStartMs,
-      endMs: event.endMs
-    })
-
-    if (event.words && event.words.length > 0) {
-      const buckets: AsrWordTiming[][] = turns.map(() => [])
-      for (const word of event.words) {
-        const midpointMs = (word.startMs + word.endMs) / 2
-        let bucketIndex = turns.length - 1
-        for (let i = 0; i < turns.length - 1; i += 1) {
-          if (midpointMs <= turns[i].endMs) {
-            bucketIndex = i
-            break
-          }
-        }
-        buckets[bucketIndex].push(word)
-      }
-
-      const resolvedTurns = turns
-        .map((turn, idx) => {
-          const words = buckets[idx]
-          const turnText = joinWordTimings(words)
-          if (!turnText || words.length === 0) return null
-          return {
-            speaker: turn.speaker,
-            text: turnText,
-            startMs: idx === 0 ? event.startMs : words[0].startMs,
-            endMs:
-              idx === turns.length - 1
-                ? event.endMs
-                : Math.max(words[0].startMs, words[words.length - 1].endMs)
-          }
-        })
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-
-      if (resolvedTurns.length < 2) return false
-      for (const turn of resolvedTurns) {
-        this.persistAndEmitFinal('mic', turn.speaker, turn.text, turn.startMs, turn.endMs)
-      }
-      return true
-    }
-
-    const totalSpanMs = Math.max(1, event.endMs - event.startMs)
-    const totalChars = text.length
-    if (totalChars < turns.length * 2) return false
-
-    const cutIndices: number[] = [0]
-    const snapRadius = Math.max(4, Math.floor(totalChars * 0.2))
-    for (let i = 0; i < turns.length - 1; i += 1) {
-      const ratio = Math.max(0, Math.min(1, (turns[i].endMs - event.startMs) / totalSpanMs))
-      const rawIndex = Math.round(ratio * totalChars)
-      const prevCut = cutIndices[cutIndices.length - 1]
-      const remainingTurns = turns.length - 1 - i
-      const maxExclusive = totalChars - remainingTurns
-      if (maxExclusive <= prevCut + 1) return false
-      const snapped = snapCutIndexToClauseBoundary(
-        text,
-        rawIndex,
-        prevCut,
-        maxExclusive,
-        snapRadius
-      )
-      cutIndices.push(snapped)
-    }
-    cutIndices.push(totalChars)
-
-    const resolvedTurns = turns
-      .map((turn, idx) => {
-        const piece = stripLeadingSplitPunctuation(text.slice(cutIndices[idx], cutIndices[idx + 1]))
-        if (!piece) return null
-        return {
-          speaker: turn.speaker,
-          text: piece,
-          startMs: turn.startMs,
-          endMs: turn.endMs
-        }
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-
-    if (resolvedTurns.length < 2) return false
-    for (const turn of resolvedTurns) {
-      this.persistAndEmitFinal('mic', turn.speaker, turn.text, turn.startMs, turn.endMs)
-    }
-    return true
+    return segment
   }
 
   private handleSingleMicTranscript(event: AsrTranscriptCallbackEvent, text: string): void {
     if (!this.activeSessionId) return
 
     if (!event.isFinal) {
-      if (!this.activeMicUtterance || this.activeMicUtterance.asrStartMs !== event.startMs) {
-        this.activeMicUtterance = {
-          asrStartMs: event.startMs,
-          latestRawText: text,
-          latestEndMs: event.endMs,
-          latestWords: event.words,
-          interimSnapshots: [{ endMs: event.endMs, rawText: text, words: event.words }],
-          committedPrefixText: '',
-          committedEndMs: event.startMs,
-          committedCount: 0
-        }
-      } else {
-        const utt = this.activeMicUtterance
-        utt.latestRawText = text
-        utt.latestEndMs = Math.max(utt.latestEndMs, event.endMs)
-        utt.latestWords = event.words
-        const lastSnap = utt.interimSnapshots[utt.interimSnapshots.length - 1]
-        if (!lastSnap || lastSnap.rawText !== text || lastSnap.endMs !== event.endMs) {
-          utt.interimSnapshots.push({ endMs: event.endMs, rawText: text, words: event.words })
-          if (utt.interimSnapshots.length > MAX_INTERIM_SNAPSHOTS) {
-            utt.interimSnapshots.shift()
-          }
-        }
-      }
-
-      const displayText = stripCommittedPrefix(text, this.activeMicUtterance.committedPrefixText)
-      if (!displayText) return
-
-      const liveSpeaker = this.isVoiceprintEnabled()
-        ? (this.liveSpeakerTracker?.getCurrentSpeaker() ?? 'unknown')
-        : 'unknown'
       this.emit({
         type: 'interim',
         sessionId: this.activeSessionId,
         channel: 'mic',
-        speaker: liveSpeaker,
-        text: displayText,
-        startMs: this.activeMicUtterance.committedEndMs,
+        speaker: 'unknown',
+        text,
+        startMs: event.startMs,
         endMs: event.endMs
       })
       return
     }
 
-    if (
-      this.activeMicUtterance &&
-      this.activeMicUtterance.asrStartMs === event.startMs &&
-      this.activeMicUtterance.committedCount > 0
-    ) {
-      const utt = this.activeMicUtterance
-      this.activeMicUtterance = null
+    const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
+    const score: VoiceprintScoreResult = this.deps.scoreMicSegment
+      ? this.deps.scoreMicSegment(pcmSlice)
+      : { similarity: null, threshold: null, activeSpeechMs: 0, decision: 'uncertain' }
 
-      const strippedTail = stripCommittedPrefix(text, utt.committedPrefixText)
-      const tailWords = event.words?.filter((w) => w.endMs > utt.committedEndMs) ?? []
-      const prefixMatched = strippedTail !== text.trim()
-      const tailText =
-        prefixMatched
-          ? strippedTail
-          : tailWords.length > 0
-            ? joinWordTimings(tailWords)
-            : strippedTail
-      if (!tailText) return
-
-      const tailStartMs = utt.committedEndMs
-      const tailEndMs = Math.max(tailStartMs, event.endMs)
-      let tailSpeaker = this.attributeMicRange(tailStartMs, tailEndMs, false)
-      if (tailSpeaker === 'unknown') {
-        tailSpeaker = this.liveSpeakerTracker?.getCurrentSpeaker() ?? 'unknown'
-      }
-
-      this.persistAndEmitFinal('mic', tailSpeaker, tailText, tailStartMs, tailEndMs)
-      return
+    let initialSpeaker: Speaker
+    let needsSpeaker = false
+    if (score.decision === 'me' || score.decision === 'interviewer') {
+      initialSpeaker = score.decision
+    } else if (this.deps.canUseAiSpeakerAttribution?.()) {
+      initialSpeaker = 'unknown'
+      needsSpeaker = true
+    } else {
+      initialSpeaker = resolveVoiceprintFallbackSpeaker(score)
     }
 
-    this.activeMicUtterance = null
-    if (this.trySplitFinal(event, text)) {
-      return
+    const segment = this.persistAndEmitFinal(
+      'mic',
+      initialSpeaker,
+      text,
+      event.startMs,
+      event.endMs
+    )
+    if (segment) {
+      this.deps.onSegmentPersisted?.({
+        sessionId: this.activeSessionId,
+        channel: 'mic',
+        segment,
+        needsSpeaker,
+        voiceprintScore: score
+      })
     }
-
-    const speaker = this.attributeMicRange(event.startMs, event.endMs, true)
-    this.persistAndEmitFinal('mic', speaker, text, event.startMs, event.endMs)
   }
 
   private handleTranscript(channel: AudioChannel, event: AsrTranscriptCallbackEvent): void {
@@ -943,8 +564,16 @@ export class AsrSessionManager {
     }
 
     const speaker = resolveChannelSpeaker(this.captureMode, channel)
+    const nowMs = this.deps.clock.now().getTime()
 
     if (!event.isFinal) {
+      if (this.captureMode === 'dual') {
+        if (channel === 'system') {
+          this.echoDedup.updateSystemInterim(text, nowMs)
+        } else if (channel === 'mic' && this.echoDedup.shouldSuppressMicInterim(text, nowMs)) {
+          return
+        }
+      }
       this.emit({
         type: 'interim',
         sessionId: this.activeSessionId,
@@ -957,16 +586,57 @@ export class AsrSessionManager {
       return
     }
 
-    const nowMs = this.deps.clock.now().getTime()
     if (this.captureMode === 'dual') {
+      if (channel === 'mic') {
+        if (this.echoDedup.isEcho(text, nowMs)) {
+          return
+        }
+        const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
+        if (!segment) return
+
+        let highConfidenceMe = false
+        if (this.deps.isVoiceprintReady?.() && this.deps.scoreMicSegment) {
+          const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
+          highConfidenceMe = this.deps.scoreMicSegment(pcmSlice).decision === 'me'
+        }
+        this.echoDedup.recordMicSegment(segment.id, text, nowMs, highConfidenceMe)
+        this.deps.onSegmentPersisted?.({
+          sessionId: this.activeSessionId,
+          channel,
+          segment,
+          needsSpeaker: false
+        })
+        return
+      }
+
       if (channel === 'system') {
-        this.echoDedup.recordInterviewerSegment(text, nowMs)
-      } else if (channel === 'mic' && this.echoDedup.isEcho(text, nowMs)) {
+        const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
+        if (segment) {
+          this.deps.onSegmentPersisted?.({
+            sessionId: this.activeSessionId,
+            channel,
+            segment,
+            needsSpeaker: false
+          })
+        }
+        const retractedIds = this.echoDedup.recordInterviewerFinalAndFindRetractions(text, nowMs)
+        for (const retractedId of retractedIds) {
+          this.deps.retractMicSegment?.(this.activeSessionId, retractedId)
+          this.emitSegmentRemoved(this.activeSessionId, retractedId)
+        }
         return
       }
     }
 
-    this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
+    const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
+    if (segment) {
+      this.deps.onSegmentPersisted?.({
+        sessionId: this.activeSessionId,
+        channel,
+        segment,
+        needsSpeaker: false
+      })
+    }
   }
 
   private emit(event: TranscriptStreamEvent): void {

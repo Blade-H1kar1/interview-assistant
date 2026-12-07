@@ -381,6 +381,11 @@ export function SettingsView({
             >
               <AsrSettingsCard
                 asrConfig={asrConfig}
+                llmConfig={llmConfig}
+                transcriptPolishLevel={settings.transcriptPolishLevel}
+                onUpdateTranscriptPolishLevel={(transcriptPolishLevel) =>
+                  onUpdateSettings({ transcriptPolishLevel })
+                }
                 onUpdateAsrConfig={onUpdateAsrConfig}
                 onTestAsrConnection={onTestAsrConnection}
               />
@@ -410,9 +415,9 @@ export function SettingsView({
                 profile={voiceprintProfile}
                 downloadProgress={voiceprintDownloadProgress}
                 micDeviceId={settings.micDeviceId}
-                singleMicSpeakerMode={settings.singleMicSpeakerMode}
-                onUpdateSingleMicSpeakerMode={(singleMicSpeakerMode) =>
-                  onUpdateSettings({ singleMicSpeakerMode })
+                singleMicAiSpeakerEnabled={settings.singleMicAiSpeakerEnabled}
+                onUpdateSingleMicAiSpeakerEnabled={(singleMicAiSpeakerEnabled) =>
+                  onUpdateSettings({ singleMicAiSpeakerEnabled })
                 }
                 onEnroll={onEnrollVoiceprint}
                 onSelect={onSelectVoiceprint}

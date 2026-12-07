@@ -137,7 +137,7 @@ export function extractActiveSpeechPcm(pcm16kMono: Buffer): ActiveSpeechExtracti
   if (analysis.frameCount === 0 || analysis.activeMs < MIN_FALLBACK_ACTIVE_MS) {
     return {
       pcm: pcm16kMono,
-      activeMs: analysis.totalMs,
+      activeMs: analysis.activeMs,
       totalMs: analysis.totalMs
     }
   }
@@ -170,55 +170,4 @@ export function extractActiveSpeechPcm(pcm16kMono: Buffer): ActiveSpeechExtracti
 export function hasActiveSpeech(pcm16kMono: Buffer, minActiveMs = MIN_FALLBACK_ACTIVE_MS): boolean {
   const analysis = analyzeFrames(pcm16kMono)
   return analysis.activeMs >= minActiveMs
-}
-
-const VALLEY_WINDOW_FRAMES = 3
-const VALLEY_MIN_PEAK_RMS = 0.015
-const VALLEY_MAX_DIP_RATIO = 0.45
-
-export function findEnergyValleyOffsetMs(
-  pcm16kMono: Buffer,
-  searchStartMs: number,
-  searchEndMs: number
-): number | null {
-  const totalFrames = Math.floor(pcm16kMono.length / FRAME_BYTES)
-  if (totalFrames < VALLEY_WINDOW_FRAMES) return null
-
-  const startFrame = Math.max(0, Math.floor(searchStartMs / FRAME_DURATION_MS))
-  const endFrame = Math.min(totalFrames, Math.ceil(searchEndMs / FRAME_DURATION_MS))
-  const spanFrames = endFrame - startFrame
-  if (spanFrames < VALLEY_WINDOW_FRAMES) return null
-
-  const rmsValues = new Float64Array(spanFrames)
-  let peakRms = 0
-  for (let i = 0; i < spanFrames; i += 1) {
-    const rms = computeFrameRms(pcm16kMono, (startFrame + i) * FRAME_BYTES, FRAME_BYTES)
-    rmsValues[i] = rms
-    if (rms > peakRms) {
-      peakRms = rms
-    }
-  }
-
-  if (peakRms <= VALLEY_MIN_PEAK_RMS) return null
-
-  let minAvgRms = Number.POSITIVE_INFINITY
-  let bestWindowStart = -1
-  for (let i = 0; i <= spanFrames - VALLEY_WINDOW_FRAMES; i += 1) {
-    let sum = 0
-    for (let j = 0; j < VALLEY_WINDOW_FRAMES; j += 1) {
-      sum += rmsValues[i + j]
-    }
-    const avg = sum / VALLEY_WINDOW_FRAMES
-    if (avg < minAvgRms) {
-      minAvgRms = avg
-      bestWindowStart = i
-    }
-  }
-
-  if (bestWindowStart < 0 || minAvgRms >= peakRms * VALLEY_MAX_DIP_RATIO) {
-    return null
-  }
-
-  const centerFrame = startFrame + bestWindowStart + VALLEY_WINDOW_FRAMES / 2
-  return Math.round(centerFrame * FRAME_DURATION_MS)
 }

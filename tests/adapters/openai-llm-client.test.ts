@@ -210,4 +210,37 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
       )
     ).rejects.toThrow(/不支持图片/)
   })
+
+  it('sends non-streaming completeChat with temperature and max_tokens', async () => {
+    const { baseUrl, requests } = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'chatcmpl-2',
+          object: 'chat.completion',
+          created: 1700000000,
+          model: 'gpt-4o-mini',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'INTERVIEWER' }, finish_reason: 'stop' }
+          ]
+        })
+      )
+    })
+
+    const client = new OpenAiLlmClient()
+    const output = await client.completeChat({
+      baseUrl,
+      apiKey: 'sk-complete',
+      model: 'gpt-4o-mini',
+      messages: [{ role: 'user', content: 'classify' }],
+      temperature: 0,
+      maxTokens: 16
+    })
+
+    expect(output).toBe('INTERVIEWER')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].body.stream).toBe(false)
+    expect(requests[0].body.temperature).toBe(0)
+    expect(requests[0].body.max_tokens).toBe(16)
+  })
 })

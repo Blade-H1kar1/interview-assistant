@@ -1,10 +1,17 @@
 import type { LlmConnectionTestResult } from '@shared/domain'
-import type { LlmClientPort, LlmResolvedConfig, LlmStreamRequest } from '../../src/main/core/ports'
+import type {
+  LlmClientPort,
+  LlmCompleteRequest,
+  LlmResolvedConfig,
+  LlmStreamRequest
+} from '../../src/main/core/ports'
 
 export type FakeStreamHandler = (
   request: LlmStreamRequest,
   onDelta: (chunk: string) => void
 ) => Promise<string>
+
+export type FakeCompleteHandler = (request: LlmCompleteRequest) => Promise<string>
 
 export interface ControlledLlmStream {
   readonly request: LlmStreamRequest
@@ -16,8 +23,12 @@ export interface ControlledLlmStream {
 
 export class FakeLlmClient implements LlmClientPort {
   public streamRequests: LlmStreamRequest[] = []
+  public completeRequests: LlmCompleteRequest[] = []
   public testRequests: LlmResolvedConfig[] = []
   public nextStreamHandlers: FakeStreamHandler[] = []
+  public nextCompleteHandlers: FakeCompleteHandler[] = []
+  public nextCompleteResponses: string[] = []
+  public nextCompleteError: Error | null = null
   public nextChunks: string[] = [
     '### 核心要点\n- 先说结论：通过事件循环与微任务队列保证异步非阻塞。\n\n',
     '### 展开详述\n在我的项目实践里，我会区分宏任务和微任务，避免长耗时同步计算阻塞渲染。'
@@ -102,6 +113,24 @@ export class FakeLlmClient implements LlmClientPort {
       onDelta(chunk)
     }
     return full
+  }
+
+  async completeChat(request: LlmCompleteRequest): Promise<string> {
+    this.completeRequests.push(request)
+    const customHandler = this.nextCompleteHandlers.shift()
+    if (customHandler) {
+      return customHandler(request)
+    }
+
+    if (this.nextCompleteError) {
+      throw this.nextCompleteError
+    }
+
+    if (this.nextCompleteResponses.length > 0) {
+      return this.nextCompleteResponses.shift()!
+    }
+
+    return 'INTERVIEWER'
   }
 
   async testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult> {

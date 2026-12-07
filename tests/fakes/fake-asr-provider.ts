@@ -83,4 +83,12 @@ export class FakeAsrProvider implements AsrProviderPort {
     stream.stopped = true
     stream.callbacks.onClose?.(reason)
   }
+
+  simulateKeepaliveSent(channel: AudioChannel, durationMs = 160): void {
+    const stream = this.getActiveStream(channel)
+    if (!stream) {
+      throw new Error(`No active fake ASR stream for channel: ${channel}`)
+    }
+    stream.callbacks.onKeepaliveSent?.(durationMs)
+  }
 }

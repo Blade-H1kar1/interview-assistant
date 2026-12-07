@@ -48,13 +48,14 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
     expect(parsed.searchParams.get('engine_model_type')).toBe('16k_zh')
     expect(parsed.searchParams.get('expired')).toBe('1700086400')
     expect(parsed.searchParams.get('hotword_list')).toBe('React|10,Electron|10')
+    expect(parsed.searchParams.get('vad_silence_time')).toBe('500')
     expect(parsed.searchParams.get('voice_format')).toBe('1')
     expect(parsed.searchParams.get('voice_id')).toBe('voice-fixed-001')
 
     // Independent expected HMAC-SHA1 signature verification
     const expectedSignSource =
       'asr.cloud.tencent.com/asr/v2/1250000001?' +
-      'engine_model_type=16k_zh&expired=1700086400&hotword_list=React|10,Electron|10&needvad=1&nonce=123456&secretid=AKID_TEST_ID&timestamp=1700000000&voice_format=1&voice_id=voice-fixed-001'
+      'engine_model_type=16k_zh&expired=1700086400&hotword_list=React|10,Electron|10&needvad=1&nonce=123456&secretid=AKID_TEST_ID&timestamp=1700000000&vad_silence_time=500&voice_format=1&voice_id=voice-fixed-001'
     const expectedSignature = createHmac('sha1', 'SECRET_KEY_VALUE')
       .update(expectedSignSource)
       .digest('base64')
@@ -231,16 +232,20 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
     // 1. Idle keepalive + unexpected server close triggers onClose once
     const closeReasons1: Array<string | undefined> = []
     const errors1: string[] = []
+    const keepaliveDurations1: number[] = []
     const stream1 = await adapter.openStream(config, 'system', {
       onTranscript: () => {},
       onError: (msg) => errors1.push(msg),
-      onClose: (reason) => closeReasons1.push(reason)
+      onClose: (reason) => closeReasons1.push(reason),
+      onKeepaliveSent: (ms) => keepaliveDurations1.push(ms)
     })
 
     await new Promise((r) => setTimeout(r, 110))
     expect(receivedBinary.length).toBeGreaterThanOrEqual(1)
     expect(receivedBinary[0].length).toBe(5120)
     expect(receivedBinary[0].every((byte) => byte === 0)).toBe(true)
+    expect(keepaliveDurations1.length).toBeGreaterThanOrEqual(1)
+    expect(keepaliveDurations1[0]).toBe(160)
 
     serverSockets[0].close(1011, 'idle drop')
     await new Promise((r) => setTimeout(r, 60))
@@ -290,7 +295,7 @@ describe('DashscopeAsrAdapter — Protocol Contract', () => {
     expect(runTask.payload.parameters).toEqual({
       format: 'pcm',
       sample_rate: 16000,
-      max_sentence_silence: 600,
+      max_sentence_silence: 500,
       vocabulary_id: 'vocab-001'
     })
 
@@ -553,16 +558,20 @@ describe('DashscopeAsrAdapter — Protocol Contract', () => {
     // 1. Idle keepalive + unexpected close calls onClose once
     const closeReasons1: Array<string | undefined> = []
     const errors1: string[] = []
+    const keepaliveDurations1: number[] = []
     const stream1 = await adapter.openStream(config, 'mic', {
       onTranscript: () => {},
       onError: (msg) => errors1.push(msg),
-      onClose: (reason) => closeReasons1.push(reason)
+      onClose: (reason) => closeReasons1.push(reason),
+      onKeepaliveSent: (ms) => keepaliveDurations1.push(ms)
     })
 
     await new Promise((r) => setTimeout(r, 110))
     expect(receivedBinary.length).toBeGreaterThanOrEqual(1)
     expect(receivedBinary[0].length).toBe(5120)
     expect(receivedBinary[0].every((byte) => byte === 0)).toBe(true)
+    expect(keepaliveDurations1.length).toBeGreaterThanOrEqual(1)
+    expect(keepaliveDurations1[0]).toBe(160)
 
     serverSockets[0].terminate()
     await new Promise((r) => setTimeout(r, 60))

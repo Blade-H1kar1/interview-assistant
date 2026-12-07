@@ -4,6 +4,7 @@ import type { LlmConnectionTestResult } from '@shared/domain'
 import type {
   LlmChatMessage,
   LlmClientPort,
+  LlmCompleteRequest,
   LlmResolvedConfig,
   LlmStreamRequest
 } from '../core/ports'
@@ -139,6 +140,25 @@ export class OpenAiLlmClient implements LlmClientPort {
       return fullText
     } catch (err) {
       throw new Error(formatLlmError(err, hasImage))
+    }
+  }
+
+  async completeChat(request: LlmCompleteRequest): Promise<string> {
+    const client = this.getClient(request)
+    try {
+      const response = await client.chat.completions.create(
+        {
+          model: request.model,
+          messages: toOpenAiMessages(request.messages),
+          stream: false,
+          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+          ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {})
+        },
+        { signal: request.signal }
+      )
+      return response.choices[0]?.message?.content?.trim() ?? ''
+    } catch (err) {
+      throw new Error(formatLlmError(err))
     }
   }
 

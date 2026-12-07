@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vitest'
+import { AdaptiveEchoGate, computePcmRms } from '../../src/main/core/echo-gate'
+
+function makeSinePcm(durationMs: number, amplitude: number): Buffer {
+  const sampleCount = Math.floor(durationMs * 16)
+  const buf = Buffer.allocUnsafe(sampleCount * 2)
+  for (let i = 0; i < sampleCount; i += 1) {
+    const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / 16_000) * amplitude)
+    buf.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), i * 2)
+  }
+  return buf
+}
+
+describe('AdaptiveEchoGate — dual-mode acoustic echo gating', () => {
+  it('passes mic audio through untouched when system audio is silent', () => {
+    const gate = new AdaptiveEchoGate()
+    const silentSys = makeSinePcm(40, 0)
+    const micSpeech = makeSinePcm(40, 6000)
+
+    gate.onSystemPcm(silentSys, 1000)
+    const result = gate.processMicPcm(micSpeech, 1000)
+
+    expect(result.muted).toBe(false)
+    expect(result.pcm.equals(micSpeech)).toBe(true)
+  })
+
+  it('mutes speaker echo during active system playback and reverberation hangover, then resumes after hangover', () => {
+    const gate = new AdaptiveEchoGate({ hangoverMs: 300 })
+    const sysSpeech = makeSinePcm(40, 12_000) // RMS ~ 0.26
+    const speakerEcho = makeSinePcm(40, 3_600) // ~30% coupled echo
+
+    // System actively speaking
+    gate.onSystemPcm(sysSpeech, 1000)
+    const duringActive = gate.processMicPcm(speakerEcho, 1000)
+    expect(duringActive.muted).toBe(true)
+    expect(computePcmRms(duringActive.pcm)).toBe(0)
+    expect(duringActive.pcm.length).toBe(speakerEcho.length)
+
+    // System stops, still within 300ms hangover window (t = 1200ms)
+    gate.onSystemPcm(makeSinePcm(40, 0), 1200)
+    const duringHangover = gate.processMicPcm(makeSinePcm(40, 1_500), 1200)
+    expect(duringHangover.muted).toBe(true)
+    expect(computePcmRms(duringHangover.pcm)).toBe(0)
+
+    // Hangover expires (t = 1350ms > 1000 + 300)
+    gate.onSystemPcm(makeSinePcm(40, 0), 1350)
+    const afterHangover = gate.processMicPcm(makeSinePcm(40, 4_000), 1350)
+    expect(afterHangover.muted).toBe(false)
+    expect(computePcmRms(afterHangover.pcm)).toBeGreaterThan(0.05)
+  })
+
+  it('adapts to headphone environment (near-zero coupling) and allows immediate barge-in', () => {
+    const gate = new AdaptiveEchoGate()
+    const sysSpeech = makeSinePcm(40, 12_000)
+    const micNoiseFloor = makeSinePcm(40, 30) // ~0.0006 RMS on headphones
+
+    // Several frames of system audio while mic hears only noise floor => coupling drops near 0
+    for (let i = 0; i < 10; i += 1) {
+      const t = 1000 + i * 40
+      gate.onSystemPcm(sysSpeech, t)
+      gate.processMicPcm(micNoiseFloor, t)
+    }
+    expect(gate.getCouplingGain()).toBeLessThan(0.06)
+
+    // User speaks softly while interviewer is still talking on headphones => passes 100%
+    const softUserSpeech = makeSinePcm(40, 1_200) // ~0.026 RMS
+    gate.onSystemPcm(sysSpeech, 1440)
+    const bargeIn = gate.processMicPcm(softUserSpeech, 1440)
+    expect(bargeIn.muted).toBe(false)
+    expect(bargeIn.pcm.equals(softUserSpeech)).toBe(true)
+  })
+
+  it('allows strong near-field double-talk barge-in even under speaker playback', () => {
+    const gate = new AdaptiveEchoGate()
+    const sysSpeech = makeSinePcm(40, 10_000)
+    const speakerEcho = makeSinePcm(40, 2_500) // ~25% coupling
+
+    for (let i = 0; i < 6; i += 1) {
+      const t = 2000 + i * 40
+      gate.onSystemPcm(sysSpeech, t)
+      expect(gate.processMicPcm(speakerEcho, t).muted).toBe(true)
+    }
+
+    // Candidate speaks loudly right next to the microphone while speaker is playing
+    const loudNearFieldSpeech = makeSinePcm(40, 14_000)
+    gate.onSystemPcm(sysSpeech, 2280)
+    const bargeIn = gate.processMicPcm(loudNearFieldSpeech, 2280)
+    expect(bargeIn.muted).toBe(false)
+    expect(bargeIn.pcm.equals(loudNearFieldSpeech)).toBe(true)
+  })
+})

@@ -87,8 +87,16 @@ export interface LlmStreamRequest extends LlmResolvedConfig {
   signal?: AbortSignal
 }
 
+export interface LlmCompleteRequest extends LlmResolvedConfig {
+  messages: LlmChatMessage[]
+  signal?: AbortSignal
+  temperature?: number
+  maxTokens?: number
+}
+
 export interface LlmClientPort {
   streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string>
+  completeChat?(request: LlmCompleteRequest): Promise<string>
   testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult>
 }
 
@@ -131,6 +139,7 @@ export interface AsrStreamCallbacks {
   onTranscript: (event: AsrTranscriptCallbackEvent) => void
   onError: (message: string) => void
   onClose?: (reason?: string) => void
+  onKeepaliveSent?: (durationMs: number) => void
 }
 
 export interface AsrProviderPort {

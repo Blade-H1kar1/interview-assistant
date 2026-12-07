@@ -150,32 +150,11 @@ function buildPerTurnDirective(settings: AppSettings): string {
 }
 
 export const SKIP_GATE_TOKEN = '[SKIP]'
-export const SKIP_ME_TOKEN = '[SKIP:ME]'
-export const SKIP_INTERVIEWER_TOKEN = '[SKIP:INTERVIEWER]'
 
-export type SkipGateMode = 'none' | 'dual' | 'single_mic' | 'single_mic_attribution_only'
-
-export function buildSkipGateInstruction(mode: Exclude<SkipGateMode, 'none'> = 'single_mic'): string {
-  if (mode === 'dual') {
-    return [
-      '【双路静默停顿门控】',
-      `当前内容来自面试官音频通道的停顿触发，可能是寒暄、过渡语、设备确认或背景陈述，而非需要回答的面试题。如果这段内容不是面试官提出的新问题或追问，请严格只输出 ${SKIP_GATE_TOKEN}，不要附加任何解释或标点。若是面试官的新提问或追问，请正常按上述格式作答。`
-    ].join('\n')
-  }
-
-  if (mode === 'single_mic_attribution_only') {
-    return [
-      '【单麦说话人归因门控】',
-      `当前文本来自单麦混音转写，仅需判断说话人身份，不要生成面试答案。请结合近期对话上下文判断：如果这段内容是求职者（「我」）说的话，请严格只输出 ${SKIP_ME_TOKEN}；如果是面试官说的话，请严格只输出 ${SKIP_INTERVIEWER_TOKEN}。禁止附加任何解释、标点或其他文字。`
-    ].join('\n')
-  }
-
+export function buildSkipGateInstruction(): string {
   return [
-    '【单麦混音防误触与说话人判定门控】',
-    '当前提问文本来自单麦混音转写，可能混入了求职者自己的回答、过渡语或寒暄。请结合近期对话上下文判断：',
-    `1. 如果是求职者（「我」）说的话（继续阐述答案、自问自答、重复确认或过渡语），请严格只输出 ${SKIP_ME_TOKEN}，不要附加任何解释或标点。`,
-    `2. 如果是面试官说的话，但只是寒暄、确认或背景陈述，而非需要回答的新问题或追问，请严格只输出 ${SKIP_INTERVIEWER_TOKEN}（或 ${SKIP_GATE_TOKEN}），不要附加任何解释或标点。`,
-    '3. 若是面试官提出的新提问或追问，请直接按上述格式作答，不要输出任何标记前缀。'
+    '【静默停顿门控】',
+    `当前内容来自停顿自动触发，可能是寒暄、过渡语、设备确认或背景陈述，而非需要回答的面试题。如果这段内容不是面试官提出的新问题或追问，请严格只输出 ${SKIP_GATE_TOKEN}，不要附加任何解释或标点。若是面试官的新提问或追问，请直接按上述格式作答，不要输出任何标记前缀。`
   ].join('\n')
 }
 
@@ -237,7 +216,6 @@ export interface BuildQaMessagesParams {
   retrievedKnowledgeBlocks?: string[]
   recentTranscripts?: TranscriptSegment[]
   enableSkipGate?: boolean
-  skipGateMode?: SkipGateMode
   gatingInstruction?: string
 }
 
@@ -254,7 +232,6 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     retrievedKnowledgeBlocks = [],
     recentTranscripts = [],
     enableSkipGate = false,
-    skipGateMode,
     gatingInstruction
   } = params
 
@@ -293,12 +270,10 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
   }
 
   const trimmedQuestion = questionText.trim()
-  const effectiveSkipGateMode: SkipGateMode =
-    skipGateMode ?? (enableSkipGate ? 'single_mic' : 'none')
   const resolvedGatingBlock = gatingInstruction?.trim()
     ? gatingInstruction.trim()
-    : effectiveSkipGateMode !== 'none'
-      ? buildSkipGateInstruction(effectiveSkipGateMode)
+    : enableSkipGate
+      ? buildSkipGateInstruction()
       : ''
 
   const ephemeralUserParts = [

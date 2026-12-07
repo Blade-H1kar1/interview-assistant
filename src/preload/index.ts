@@ -9,6 +9,7 @@ import type {
   DesktopEvent,
   ExportSessionMarkdownInput,
   ExtractHotwordsInput,
+  ManualSpeaker,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -92,6 +93,11 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.QA_DELETE_RECORD, sessionId, qaRecordId),
   deleteTranscriptSegment: (sessionId: string, segmentId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.TRANSCRIPT_DELETE_SEGMENT, sessionId, segmentId),
+  updateTranscriptSegmentSpeaker: (
+    sessionId: string,
+    segmentId: string,
+    speaker: ManualSpeaker
+  ) => ipcRenderer.invoke(IPC_CHANNELS.TRANSCRIPT_UPDATE_SPEAKER, sessionId, segmentId, speaker),
   getActiveQaStream: () => ipcRenderer.invoke(IPC_CHANNELS.QA_GET_ACTIVE_STREAM),
   readQaImageDataUrl: (imagePath: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.QA_READ_IMAGE_DATA_URL, imagePath),

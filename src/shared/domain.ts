@@ -9,13 +9,18 @@ export type NavSection = z.infer<typeof NavSectionSchema>
 export const CaptureModeSchema = z.enum(['dual', 'mic'])
 export type CaptureMode = z.infer<typeof CaptureModeSchema>
 
-export const SingleMicSpeakerModeSchema = z.enum([
-  'voiceprint_only',
-  'ai_only',
-  'voiceprint_first',
-  'ai_first'
-])
-export type SingleMicSpeakerMode = z.infer<typeof SingleMicSpeakerModeSchema>
+export const TranscriptPolishLevelSchema = z.enum(['off', 'standard', 'advanced'])
+export type TranscriptPolishLevel = z.infer<typeof TranscriptPolishLevelSchema>
+
+export const ManualSpeakerSchema = z.enum(['interviewer', 'me'])
+export type ManualSpeaker = z.infer<typeof ManualSpeakerSchema>
+
+export const UpdateTranscriptSpeakerInputSchema = z.object({
+  sessionId: z.string().min(1),
+  segmentId: z.string().min(1),
+  speaker: ManualSpeakerSchema
+})
+export type UpdateTranscriptSpeakerInput = z.infer<typeof UpdateTranscriptSpeakerInputSchema>
 
 export const SpeakerSchema = z.enum(['interviewer', 'me', 'unknown'])
 export type Speaker = z.infer<typeof SpeakerSchema>
@@ -325,7 +330,8 @@ export const AppSettingsSchema = z.object({
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
   transcribeMyVoice: z.boolean(),
-  singleMicSpeakerMode: SingleMicSpeakerModeSchema,
+  singleMicAiSpeakerEnabled: z.boolean(),
+  transcriptPolishLevel: TranscriptPolishLevelSchema,
   micDeviceId: z.string(),
   keywordTriggerEnabled: z.boolean(),
   silenceTriggerEnabled: z.boolean(),
@@ -356,7 +362,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   customStylePrompt: '',
   answerFontSize: 15,
   transcribeMyVoice: false,
-  singleMicSpeakerMode: 'voiceprint_only',
+  singleMicAiSpeakerEnabled: true,
+  transcriptPolishLevel: 'off',
   micDeviceId: '',
   keywordTriggerEnabled: false,
   silenceTriggerEnabled: false,
@@ -648,10 +655,16 @@ export type TranscriptStreamEvent =
       status: AudioCaptureStatus
     }
   | {
-      type: 'speakerUpdated'
+      type: 'segmentUpdated'
       sessionId: string
-      segmentIds: string[]
-      speaker: Speaker
+      segmentId: string
+      speaker?: Speaker
+      text?: string
+    }
+  | {
+      type: 'segmentRemoved'
+      sessionId: string
+      segmentId: string
     }
   | {
       type: 'reconnecting'

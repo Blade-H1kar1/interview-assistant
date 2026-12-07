@@ -723,7 +723,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       isFinal: true
     })
 
-    // Only 100ms later (far shorter than silenceTimeoutMs=1800ms), candidate starts speaking ("me" interim)
+    // Only 100ms later (far shorter than silenceTimeoutMs=1800ms), candidate speaks and finalizes ("me")
     clock.advanceMs(100)
     for (let i = 0; i < 6; i += 1) {
       core.pushAudioPcm('mic', makePcmMs(350, 2000))
@@ -732,7 +732,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       text: '好的，这个问题我从数据结构角度来回答',
       startMs: 3600,
       endMs: 5700,
-      isFinal: false
+      isFinal: true
     })
     await flushMicrotasks()
 
@@ -746,13 +746,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       questionText: '请问 Redis ZSet 底层为什么同时使用跳表和哈希表？'
     })
 
-    // Finalizing candidate's answer must NOT double-trigger
-    asrProvider.emitTranscript('mic', {
-      text: '好的，这个问题我从数据结构角度来回答',
-      startMs: 3600,
-      endMs: 5700,
-      isFinal: true
-    })
+    // Advancing past silenceTimeoutMs after candidate's answer must NOT double-trigger
     clock.advanceMs(2500)
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(1)

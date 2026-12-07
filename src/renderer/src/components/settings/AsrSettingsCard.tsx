@@ -1,11 +1,14 @@
 import * as React from 'react'
 import { CheckCircle2, KeyRound, Loader2, Plug, XCircle } from 'lucide-react'
-import type {
-  AsrConfigSummary,
-  AsrConnectionTestResult,
-  AsrProviderType,
-  DashscopeAsrModel,
-  UpdateAsrConfigInput
+import {
+  isLlmConfigReady,
+  type AsrConfigSummary,
+  type AsrConnectionTestResult,
+  type AsrProviderType,
+  type DashscopeAsrModel,
+  type LlmConfigSummary,
+  type TranscriptPolishLevel,
+  type UpdateAsrConfigInput
 } from '@shared/domain'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
@@ -14,8 +17,33 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
 import { formatSecretMask } from '@renderer/lib/format'
 
+const TRANSCRIPT_POLISH_OPTIONS: Array<{
+  value: TranscriptPolishLevel
+  label: string
+  description: string
+}> = [
+  {
+    value: 'off',
+    label: '关闭',
+    description: '准确输出你所说的内容'
+  },
+  {
+    value: 'standard',
+    label: '标准',
+    description: '改善语法和句子流畅性'
+  },
+  {
+    value: 'advanced',
+    label: '高级',
+    description: '改写成简洁的草稿'
+  }
+]
+
 interface AsrSettingsCardProps {
   asrConfig: AsrConfigSummary
+  llmConfig: LlmConfigSummary
+  transcriptPolishLevel: TranscriptPolishLevel
+  onUpdateTranscriptPolishLevel: (level: TranscriptPolishLevel) => Promise<void>
   onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
 }
@@ -33,6 +61,9 @@ function parseHotwordsText(raw: string): string[] {
 
 export function AsrSettingsCard({
   asrConfig,
+  llmConfig,
+  transcriptPolishLevel,
+  onUpdateTranscriptPolishLevel,
   onUpdateAsrConfig,
   onTestAsrConnection
 }: AsrSettingsCardProps): React.JSX.Element {
@@ -388,6 +419,61 @@ export function AsrSettingsCard({
           </div>
         )}
       </form>
+
+      {/* AI Transcript Polish Level (Dual & Single-Mic) */}
+      <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[13px] font-medium text-[var(--text-primary)]">AI 文本精修</div>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              单麦模式与双路模式通用，对「面试官」与「我」的转写片段异步润色并结合热词表纠错
+            </p>
+          </div>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="AI 文本精修"
+          className="mt-3 grid grid-cols-3 gap-2"
+        >
+          {TRANSCRIPT_POLISH_OPTIONS.map((option) => {
+            const active = transcriptPolishLevel === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => void onUpdateTranscriptPolishLevel(option.value)}
+                className={cn(
+                  'flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors duration-[120ms] cursor-pointer',
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
+                )}
+              >
+                <span
+                  className={cn(
+                    'text-xs font-medium',
+                    active ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'
+                  )}
+                >
+                  {option.label}
+                </span>
+                <span className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                  {option.description}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+
+        {transcriptPolishLevel !== 'off' && !isLlmConfigReady(llmConfig) && (
+          <p className="mt-2 text-xs text-[var(--text-muted)]">
+            开启精修需先在上方「大模型」区域完成模型与 API Key 配置，未配置时将自动保留识别原文
+          </p>
+        )}
+      </div>
     </section>
   )
 }

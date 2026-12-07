@@ -17,6 +17,8 @@ const DEFAULT_TENCENT_WS_BASE = 'wss://asr.cloud.tencent.com/asr/v2'
 const CONNECT_TIMEOUT_MS = 8_000
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 5_000
 const SILENCE_KEEPALIVE_FRAME = Buffer.alloc(5_120)
+const SILENCE_KEEPALIVE_DURATION_MS = 160
+const DEFAULT_TENCENT_VAD_SILENCE_TIME_MS = 500
 
 export interface TencentUrlParams {
   appId: string
@@ -68,6 +70,7 @@ export function buildTencentAsrUrl(params: TencentUrlParams): string {
     nonce: String(nonce),
     secretid: params.secretId.trim(),
     timestamp: String(timestamp),
+    vad_silence_time: String(DEFAULT_TENCENT_VAD_SILENCE_TIME_MS),
     voice_format: '1',
     voice_id: voiceId
   }
@@ -195,6 +198,7 @@ export class TencentAsrAdapter implements AsrProviderPort {
         if (closed || stopped || ws.readyState !== WebSocket.OPEN) return
         try {
           ws.send(SILENCE_KEEPALIVE_FRAME)
+          callbacks.onKeepaliveSent?.(SILENCE_KEEPALIVE_DURATION_MS)
         } catch {
           // ignore send failure on closing socket
         }

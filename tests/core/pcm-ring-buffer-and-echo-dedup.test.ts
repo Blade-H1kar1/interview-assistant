@@ -111,4 +111,35 @@ describe('EchoDeduplicator — cross-channel speaker echo suppression', () => {
     expect(calculateNormalizedSimilarity('Redis 缓存穿透怎么办？', 'Redis缓存穿透怎么办')).toBe(1)
     expect(calculateNormalizedSimilarity('分布式锁实现', '浏览器事件循环')).toBeLessThan(0.3)
   })
+
+  it('suppresses mic interim matching active system interim or concatenated recent interviewer segments', () => {
+    const dedup = new EchoDeduplicator({ windowMs: 8000, micRetractWindowMs: 5000 })
+
+    dedup.updateSystemInterim('请讲一下你在高并发场景下怎么设计限流方案', 1000)
+    expect(dedup.shouldSuppressMicInterim('高并发场景下怎么设计限流', 1200)).toBe(true)
+    expect(dedup.shouldSuppressMicInterim('我这边用的是令牌桶算法', 1300)).toBe(false)
+
+    // Cross-sentence split mismatch: interviewer split into two segments, mic picked up across boundary
+    dedup.recordInterviewerSegment('请介绍一下 React Fiber', 2000)
+    dedup.recordInterviewerSegment('以及它是如何实现可中断渲染的', 3200)
+    expect(dedup.isEcho('React Fiber 以及它是如何实现可中断渲染的', 3500)).toBe(true)
+  })
+
+  it('retracts earlier mic final when matching interviewer final arrives shortly after, while protecting high-confidence me segments', () => {
+    const dedup = new EchoDeduplicator({ windowMs: 8000, micRetractWindowMs: 5000 })
+
+    // Mic finalized 500ms before system audio (echo without high-confidence me)
+    dedup.recordMicSegment('mic-echo-1', '请介绍一下 Redis 持久化机制', 10_000, false)
+    // Candidate genuinely repeated a phrase with high-confidence me voiceprint
+    dedup.recordMicSegment('mic-real-me', 'Redis 持久化机制', 10_200, true)
+    // Distinct candidate answer
+    dedup.recordMicSegment('mic-distinct', '我们线上用的是混合持久化模式', 10_300, false)
+
+    const retracted = dedup.recordInterviewerFinalAndFindRetractions(
+      '请介绍一下 Redis 持久化机制以及它们的优缺点？',
+      10_600
+    )
+
+    expect(retracted).toEqual(['mic-echo-1'])
+  })
 })
