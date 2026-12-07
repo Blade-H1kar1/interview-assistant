@@ -9,7 +9,7 @@ import {
   Trash2
 } from 'lucide-react'
 import {
-  KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
+  KNOWLEDGE_PINNED_HARD_CAP,
   KNOWLEDGE_PINNED_WARN_CHAR_LIMIT,
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
@@ -357,17 +357,9 @@ export function KnowledgeBasesView({
                   <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                     {selectedKb.name}
                   </span>
-                  <SimpleTooltip
-                    label={
-                      selectedKb.totalCharCount <= KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
-                        ? '总字数在直注阈值内，提问时全文参考'
-                        : '按问题相关性自动检索匹配片段'
-                    }
-                  >
+                  <SimpleTooltip label="默认按问题相关性检索匹配片段，仅常驻文档全量注入">
                     <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
-                      {selectedKb.totalCharCount <= KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
-                        ? '直注'
-                        : '检索'}
+                      检索
                     </span>
                   </SimpleTooltip>
                 </div>
@@ -755,9 +747,11 @@ export function KnowledgeBasesView({
           <AlertDialogDescription>
             设为常驻后，整篇文档将全量注入每次提问上下文，请控制篇幅不要太长（当前共{' '}
             {pinConfirmDoc?.charCount ?? 0} 字）。
-            {pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_WARN_CHAR_LIMIT
-              ? ` 当前文档已超过建议长度（${KNOWLEDGE_PINNED_WARN_CHAR_LIMIT} 字），可能占用较多上下文空间。`
-              : ''}
+            {pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_HARD_CAP
+              ? ` 当前文档已超过常驻硬上限（${KNOWLEDGE_PINNED_HARD_CAP} 字），设为常驻后将自动转为高优先级按需检索，避免拖慢回答速度。`
+              : pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_WARN_CHAR_LIMIT
+                ? ` 当前文档已超过建议长度（${KNOWLEDGE_PINNED_WARN_CHAR_LIMIT} 字），可能占用较多上下文空间。`
+                : ''}
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>

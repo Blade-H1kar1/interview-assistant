@@ -44,8 +44,9 @@ export type InterviewSessionStatus = z.infer<typeof InterviewSessionStatusSchema
 export const QaTriggerTypeSchema = z.enum(['manual', 'keyword', 'silence', 'screenshot', 'text'])
 export type QaTriggerType = z.infer<typeof QaTriggerTypeSchema>
 
-export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 12000
-export const KNOWLEDGE_PINNED_WARN_CHAR_LIMIT = 16000
+export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 6000
+export const KNOWLEDGE_PINNED_WARN_CHAR_LIMIT = 4000
+export const KNOWLEDGE_PINNED_HARD_CAP = 8000
 
 export const DocumentSourceTypeSchema = z.enum(['pdf', 'markdown', 'manual'])
 export type DocumentSourceType = z.infer<typeof DocumentSourceTypeSchema>

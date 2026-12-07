@@ -137,7 +137,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     restarted.close()
   })
 
-  it('injects full resume and direct-injects mounted knowledge bases when total chars <= 4000 with source badges', async () => {
+  it('injects full resume and retrieves non-pinned mounted knowledge bases via BM25 even when small', async () => {
     const dir = createTempDir()
     const dbPath = join(dir, 'interview-assist.db')
     const desktopHost = new FakeDesktopHost()
@@ -185,9 +185,13 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     expect(record.sourceBadges).toEqual(['简历：后端简历-2026', '知识库：高并发项目深挖'])
 
-    const systemPrompt = llmClient.streamRequests[0].messages[0].content
+    const systemPrompt = String(llmClient.streamRequests[0].messages[0].content)
+    const userPrompt = String(
+      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+    )
     expect(systemPrompt).toContain('P99 延迟从 320ms 降至 45ms')
-    expect(systemPrompt).toContain('令牌桶限流与自适应熔断')
+    expect(systemPrompt).not.toContain('令牌桶限流与自适应熔断')
+    expect(userPrompt).toContain('令牌桶限流与自适应熔断')
 
     core.close()
   })
@@ -534,6 +538,69 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     await expect(
       core.extractHotwords({ targetType: 'session', targetId: emptySession.id })
     ).rejects.toThrow(/请先填写岗位上下文或目标职位后再提取热词/)
+
+    core.close()
+  })
+
+  it('falls back oversized pinned docs (> 8000 chars) to boosted BM25 and deduplicates identical snippets', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'interview-assist.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-07T15:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-pin-cap'
+    })
+
+    const kb = core.createKnowledgeBase({ name: '超长常驻测试库' })
+    const filler = Array.from(
+      { length: 200 },
+      (_, i) =>
+        `## 章节 ${i + 1}\n这里是一段用于模拟超长测试题库或运维手册的背景说明文本，用来撑大文档总字数超过八千字硬上限。`
+    ).join('\n\n')
+
+    // Oversized pinned doc (> 8000 chars) must NOT bloat system prompt; instead retrieved via boosted BM25
+    const uniqueSnippet = '## 压测限流方案\n我们使用 Sentinel_TokenBucket_999 令牌桶算法做网关限流保护。'
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '超长常驻手册',
+      isPinned: true,
+      content: `${uniqueSnippet}\n\n${filler}`
+    })
+    // Duplicate snippet in another non-pinned doc should be deduplicated in BM25 output
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '重复副本',
+      isPinned: false,
+      content: uniqueSnippet
+    })
+
+    const session = core.createSession({
+      title: '上限保护测试',
+      mountedKbIds: [kb.id]
+    })
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '网关怎么用 Sentinel_TokenBucket_999 做限流？'
+    })
+
+    const messages = llmClient.streamRequests[0].messages
+    const sys = String(messages[0].content)
+    const user = String(messages[messages.length - 1].content)
+
+    expect(sys).not.toContain('Sentinel_TokenBucket_999')
+    expect(user).toContain('Sentinel_TokenBucket_999')
+    // Identical snippet must appear only once in retrieved blocks
+    const occurrences = user.split('Sentinel_TokenBucket_999 令牌桶算法').length - 1
+    expect(occurrences).toBe(1)
 
     core.close()
   })

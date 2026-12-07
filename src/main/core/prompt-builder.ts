@@ -260,7 +260,7 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
 
   const directKnowledgeBlock =
     directKnowledgeBlocks.length > 0
-      ? `【常驻知识库文档】\n以下为本场面试全量注入或置顶的核心项目与技术笔记，请在回答时优先参考并自然融合：\n\n${directKnowledgeBlocks.join('\n\n')}`
+      ? `【常驻知识库文档】\n以下为本场面试设为常驻的核心项目与技术笔记，请在回答时优先参考并自然融合：\n\n${directKnowledgeBlocks.join('\n\n')}`
       : ''
 
   const systemParts = [

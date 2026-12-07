@@ -1,14 +1,19 @@
-import { KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT } from '@shared/domain'
+import {
+  KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
+  KNOWLEDGE_PINNED_HARD_CAP
+} from '@shared/domain'
 import type { SqliteDb } from './db'
 
 export const DIRECT_INJECTION_CHAR_LIMIT = KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
-const PINNED_DIRECT_INJECTION_CHAR_CAP = 32_000
+const PINNED_DIRECT_INJECTION_CHAR_CAP = KNOWLEDGE_PINNED_HARD_CAP
 const TARGET_CHUNK_CHARS = 520
 const MAX_CHUNK_CHARS = 700
 const CHUNK_OVERLAP_CHARS = 80
 const BM25_TOP_K = 5
 const BM25_CANDIDATE_LIMIT = 24
 const BM25_CHAR_BUDGET = 3200
+const BM25_MIN_RELEVANCE_SCORE = 1.5
+const OVERFLOW_PINNED_BOOST = 2.0
 const MAX_PRIMARY_QUERY_TOKENS = 24
 const MAX_CONTEXT_QUERY_TOKENS = 16
 
@@ -384,33 +389,20 @@ export function retrieveKnowledgeContext(
     return { directBlocks: [], retrievedBlocks: [], sourceBadges: [], mode: 'none' }
   }
 
-  const totalCharCount = nonEmptyDocs.reduce((sum, doc) => sum + doc.char_count, 0)
-  if (totalCharCount <= DIRECT_INJECTION_CHAR_LIMIT) {
-    const kbNames = new Set<string>()
-    const directBlocks = nonEmptyDocs.map((doc) => {
-      kbNames.add(doc.kb_name)
-      return `【知识库：${doc.kb_name} / ${doc.doc_title}】\n${doc.content.trim()}`
-    })
-    return {
-      directBlocks,
-      retrievedBlocks: [],
-      sourceBadges: Array.from(kbNames).map((name) => `知识库：${name}`),
-      mode: 'direct'
-    }
-  }
-
-  // Total mounted chars exceed DIRECT_INJECTION_CHAR_LIMIT:
-  // Always direct-inject pinned documents into system prompt, and run BM25 on the remaining docs.
+  // Only explicitly pinned documents (within PINNED_DIRECT_INJECTION_CHAR_CAP) are direct-injected
+  // into system prompt; all non-pinned docs and oversized pinned docs use local FTS5/BM25 retrieval.
   const directBlocks: string[] = []
   const directDocIds = new Set<string>()
+  const overflowPinnedDocIds = new Set<string>()
   const usedKbNames = new Set<string>()
   let pinnedUsedChars = 0
 
   for (const doc of nonEmptyDocs) {
     if (doc.is_pinned !== 1) continue
     const trimmed = doc.content.trim()
-    if (pinnedUsedChars > 0 && pinnedUsedChars + trimmed.length > PINNED_DIRECT_INJECTION_CHAR_CAP) {
-      break
+    if (pinnedUsedChars + trimmed.length > PINNED_DIRECT_INJECTION_CHAR_CAP) {
+      overflowPinnedDocIds.add(doc.doc_id)
+      continue
     }
     directDocIds.add(doc.doc_id)
     usedKbNames.add(doc.kb_name)
@@ -488,20 +480,27 @@ export function retrieveKnowledgeContext(
   const ranked = candidates
     .map((hit) => ({
       hit,
-      score: scoreBm25Candidate({ hit, primaryTokens, contextTokens })
+      score:
+        scoreBm25Candidate({ hit, primaryTokens, contextTokens }) +
+        (overflowPinnedDocIds.has(hit.doc_id) ? OVERFLOW_PINNED_BOOST : 0)
     }))
+    .filter((entry) => entry.score >= BM25_MIN_RELEVANCE_SCORE)
     .sort((a, b) => b.score - a.score)
-    .slice(0, BM25_TOP_K)
 
   const retrievedBlocks: string[] = []
+  const seenSnippets = new Set<string>()
   let usedChars = 0
 
   for (const { hit } of ranked) {
+    if (retrievedBlocks.length >= BM25_TOP_K) break
     const snippet = hit.content.trim()
     if (!snippet) continue
+    const dedupKey = snippet.replace(/\s+/g, ' ')
+    if (seenSnippets.has(dedupKey)) continue
     if (usedChars > 0 && usedChars + snippet.length > BM25_CHAR_BUDGET) {
       break
     }
+    seenSnippets.add(dedupKey)
     usedChars += snippet.length
     usedKbNames.add(hit.kb_name)
     retrievedBlocks.push(`【知识库：${hit.kb_name} / ${hit.doc_title}】\n${snippet}`)
