@@ -67,6 +67,8 @@ export class ElectronDesktopHost implements DesktopHostPort {
   private windowMode: WindowMode = 'main'
   private windowHidden = false
   private floatingOpacity = DEFAULT_FLOATING_OPACITY
+  private floatingIgnoreMouseEvents = false
+  private floatingIgnoreMouseEventsApplied = false
   private floatingBounds: FloatingWindowBounds = { ...DEFAULT_FLOATING_BOUNDS }
   private boundsListeners = new Set<(bounds: FloatingWindowBounds) => void>()
   private boundsEmitTimer: ReturnType<typeof setTimeout> | null = null
@@ -91,6 +93,7 @@ export class ElectronDesktopHost implements DesktopHostPort {
     }
 
     this.floatingWindow.setContentProtection(this.contentProtectionEnabled)
+    this.floatingWindow.setOpacity(this.floatingOpacity)
     this.floatingWindow.setAlwaysOnTop(true, 'screen-saver')
 
     const scheduleEmitBounds = (): void => {
@@ -124,6 +127,7 @@ export class ElectronDesktopHost implements DesktopHostPort {
         this.boundsEmitTimer = null
       }
       this.floatingWindow = null
+      this.floatingIgnoreMouseEventsApplied = false
     })
   }
 
@@ -136,6 +140,7 @@ export class ElectronDesktopHost implements DesktopHostPort {
       this.floatingWindow.destroy()
     }
     this.floatingWindow = null
+    this.floatingIgnoreMouseEventsApplied = false
   }
 
   setContentProtection(enabled: boolean): void {
@@ -157,6 +162,36 @@ export class ElectronDesktopHost implements DesktopHostPort {
 
   setFloatingOpacity(opacity: number): void {
     this.floatingOpacity = clampOpacity(opacity)
+    if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      this.floatingWindow.setOpacity(this.floatingOpacity)
+    }
+  }
+
+  private applyFloatingIgnoreMouseEvents(floating: BrowserWindow): void {
+    if (this.floatingIgnoreMouseEvents === this.floatingIgnoreMouseEventsApplied) {
+      return
+    }
+    if (this.floatingIgnoreMouseEvents) {
+      floating.setIgnoreMouseEvents(true, { forward: true })
+      this.floatingIgnoreMouseEventsApplied = true
+    } else {
+      floating.setIgnoreMouseEvents(false)
+      this.floatingIgnoreMouseEventsApplied = false
+    }
+  }
+
+  setFloatingIgnoreMouseEvents(enabled: boolean): void {
+    this.floatingIgnoreMouseEvents = Boolean(enabled)
+    if (
+      this.windowMode === 'floating' &&
+      this.floatingWindow &&
+      !this.floatingWindow.isDestroyed()
+    ) {
+      this.applyFloatingIgnoreMouseEvents(this.floatingWindow)
+    }
+    if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.setIgnoreMouseEvents(false)
+    }
   }
 
   setFloatingBounds(bounds: FloatingWindowBounds): void {
@@ -199,10 +234,10 @@ export class ElectronDesktopHost implements DesktopHostPort {
     try {
       this.floatingWindow.setBounds(
         {
-          x: current.x,
-          y: nextY,
-          width: current.width,
-          height: targetHeight
+          x: Math.round(current.x),
+          y: Math.round(nextY),
+          width: Math.round(current.width),
+          height: Math.round(targetHeight)
         },
         false
       )
@@ -239,35 +274,42 @@ export class ElectronDesktopHost implements DesktopHostPort {
     const floating = this.ensureFloatingWindow()
     if (floating && !floating.isDestroyed()) {
       floating.setContentProtection(this.contentProtectionEnabled)
+      floating.setOpacity(this.floatingOpacity)
       floating.setAlwaysOnTop(true, 'screen-saver')
+      this.applyFloatingIgnoreMouseEvents(floating)
       this.revealFloatingWhenReady(floating)
     }
     if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+      this.mainWindow.setIgnoreMouseEvents(false)
       this.mainWindow.hide()
     }
   }
 
   private revealFloatingWhenReady(floating: BrowserWindow): void {
     if (!floating.webContents.isLoading()) {
-      floating.show()
-      floating.focus()
+      floating.showInactive()
       return
     }
     floating.once('ready-to-show', () => {
       if (!this.windowHidden && this.windowMode === 'floating' && !floating.isDestroyed()) {
-        floating.show()
-        floating.focus()
+        this.applyFloatingIgnoreMouseEvents(floating)
+        floating.showInactive()
       }
     })
   }
 
   private showMainWindow(): void {
     if (this.floatingWindow && !this.floatingWindow.isDestroyed()) {
+      if (this.floatingIgnoreMouseEventsApplied) {
+        this.floatingWindow.setIgnoreMouseEvents(false)
+        this.floatingIgnoreMouseEventsApplied = false
+      }
       this.floatingWindow.hide()
     }
     if (!this.mainWindow || this.mainWindow.isDestroyed()) {
       return
     }
+    this.mainWindow.setIgnoreMouseEvents(false)
     if (this.mainWindow.isMinimized()) {
       this.mainWindow.restore()
     }

@@ -192,6 +192,77 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
       { text: '请介绍一下虚拟 DOM', startMs: 500, endMs: 1900, isFinal: true }
     ])
   })
+
+  it('calls onClose once on unexpected disconnect, skips onClose on intentional stop, and sends silence keepalive while idle', async () => {
+    const receivedBinary: Buffer[] = []
+    const serverSockets: WebSocket[] = []
+
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    servers.push(wss)
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()))
+    const { port } = wss.address() as AddressInfo
+
+    wss.on('connection', (socket: WebSocket) => {
+      serverSockets.push(socket)
+      socket.send(JSON.stringify({ code: 0, message: 'success', voice_id: 'v-keepalive' }))
+      socket.on('message', (data, isBinary) => {
+        if (isBinary) {
+          receivedBinary.push(Buffer.from(data as Buffer))
+        }
+      })
+    })
+
+    const adapter = new TencentAsrAdapter({
+      baseWsUrl: `ws://127.0.0.1:${port}/asr/v2`,
+      keepaliveIntervalMs: 40
+    })
+    const config: AsrResolvedConfig = {
+      provider: 'tencent',
+      tencent: {
+        appId: '1250000001',
+        secretId: 'AKID_TEST',
+        secretKey: 'SECRET_TEST',
+        engineModelType: '16k_zh'
+      },
+      dashscope: { model: 'paraformer-realtime-v2', apiKey: '', vocabularyId: '' },
+      hotwords: []
+    }
+
+    // 1. Idle keepalive + unexpected server close triggers onClose once
+    const closeReasons1: Array<string | undefined> = []
+    const errors1: string[] = []
+    const stream1 = await adapter.openStream(config, 'system', {
+      onTranscript: () => {},
+      onError: (msg) => errors1.push(msg),
+      onClose: (reason) => closeReasons1.push(reason)
+    })
+
+    await new Promise((r) => setTimeout(r, 110))
+    expect(receivedBinary.length).toBeGreaterThanOrEqual(1)
+    expect(receivedBinary[0].length).toBe(5120)
+    expect(receivedBinary[0].every((byte) => byte === 0)).toBe(true)
+
+    serverSockets[0].close(1011, 'idle drop')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closeReasons1).toHaveLength(1)
+    expect(closeReasons1[0]).toContain('1011')
+    expect(errors1).toHaveLength(0)
+
+    // Calling stop() after unexpected close does not fire onClose again
+    await stream1.stop()
+    expect(closeReasons1).toHaveLength(1)
+
+    // 2. Intentional stop() does NOT call onClose
+    const closeReasons2: Array<string | undefined> = []
+    const stream2 = await adapter.openStream(config, 'system', {
+      onTranscript: () => {},
+      onError: () => {},
+      onClose: (reason) => closeReasons2.push(reason)
+    })
+    await stream2.stop()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closeReasons2).toHaveLength(0)
+  })
 })
 
 describe('DashscopeAsrAdapter — Protocol Contract', () => {
@@ -426,5 +497,91 @@ describe('DashscopeAsrAdapter — Protocol Contract', () => {
     expect(events).toEqual([
       { text: '说说 TypeScript 的类型体操', startMs: 100, endMs: 1300, isFinal: true }
     ])
+  })
+
+  it('calls onClose once on unexpected disconnect, skips onClose on intentional stop, and sends silence keepalive while idle', async () => {
+    const receivedBinary: Buffer[] = []
+    const serverSockets: WebSocket[] = []
+
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    servers.push(wss)
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()))
+    const { port } = wss.address() as AddressInfo
+
+    wss.on('connection', (socket: WebSocket) => {
+      serverSockets.push(socket)
+      socket.on('message', (data, isBinary) => {
+        if (isBinary) {
+          receivedBinary.push(Buffer.from(data as Buffer))
+          return
+        }
+        const msg = JSON.parse(data.toString()) as { header?: { action?: string; task_id?: string } }
+        if (msg.header?.action === 'run-task') {
+          socket.send(
+            JSON.stringify({
+              header: { event: 'task-started', task_id: msg.header.task_id },
+              payload: {}
+            })
+          )
+        } else if (msg.header?.action === 'finish-task') {
+          socket.send(
+            JSON.stringify({
+              header: { event: 'task-finished', task_id: msg.header.task_id },
+              payload: {}
+            })
+          )
+          socket.close()
+        }
+      })
+    })
+
+    const adapter = new DashscopeAsrAdapter({
+      endpointUrl: `ws://127.0.0.1:${port}/inference`,
+      keepaliveIntervalMs: 40
+    })
+    const config: AsrResolvedConfig = {
+      provider: 'dashscope',
+      tencent: { appId: '', secretId: '', secretKey: '', engineModelType: '16k_zh' },
+      dashscope: {
+        model: 'paraformer-realtime-v2',
+        apiKey: 'sk-dashscope-keepalive',
+        vocabularyId: ''
+      },
+      hotwords: []
+    }
+
+    // 1. Idle keepalive + unexpected close calls onClose once
+    const closeReasons1: Array<string | undefined> = []
+    const errors1: string[] = []
+    const stream1 = await adapter.openStream(config, 'mic', {
+      onTranscript: () => {},
+      onError: (msg) => errors1.push(msg),
+      onClose: (reason) => closeReasons1.push(reason)
+    })
+
+    await new Promise((r) => setTimeout(r, 110))
+    expect(receivedBinary.length).toBeGreaterThanOrEqual(1)
+    expect(receivedBinary[0].length).toBe(5120)
+    expect(receivedBinary[0].every((byte) => byte === 0)).toBe(true)
+
+    serverSockets[0].terminate()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closeReasons1).toHaveLength(1)
+    expect(closeReasons1[0]).toContain('1006')
+    expect(errors1).toHaveLength(0)
+
+    await stream1.stop()
+    expect(closeReasons1).toHaveLength(1)
+
+    // 2. Intentional stop() does NOT call onClose
+    const closeReasons2: Array<string | undefined> = []
+    const stream2 = await adapter.openStream(config, 'mic', {
+      onTranscript: () => {},
+      onError: () => {},
+      onClose: (reason) => closeReasons2.push(reason)
+    })
+    await stream2.stop()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(closeReasons2).toHaveLength(0)
   })
 })

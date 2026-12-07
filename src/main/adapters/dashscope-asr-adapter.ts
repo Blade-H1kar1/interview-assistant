@@ -17,6 +17,8 @@ import type {
 
 const DEFAULT_DASHSCOPE_WS_URL = 'wss://dashscope.aliyuncs.com/api-ws/v1/inference/'
 const CONNECT_TIMEOUT_MS = 8_000
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 5_000
+const SILENCE_KEEPALIVE_FRAME = Buffer.alloc(5_120)
 const DEFAULT_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 600
 const MIN_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 200
 const MAX_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 6_000
@@ -205,9 +207,11 @@ export function parseDashscopeAsrMessage(rawData: string): ParsedDashscopeMessag
 
 export class DashscopeAsrAdapter implements AsrProviderPort {
   private readonly endpointUrl: string
+  private readonly keepaliveIntervalMs: number
 
-  constructor(options?: { endpointUrl?: string }) {
+  constructor(options?: { endpointUrl?: string; keepaliveIntervalMs?: number }) {
     this.endpointUrl = options?.endpointUrl ?? DEFAULT_DASHSCOPE_WS_URL
+    this.keepaliveIntervalMs = options?.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS
   }
 
   async openStream(
@@ -228,8 +232,33 @@ export class DashscopeAsrAdapter implements AsrProviderPort {
     })
 
     let closed = false
+    let stopped = false
+    let closeNotified = false
     let taskStarted = false
+    let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
     const pendingChunks: Buffer[] = []
+
+    const clearKeepalive = (): void => {
+      if (keepaliveTimer !== null) {
+        clearTimeout(keepaliveTimer)
+        keepaliveTimer = null
+      }
+    }
+
+    const scheduleKeepalive = (): void => {
+      clearKeepalive()
+      if (this.keepaliveIntervalMs <= 0 || closed || stopped) return
+      keepaliveTimer = setTimeout(() => {
+        keepaliveTimer = null
+        if (closed || stopped || !taskStarted || ws.readyState !== WebSocket.OPEN) return
+        try {
+          ws.send(SILENCE_KEEPALIVE_FRAME)
+        } catch {
+          // ignore send failure on closing socket
+        }
+        scheduleKeepalive()
+      }, this.keepaliveIntervalMs)
+    }
 
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -288,30 +317,43 @@ export class DashscopeAsrAdapter implements AsrProviderPort {
     })
 
     ws.on('error', (err) => {
-      if (!closed) {
+      if (!closed && !stopped) {
         callbacks.onError(`阿里云百炼 ASR 传输异常：${err.message}`)
       }
     })
 
-    ws.on('close', (code) => {
-      if (!closed) {
-        closed = true
-        callbacks.onError(`阿里云百炼 ASR 连接意外断开（code=${code}），请重新开始监听`)
+    ws.on('close', (code, reasonBuf) => {
+      clearKeepalive()
+      closed = true
+      if (!stopped && !closeNotified) {
+        closeNotified = true
+        const detail = reasonBuf?.toString('utf-8').trim()
+        const reason = detail ? `code=${code} (${detail})` : `code=${code}`
+        if (callbacks.onClose) {
+          callbacks.onClose(reason)
+        } else {
+          callbacks.onError(`阿里云百炼 ASR 连接意外断开（${reason}），请重新开始监听`)
+        }
       }
     })
 
+    scheduleKeepalive()
+
     return {
       sendPcm(chunk: Buffer): void {
-        if (closed || chunk.length === 0) return
+        if (closed || stopped || chunk.length === 0) return
         if (!taskStarted) {
           pendingChunks.push(chunk)
           return
         }
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(chunk)
+          scheduleKeepalive()
         }
       },
       async stop(): Promise<void> {
+        stopped = true
+        clearKeepalive()
         if (closed) return
         closed = true
         if (ws.readyState === WebSocket.OPEN) {

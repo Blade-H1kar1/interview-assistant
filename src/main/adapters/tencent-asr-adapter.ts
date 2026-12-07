@@ -15,6 +15,8 @@ import type {
 
 const DEFAULT_TENCENT_WS_BASE = 'wss://asr.cloud.tencent.com/asr/v2'
 const CONNECT_TIMEOUT_MS = 8_000
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 5_000
+const SILENCE_KEEPALIVE_FRAME = Buffer.alloc(5_120)
 
 export interface TencentUrlParams {
   appId: string
@@ -146,9 +148,11 @@ export function parseTencentAsrMessage(rawData: string): ParsedTencentMessage {
 
 export class TencentAsrAdapter implements AsrProviderPort {
   private readonly baseWsUrl: string
+  private readonly keepaliveIntervalMs: number
 
-  constructor(options?: { baseWsUrl?: string }) {
+  constructor(options?: { baseWsUrl?: string; keepaliveIntervalMs?: number }) {
     this.baseWsUrl = options?.baseWsUrl ?? DEFAULT_TENCENT_WS_BASE
+    this.keepaliveIntervalMs = options?.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS
   }
 
   async openStream(
@@ -172,6 +176,31 @@ export class TencentAsrAdapter implements AsrProviderPort {
 
     const ws = new WebSocket(wsUrl)
     let closed = false
+    let stopped = false
+    let closeNotified = false
+    let keepaliveTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearKeepalive = (): void => {
+      if (keepaliveTimer !== null) {
+        clearTimeout(keepaliveTimer)
+        keepaliveTimer = null
+      }
+    }
+
+    const scheduleKeepalive = (): void => {
+      clearKeepalive()
+      if (this.keepaliveIntervalMs <= 0 || closed || stopped) return
+      keepaliveTimer = setTimeout(() => {
+        keepaliveTimer = null
+        if (closed || stopped || ws.readyState !== WebSocket.OPEN) return
+        try {
+          ws.send(SILENCE_KEEPALIVE_FRAME)
+        } catch {
+          // ignore send failure on closing socket
+        }
+        scheduleKeepalive()
+      }, this.keepaliveIntervalMs)
+    }
 
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -200,25 +229,38 @@ export class TencentAsrAdapter implements AsrProviderPort {
     })
 
     ws.on('error', (err) => {
-      if (!closed) {
+      if (!closed && !stopped) {
         callbacks.onError(`腾讯云 ASR 传输异常：${err.message}`)
       }
     })
 
-    ws.on('close', (code) => {
-      if (!closed) {
-        closed = true
-        callbacks.onError(`腾讯云 ASR 连接意外断开（code=${code}），请重新开始监听`)
+    ws.on('close', (code, reasonBuf) => {
+      clearKeepalive()
+      closed = true
+      if (!stopped && !closeNotified) {
+        closeNotified = true
+        const detail = reasonBuf?.toString('utf-8').trim()
+        const reason = detail ? `code=${code} (${detail})` : `code=${code}`
+        if (callbacks.onClose) {
+          callbacks.onClose(reason)
+        } else {
+          callbacks.onError(`腾讯云 ASR 连接意外断开（${reason}），请重新开始监听`)
+        }
       }
     })
 
+    scheduleKeepalive()
+
     return {
       sendPcm(chunk: Buffer): void {
-        if (!closed && ws.readyState === WebSocket.OPEN && chunk.length > 0) {
+        if (!closed && !stopped && ws.readyState === WebSocket.OPEN && chunk.length > 0) {
           ws.send(chunk)
+          scheduleKeepalive()
         }
       },
       async stop(): Promise<void> {
+        stopped = true
+        clearKeepalive()
         if (closed) return
         closed = true
         if (ws.readyState === WebSocket.OPEN) {

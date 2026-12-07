@@ -10,6 +10,7 @@ import type {
   CreateResumeInput,
   DesktopEvent,
   ExportSessionMarkdownInput,
+  ExtractHotwordsInput,
   FloatingWindowBounds,
   QaStreamEvent,
   TranscriptStreamEvent,
@@ -129,6 +130,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, (_event, sessionId: string | null) =>
     appCore.setActiveSession(sessionId)
   )
+  ipcMain.handle(IPC_CHANNELS.DESKTOP_SET_FLOATING_CLICK_THROUGH, (_event, enabled: boolean) =>
+    appCore.setFloatingClickThrough(enabled)
+  )
   ipcMain.handle(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, (_event, sessionId?: string) =>
     appCore.triggerScreenshotQa(sessionId)
   )
@@ -238,6 +242,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.KB_DOCS_DELETE, (_event, id: string) =>
     appCore.deleteKnowledgeDocument(id)
   )
+  ipcMain.handle(IPC_CHANNELS.HOTWORDS_EXTRACT, (_event, input: ExtractHotwordsInput) =>
+    appCore.extractHotwords(input)
+  )
   ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE, () =>
     desktopHost.pickVoiceprintModelFile()
   )
@@ -275,6 +282,7 @@ function createFloatingWindow(options: {
   opacity: number
   contentProtectionEnabled: boolean
 }): BrowserWindow {
+  const isDarkTheme = core?.getSettings().theme === 'dark'
   const window = new BrowserWindow({
     x: options.bounds.x,
     y: options.bounds.y,
@@ -283,8 +291,8 @@ function createFloatingWindow(options: {
     minWidth: 440,
     minHeight: 180,
     frame: false,
-    thickFrame: false,
-    transparent: true,
+    transparent: false,
+    roundedCorners: true,
     resizable: true,
     maximizable: false,
     minimizable: false,
@@ -292,10 +300,10 @@ function createFloatingWindow(options: {
     alwaysOnTop: true,
     skipTaskbar: true,
     show: false,
-    hasShadow: false,
+    hasShadow: true,
     autoHideMenuBar: true,
     title: '',
-    backgroundColor: '#00000000',
+    backgroundColor: isDarkTheme ? '#141416' : '#ffffff',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -310,6 +318,7 @@ function createFloatingWindow(options: {
     event.preventDefault()
   })
   window.setContentProtection(options.contentProtectionEnabled)
+  window.setOpacity(options.opacity)
   window.setAlwaysOnTop(true, 'screen-saver')
 
   window.on('close', (event) => {
