@@ -306,7 +306,7 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     ).toBe(true)
 
     // Emit transcript segment, delete it, then verify both quickAnswer and silence trigger ignore it
-    core.updateSettings({ silenceTriggerEnabled: true, silenceTimeoutMs: 1500 })
+    core.updateSettings({ silenceTriggerEnabled: true, silenceTimeoutMs: 500 })
     await core.startAudioCapture(session.id)
     asrProvider.emitTranscript('system', {
       text: '杂音误识别片段为什么会触发呢',

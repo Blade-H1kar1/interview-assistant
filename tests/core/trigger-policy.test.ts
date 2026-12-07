@@ -77,7 +77,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(initial.keywordTriggerEnabled).toBe(false)
     expect(initial.silenceTriggerEnabled).toBe(false)
     expect(initial.triggerPhrases).toEqual(DEFAULT_TRIGGER_PHRASES)
-    expect(initial.silenceTimeoutMs).toBe(1500)
+    expect(initial.silenceTimeoutMs).toBe(500)
     expect(initial.minTriggerCharCount).toBe(6)
 
     const session = core.createSession({ title: '触发策略测试', captureMode: 'dual' })
@@ -86,13 +86,13 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(asrProvider.getActiveStream('mic')).toBeUndefined()
 
     // Enabling keyword trigger should auto-open mic ASR channel in dual mode
-    expect(() => core.updateSettings({ silenceTimeoutMs: 300 })).toThrow()
-    expect(() => core.updateSettings({ silenceTimeoutMs: 2100 })).toThrow()
+    expect(() => core.updateSettings({ silenceTimeoutMs: -100 })).toThrow()
+    expect(() => core.updateSettings({ silenceTimeoutMs: 1100 })).toThrow()
 
     const updated = core.updateSettings({
       keywordTriggerEnabled: true,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 400,
+      silenceTimeoutMs: 0,
       minTriggerCharCount: 8,
       triggerPhrases: ['我想想', 'Let me think', '我再想想', 'let me think', '  ']
     })
@@ -100,7 +100,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     expect(updated.keywordTriggerEnabled).toBe(true)
     expect(updated.silenceTriggerEnabled).toBe(true)
-    expect(updated.silenceTimeoutMs).toBe(400)
+    expect(updated.silenceTimeoutMs).toBe(0)
     expect(updated.minTriggerCharCount).toBe(8)
     expect(updated.triggerPhrases).toEqual(['我想想', 'Let me think', '我再想想'])
     expect(core.getAudioCaptureStatus().connectedChannels).toEqual(['system', 'mic'])
@@ -123,7 +123,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(restarted.getSettings()).toMatchObject({
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 400,
+      silenceTimeoutMs: 0,
       minTriggerCharCount: 8,
       triggerPhrases: ['我想想', 'Let me think', '我再想想']
     })
@@ -265,7 +265,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
       transcribeMyVoice: true,
-      silenceTimeoutMs: 1800,
+      silenceTimeoutMs: 900,
       minTriggerCharCount: 6
     })
 
@@ -305,14 +305,14 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(0)
 
-    // 4. Real interviewer question triggers ONLY after configured 1800ms silence
+    // 4. Real interviewer question triggers ONLY after configured 900ms silence
     asrProvider.emitTranscript('system', {
       text: '请讲一下 HTTPS 的 TLS 握手过程',
       startMs: 13000,
       endMs: 16000,
       isFinal: true
     })
-    clock.advanceMs(1700)
+    clock.advanceMs(800)
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(0)
 
@@ -332,7 +332,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     core.updateSettings({
       keywordTriggerEnabled: true,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 1500,
+      silenceTimeoutMs: 1000,
       triggerPhrases: ['我想想']
     })
 
@@ -407,7 +407,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     core.updateSettings({
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 1500,
+      silenceTimeoutMs: 1000,
       minTriggerCharCount: 6
     })
 
@@ -689,7 +689,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     core.updateSettings({
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
-      silenceTimeoutMs: 1800,
+      silenceTimeoutMs: 1000,
       minTriggerCharCount: 6
     })
     core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000

@@ -475,6 +475,27 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     const micInterims = events.filter((e) => e.type === 'interim' && e.channel === 'mic')
     expect(micInterims).toHaveLength(0)
 
+    // 2b. Distorted early mic interim that initially passed MUST be cleared via interimCleared when final echo is dropped
+    asrProvider.emitTranscript('mic', {
+      text: '水库的交易你是',
+      startMs: 1200,
+      endMs: 1800,
+      isFinal: false
+    })
+    asrProvider.emitTranscript('system', {
+      text: '数据库的校验你是怎么验证的？',
+      startMs: 1000,
+      endMs: 2800,
+      isFinal: true
+    })
+    asrProvider.emitTranscript('mic', {
+      text: '数据库的校验你是怎么验证的',
+      startMs: 1200,
+      endMs: 2850,
+      isFinal: true
+    })
+    expect(events.some((e) => e.type === 'interimCleared' && e.channel === 'mic')).toBe(true)
+
     // 3. Bidirectional retraction: mic finalizes 400ms BEFORE system finalizes a fresh sentence (non-me echo audio)
     clock.advanceMs(9000)
     core.pushAudioPcm('system', makeSinePcmMs(40, 0)) // system quiet
@@ -485,7 +506,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2000,
       isFinal: true
     })
-    const echoSegId = core.getSessionDetail(session.id)!.transcriptSegments[0].id
+    const echoSegId = core.getSessionDetail(session.id)!.transcriptSegments.at(-1)!.id
 
     clock.advanceMs(400)
     asrProvider.emitTranscript('system', {
@@ -497,8 +518,8 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
 
     // Earlier mic echo segment must be retracted from DB and broadcast as segmentRemoved
     const afterRetract = core.getSessionDetail(session.id)!
-    expect(afterRetract.transcriptSegments).toHaveLength(1)
-    expect(afterRetract.transcriptSegments[0].speaker).toBe('interviewer')
+    expect(afterRetract.transcriptSegments.some((s) => s.id === echoSegId)).toBe(false)
+    expect(afterRetract.transcriptSegments.every((s) => s.speaker === 'interviewer')).toBe(true)
     expect(events.some((e) => e.type === 'segmentRemoved' && e.segmentId === echoSegId)).toBe(true)
 
     // 4. High-confidence "me" voiceprint protects genuine candidate repetition from retraction

@@ -570,7 +570,16 @@ export class AsrSessionManager {
       if (this.captureMode === 'dual') {
         if (channel === 'system') {
           this.echoDedup.updateSystemInterim(text, nowMs)
-        } else if (channel === 'mic' && this.echoDedup.shouldSuppressMicInterim(text, nowMs)) {
+        } else if (
+          channel === 'mic' &&
+          (this.echoGate.isSuppressingSpeakerEcho(nowMs) ||
+            this.echoDedup.shouldSuppressMicInterim(text, nowMs))
+        ) {
+          this.emit({
+            type: 'interimCleared',
+            sessionId: this.activeSessionId,
+            channel: 'mic'
+          })
           return
         }
       }
@@ -589,6 +598,11 @@ export class AsrSessionManager {
     if (this.captureMode === 'dual') {
       if (channel === 'mic') {
         if (this.echoDedup.isEcho(text, nowMs)) {
+          this.emit({
+            type: 'interimCleared',
+            sessionId: this.activeSessionId,
+            channel: 'mic'
+          })
           return
         }
         const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)

@@ -82,10 +82,27 @@ describe('AdaptiveEchoGate — dual-mode acoustic echo gating', () => {
     }
 
     // Candidate speaks loudly right next to the microphone while speaker is playing
-    const loudNearFieldSpeech = makeSinePcm(40, 14_000)
+    const loudNearFieldSpeech = makeSinePcm(40, 22_000)
     gate.onSystemPcm(sysSpeech, 2280)
     const bargeIn = gate.processMicPcm(loudNearFieldSpeech, 2280)
     expect(bargeIn.muted).toBe(false)
     expect(bargeIn.pcm.equals(loudNearFieldSpeech)).toBe(true)
+  })
+
+  it('mutes heavily AGC-boosted speaker echo (up to 10x system loopback RMS) from the first 100ms chunk', () => {
+    const gate = new AdaptiveEchoGate()
+    const sysSpeech = makeSinePcm(100, 600) // quiet Windows loopback (~0.013 RMS)
+    const agcBoostedEcho = makeSinePcm(100, 5_000) // ~8x louder due to mic AGC (~0.108 RMS)
+
+    gate.onSystemPcm(sysSpeech, 1000)
+    const first = gate.processMicPcm(agcBoostedEcho, 1050)
+    expect(first.muted).toBe(true)
+    expect(computePcmRms(first.pcm)).toBe(0)
+    expect(gate.isSuppressingSpeakerEcho(1050)).toBe(true)
+
+    gate.onSystemPcm(sysSpeech, 1100)
+    const second = gate.processMicPcm(agcBoostedEcho, 1180)
+    expect(second.muted).toBe(true)
+    expect(computePcmRms(second.pcm)).toBe(0)
   })
 })

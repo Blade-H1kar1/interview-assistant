@@ -300,6 +300,11 @@ export class TriggerEngine {
       return
     }
 
+    if (event.type === 'interimCleared') {
+      delete this.latestInterims[event.channel]
+      return
+    }
+
     if (event.type === 'segmentRemoved') {
       this.removeSegment(event.segmentId)
       return

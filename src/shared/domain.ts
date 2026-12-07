@@ -214,9 +214,9 @@ export type AnswerMode = z.infer<typeof AnswerModeSchema>
 export const AnswerStyleSchema = z.enum(['default', 'custom'])
 export type AnswerStyle = z.infer<typeof AnswerStyleSchema>
 
-export const MIN_SILENCE_TIMEOUT_MS = 400
-export const MAX_SILENCE_TIMEOUT_MS = 2000
-export const DEFAULT_SILENCE_TIMEOUT_MS = 1500
+export const MIN_SILENCE_TIMEOUT_MS = 0
+export const MAX_SILENCE_TIMEOUT_MS = 1000
+export const DEFAULT_SILENCE_TIMEOUT_MS = 500
 export const MIN_TRIGGER_CHAR_COUNT = 2
 export const MAX_TRIGGER_CHAR_COUNT = 20
 export const DEFAULT_MIN_TRIGGER_CHAR_COUNT = 6
@@ -643,6 +643,11 @@ export type TranscriptStreamEvent =
       text: string
       startMs: number
       endMs: number
+    }
+  | {
+      type: 'interimCleared'
+      sessionId: string
+      channel: AudioChannel
     }
   | {
       type: 'final'

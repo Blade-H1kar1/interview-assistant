@@ -544,6 +544,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
+    if (event.type === 'interimCleared') {
+      set((state) => {
+        if (!state.interimTranscripts[event.channel]) return state
+        const nextInterims = { ...state.interimTranscripts }
+        delete nextInterims[event.channel]
+        return { interimTranscripts: nextInterims }
+      })
+      return
+    }
+
     if (event.type === 'final') {
       set((state) => {
         const nextInterims = { ...state.interimTranscripts }

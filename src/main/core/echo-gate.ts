@@ -17,15 +17,17 @@ export interface MicGateResult {
   couplingGain: number
 }
 
-const DEFAULT_SYSTEM_ACTIVE_THRESHOLD = 0.008
-const DEFAULT_HANGOVER_MS = 300
-const DEFAULT_BARGE_IN_MULTIPLIER = 1.85
-const DEFAULT_NOISE_FLOOR_RMS = 0.004
-const DEFAULT_INITIAL_COUPLING_GAIN = 0.35
-const DEFAULT_MAX_COUPLING_GAIN = 1.5
-const DEFAULT_COUPLING_EMA_ALPHA = 0.25
-const DEFAULT_ENVELOPE_DECAY_ALPHA = 0.82
-const HEADPHONE_COUPLING_CUTOFF = 0.06
+const DEFAULT_SYSTEM_ACTIVE_THRESHOLD = 0.0025
+const DEFAULT_HANGOVER_MS = 500
+const DEFAULT_BARGE_IN_MULTIPLIER = 2.5
+const DEFAULT_SPEAKER_BARGE_IN_MIN_RMS = 0.22
+const DEFAULT_NOISE_FLOOR_RMS = 0.005
+const DEFAULT_INITIAL_COUPLING_GAIN = 2.5
+const DEFAULT_MAX_COUPLING_GAIN = 12.0
+const DEFAULT_COUPLING_EMA_ALPHA = 0.3
+const HEADPHONE_FAST_DROP_ALPHA = 0.65
+const DEFAULT_ENVELOPE_DECAY_ALPHA = 0.88
+const HEADPHONE_COUPLING_CUTOFF = 0.08
 
 export function computePcmRms(pcm: Buffer): number {
   const sampleCount = Math.floor(pcm.length / 2)
@@ -51,6 +53,7 @@ export class AdaptiveEchoGate {
   private systemEnvelopeRms = 0
   private lastSystemActiveAtMs: number | null = null
   private couplingGain: number
+  private lastMicMuted = false
 
   constructor(options?: AdaptiveEchoGateOptions) {
     this.systemActiveThreshold = options?.systemActiveThreshold ?? DEFAULT_SYSTEM_ACTIVE_THRESHOLD
@@ -85,6 +88,7 @@ export class AdaptiveEchoGate {
     const micRms = computePcmRms(chunk)
     const activeSystemRef = this.getEffectiveSystemEnvelope(nowMs)
     if (activeSystemRef <= 0) {
+      this.lastMicMuted = false
       return {
         pcm: chunk,
         muted: false,
@@ -94,14 +98,29 @@ export class AdaptiveEchoGate {
       }
     }
 
+    const isHeadphoneMode = this.couplingGain < HEADPHONE_COUPLING_CUTOFF
+
+    // Headphone environment (near-zero acoustic coupling): allow any real mic speech immediately
+    if (isHeadphoneMode && micRms > this.noiseFloorRms) {
+      this.lastMicMuted = false
+      return {
+        pcm: chunk,
+        muted: false,
+        micRms,
+        systemEnvelopeRms: activeSystemRef,
+        couplingGain: this.couplingGain
+      }
+    }
+
     const expectedEchoRms = activeSystemRef * this.couplingGain
     const bargeInThreshold = Math.max(
-      this.noiseFloorRms * 1.5,
+      DEFAULT_SPEAKER_BARGE_IN_MIN_RMS,
       expectedEchoRms * this.bargeInMultiplier
     )
 
-    // Near-field barge-in or headphone user speaking loudly above echo envelope
-    if (micRms > bargeInThreshold) {
+    // Strong near-field double-talk barge-in on speakers
+    if (!isHeadphoneMode && micRms > bargeInThreshold) {
+      this.lastMicMuted = false
       return {
         pcm: chunk,
         muted: false,
@@ -111,27 +130,18 @@ export class AdaptiveEchoGate {
       }
     }
 
-    // Update acoustic coupling estimate conservatively only while system audio is actively speaking
+    // Update acoustic coupling estimate while system audio is actively speaking
     if (
       this.lastSystemActiveAtMs !== null &&
-      nowMs - this.lastSystemActiveAtMs <= Math.min(120, this.hangoverMs)
+      nowMs - this.lastSystemActiveAtMs <= Math.min(250, this.hangoverMs)
     ) {
       const observedRatio = Math.min(this.maxCouplingGain, micRms / activeSystemRef)
-      this.couplingGain =
-        (1 - this.couplingEmaAlpha) * this.couplingGain + this.couplingEmaAlpha * observedRatio
+      const alpha =
+        micRms <= this.noiseFloorRms ? HEADPHONE_FAST_DROP_ALPHA : this.couplingEmaAlpha
+      this.couplingGain = (1 - alpha) * this.couplingGain + alpha * observedRatio
     }
 
-    // Headphone environment (near-zero acoustic coupling): never mute mic speech
-    if (this.couplingGain < HEADPHONE_COUPLING_CUTOFF && micRms > this.noiseFloorRms) {
-      return {
-        pcm: chunk,
-        muted: false,
-        micRms,
-        systemEnvelopeRms: activeSystemRef,
-        couplingGain: this.couplingGain
-      }
-    }
-
+    this.lastMicMuted = true
     return {
       pcm: Buffer.alloc(chunk.length),
       muted: true,
@@ -139,6 +149,14 @@ export class AdaptiveEchoGate {
       systemEnvelopeRms: activeSystemRef,
       couplingGain: this.couplingGain
     }
+  }
+
+  isSuppressingSpeakerEcho(nowMs: number): boolean {
+    return (
+      this.lastMicMuted &&
+      this.couplingGain >= HEADPHONE_COUPLING_CUTOFF &&
+      this.getEffectiveSystemEnvelope(nowMs) > 0
+    )
   }
 
   getCouplingGain(): number {
@@ -149,6 +167,7 @@ export class AdaptiveEchoGate {
     this.systemEnvelopeRms = 0
     this.lastSystemActiveAtMs = null
     this.couplingGain = this.initialCouplingGain
+    this.lastMicMuted = false
   }
 
   private getEffectiveSystemEnvelope(nowMs: number): number {

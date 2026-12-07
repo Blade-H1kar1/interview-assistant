@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Plus, RotateCcw, X } from 'lucide-react'
 import {
+  DEFAULT_SILENCE_TIMEOUT_MS,
   DEFAULT_TRIGGER_PHRASES,
   MAX_SILENCE_TIMEOUT_MS,
   MAX_TRIGGER_CHAR_COUNT,
@@ -195,7 +196,7 @@ export function TriggerPolicySettingsCard({
               />
               <div className="flex justify-between text-[10px] tabular-nums text-[var(--text-muted)]">
                 <span>{(MIN_SILENCE_TIMEOUT_MS / 1000).toFixed(1)} 秒</span>
-                <span>默认 1.5 秒</span>
+                <span>默认 {(DEFAULT_SILENCE_TIMEOUT_MS / 1000).toFixed(1)} 秒</span>
                 <span>{(MAX_SILENCE_TIMEOUT_MS / 1000).toFixed(1)} 秒</span>
               </div>
             </div>
