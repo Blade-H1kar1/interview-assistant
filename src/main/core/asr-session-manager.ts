@@ -5,6 +5,7 @@ import {
   type AudioCaptureStatus,
   type AudioChannel,
   type CaptureMode,
+  type SingleMicSpeakerMode,
   type Speaker,
   type TranscriptSegment,
   type TranscriptStreamEvent
@@ -12,13 +13,15 @@ import {
 import { EchoDeduplicator } from './echo-dedup'
 import { LiveSpeakerTracker } from './live-speaker-tracker'
 import { PcmRingBuffer } from './pcm-ring-buffer'
+import { shouldRunVoiceprint } from './trigger-engine'
 import type {
   AsrProviderPort,
   AsrResolvedConfig,
   AsrStreamSession,
   AsrTranscriptCallbackEvent,
   AsrWordTiming,
-  Clock
+  Clock,
+  TimerHandle
 } from './ports'
 import type { SpeakerClassification } from './voiceprint-service'
 
@@ -31,6 +34,8 @@ const MAX_INTERIM_SNAPSHOTS = 40
 const SNAPSHOT_TIME_TOLERANCE_MS = 150
 const PUNCTUATION_SNAP_RADIUS_CHARS = 4
 const CLAUSE_BOUNDARY_RE = /[，,。\.、！!？?；;：:\s]/u
+const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
+const RECONNECT_EXHAUSTED_MESSAGE = '语音识别连接已断开，自动重连失败，请重新开始监听'
 
 export interface PersistTranscriptInput {
   sessionId: string
@@ -44,6 +49,7 @@ export interface AsrSessionManagerDeps {
   getAsrProvider: () => AsrProviderPort | undefined
   resolveAsrConfig: () => AsrResolvedConfig
   persistFinalSegment: (input: PersistTranscriptInput) => TranscriptSegment
+  getSingleMicSpeakerMode?: () => SingleMicSpeakerMode
   attributeMicSegment?: (pcmSlice: Buffer, startMs: number, endMs: number) => Speaker
   classifyMicWindow?: (pcmSlice: Buffer, minDurationMs: number) => SpeakerClassification | null
   onSessionReset?: () => void
@@ -231,12 +237,16 @@ export class AsrSessionManager {
   private readonly micRingBuffer = new PcmRingBuffer({ maxDurationMs: 30_000 })
   private readonly echoDedup = new EchoDeduplicator({ windowMs: 5_000, similarityThreshold: 0.65 })
   private readonly activeStreams = new Map<AudioChannel, AsrStreamSession>()
+  private readonly channelTokens = new Map<AudioChannel, number>()
+  private readonly reconnectingChannels = new Set<AudioChannel>()
+  private readonly reconnectTimers = new Map<AudioChannel, TimerHandle>()
   private readonly liveSpeakerTracker: LiveSpeakerTracker | null
 
   private activeSessionId: string | null = null
   private captureMode: CaptureMode = 'dual'
   private transcribeMyVoice = false
   private active = false
+  private nextStreamToken = 0
   private activeMicUtterance: ActiveMicUtterance | null = null
   private firstLockedAtMs: number | null = null
 
@@ -260,7 +270,8 @@ export class AsrSessionManager {
       active: this.active,
       captureMode: this.captureMode,
       transcribeMyVoice: this.transcribeMyVoice,
-      connectedChannels: Array.from(this.activeStreams.keys())
+      connectedChannels: Array.from(this.activeStreams.keys()),
+      reconnectingChannels: Array.from(this.reconnectingChannels)
     }
   }
 
@@ -317,9 +328,17 @@ export class AsrSessionManager {
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
 
     // Stop channels no longer needed
+    for (const channel of Array.from(this.reconnectingChannels)) {
+      if (!desired.has(channel)) {
+        this.cancelReconnect(channel)
+        this.channelTokens.delete(channel)
+      }
+    }
     for (const [channel, stream] of Array.from(this.activeStreams.entries())) {
       if (!desired.has(channel)) {
         this.activeStreams.delete(channel)
+        this.channelTokens.delete(channel)
+        this.cancelReconnect(channel)
         if (channel === 'mic') {
           this.activeMicUtterance = null
           this.firstLockedAtMs = null
@@ -332,7 +351,7 @@ export class AsrSessionManager {
     // Open newly required channels
     const config = this.deps.resolveAsrConfig()
     for (const channel of desired) {
-      if (!this.activeStreams.has(channel)) {
+      if (!this.activeStreams.has(channel) && !this.reconnectingChannels.has(channel)) {
         if (channel === 'mic') {
           this.micRingBuffer.clear()
           this.activeMicUtterance = null
@@ -354,6 +373,8 @@ export class AsrSessionManager {
   }
 
   async stop(): Promise<AudioCaptureStatus> {
+    this.cancelAllReconnects()
+    this.channelTokens.clear()
     const streams = Array.from(this.activeStreams.values())
     this.activeStreams.clear()
 
@@ -378,7 +399,7 @@ export class AsrSessionManager {
 
     if (channel === 'mic') {
       this.micRingBuffer.append(chunk)
-      if (this.captureMode === 'mic') {
+      if (this.captureMode === 'mic' && this.isVoiceprintEnabled()) {
         this.evaluateLiveSpeaker()
       }
     }
@@ -397,23 +418,184 @@ export class AsrSessionManager {
     return this.active ? this.activeSessionId : null
   }
 
+  emitSpeakerUpdated(sessionId: string, segmentIds: string[], speaker: Speaker): void {
+    if (segmentIds.length === 0) return
+    this.emit({
+      type: 'speakerUpdated',
+      sessionId,
+      segmentIds: [...segmentIds],
+      speaker
+    })
+  }
+
+  private isVoiceprintEnabled(): boolean {
+    const mode = this.deps.getSingleMicSpeakerMode?.() ?? 'voiceprint_only'
+    return shouldRunVoiceprint(mode)
+  }
+
+  private scheduleTimer(callback: () => void, delayMs: number): TimerHandle {
+    if (this.deps.clock.setTimeout) {
+      return this.deps.clock.setTimeout(callback, delayMs)
+    }
+    const timer = setTimeout(callback, delayMs)
+    return {
+      cancel: () => clearTimeout(timer)
+    }
+  }
+
+  private cancelReconnect(channel: AudioChannel): void {
+    const timer = this.reconnectTimers.get(channel)
+    if (timer) {
+      timer.cancel()
+      this.reconnectTimers.delete(channel)
+    }
+    this.reconnectingChannels.delete(channel)
+  }
+
+  private cancelAllReconnects(): void {
+    for (const timer of this.reconnectTimers.values()) {
+      timer.cancel()
+    }
+    this.reconnectTimers.clear()
+    this.reconnectingChannels.clear()
+  }
+
   private async openChannel(
     provider: AsrProviderPort,
     config: AsrResolvedConfig,
     channel: AudioChannel
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const token = ++this.nextStreamToken
+    this.channelTokens.set(channel, token)
+
     const stream = await provider.openStream(config, channel, {
-      onTranscript: (ev) => this.handleTranscript(channel, ev),
+      onTranscript: (ev) => {
+        if (!this.active || this.channelTokens.get(channel) !== token) return
+        this.handleTranscript(channel, ev)
+      },
       onError: (message) => {
+        if (!this.active || this.channelTokens.get(channel) !== token) return
         this.emit({
           type: 'error',
           sessionId: this.activeSessionId,
           channel,
           message
         })
+      },
+      onClose: (reason) => {
+        this.handleUnexpectedClose(channel, token, reason)
       }
     })
+
+    if (!this.active || this.channelTokens.get(channel) !== token) {
+      await stream.stop().catch(() => {})
+      return false
+    }
+
     this.activeStreams.set(channel, stream)
+    return true
+  }
+
+  private handleUnexpectedClose(channel: AudioChannel, token: number, reason?: string): void {
+    if (!this.active || !this.activeSessionId) return
+    if (this.channelTokens.get(channel) !== token) return
+
+    this.activeStreams.delete(channel)
+    this.reconnectingChannels.add(channel)
+    this.scheduleReconnect(channel, 1, reason)
+  }
+
+  private scheduleReconnect(channel: AudioChannel, attempt: number, reason?: string): void {
+    if (!this.active || !this.activeSessionId) return
+    const existingTimer = this.reconnectTimers.get(channel)
+    if (existingTimer) {
+      existingTimer.cancel()
+      this.reconnectTimers.delete(channel)
+    }
+
+    const sessionId = this.activeSessionId
+    const maxAttempts = RECONNECT_BACKOFF_MS.length
+    const delayMs = RECONNECT_BACKOFF_MS[attempt - 1] ?? RECONNECT_BACKOFF_MS[maxAttempts - 1]
+
+    this.emit({
+      type: 'reconnecting',
+      sessionId,
+      channel,
+      attempt,
+      maxAttempts,
+      ...(reason ? { reason } : {})
+    })
+    this.emit({ type: 'status', status: this.getStatus() })
+
+    const timer = this.scheduleTimer(() => {
+      void this.attemptReconnect(channel, attempt, reason)
+    }, delayMs)
+    this.reconnectTimers.set(channel, timer)
+  }
+
+  private async attemptReconnect(
+    channel: AudioChannel,
+    attempt: number,
+    reason?: string
+  ): Promise<void> {
+    this.reconnectTimers.delete(channel)
+    if (!this.active || !this.activeSessionId || !this.reconnectingChannels.has(channel)) {
+      return
+    }
+
+    const desired = resolveDesiredAudioChannels(this.captureMode, this.transcribeMyVoice)
+    if (!desired.includes(channel)) {
+      this.reconnectingChannels.delete(channel)
+      this.emit({ type: 'status', status: this.getStatus() })
+      return
+    }
+
+    const sessionId = this.activeSessionId
+    const provider = this.deps.getAsrProvider()
+    if (!provider) {
+      this.reconnectingChannels.delete(channel)
+      this.emit({
+        type: 'error',
+        sessionId,
+        channel,
+        message: RECONNECT_EXHAUSTED_MESSAGE
+      })
+      this.emit({ type: 'status', status: this.getStatus() })
+      return
+    }
+
+    const config = this.deps.resolveAsrConfig()
+    try {
+      const opened = await this.openChannel(provider, config, channel)
+      if (!opened || !this.active || this.activeSessionId !== sessionId) {
+        return
+      }
+      this.reconnectingChannels.delete(channel)
+      this.emit({ type: 'reconnected', sessionId, channel })
+      this.emit({ type: 'status', status: this.getStatus() })
+    } catch (err) {
+      if (
+        !this.active ||
+        this.activeSessionId !== sessionId ||
+        !this.reconnectingChannels.has(channel)
+      ) {
+        return
+      }
+      const maxAttempts = RECONNECT_BACKOFF_MS.length
+      if (attempt < maxAttempts) {
+        const nextReason = err instanceof Error && err.message ? err.message : reason
+        this.scheduleReconnect(channel, attempt + 1, nextReason)
+      } else {
+        this.reconnectingChannels.delete(channel)
+        this.emit({
+          type: 'error',
+          sessionId,
+          channel,
+          message: RECONNECT_EXHAUSTED_MESSAGE
+        })
+        this.emit({ type: 'status', status: this.getStatus() })
+      }
+    }
   }
 
   private resetMicTracking(): void {
@@ -507,6 +689,9 @@ export class AsrSessionManager {
   }
 
   private attributeMicRange(startMs: number, endMs: number, allowShortInherit: boolean): Speaker {
+    if (!this.isVoiceprintEnabled()) {
+      return 'unknown'
+    }
     const range = this.micRingBuffer.getAvailableRangeMs()
     if (startMs < range.startMs || endMs > range.endMs + TAIL_ROUNDING_TOLERANCE_MS) {
       return 'unknown'
@@ -534,6 +719,7 @@ export class AsrSessionManager {
   }
 
   private trySplitFinal(event: AsrTranscriptCallbackEvent, text: string): boolean {
+    if (!this.isVoiceprintEnabled()) return false
     if (!this.deps.classifyMicWindow) return false
     if (event.endMs - event.startMs < FINAL_INTERNAL_SPLIT_MIN_SPAN_MS) return false
 
@@ -692,7 +878,9 @@ export class AsrSessionManager {
       const displayText = stripCommittedPrefix(text, this.activeMicUtterance.committedPrefixText)
       if (!displayText) return
 
-      const liveSpeaker = this.liveSpeakerTracker?.getCurrentSpeaker() ?? 'unknown'
+      const liveSpeaker = this.isVoiceprintEnabled()
+        ? (this.liveSpeakerTracker?.getCurrentSpeaker() ?? 'unknown')
+        : 'unknown'
       this.emit({
         type: 'interim',
         sessionId: this.activeSessionId,

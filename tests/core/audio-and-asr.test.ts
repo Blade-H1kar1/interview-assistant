@@ -6,6 +6,7 @@ import type { TranscriptStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
+import { FakeLlmClient } from '../fakes/fake-llm-client'
 
 const tempDirs: string[] = []
 
@@ -271,5 +272,229 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     const restarted = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
     expect(restarted.getAsrConfig().dashscope.model).toBe('paraformer-realtime-8k-v2')
     restarted.close()
+  })
+
+  it('merges global, session, resume, and mounted KB hotwords into both ASR openStream and LLM system prompt', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-merged-hotwords'
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'paraformer-realtime-v2', apiKey: 'sk-dash-merged' },
+      hotwords: ['Kubernetes', 'Redis']
+    })
+
+    const resume = core.createResume({
+      title: '架构师简历',
+      content: '主导 gRPC 与 Redis 集群升级',
+      hotwords: ['gRPC', 'redis']
+    })
+    const kb = core.createKnowledgeBase({
+      name: '中间件知识库',
+      hotwords: ['Kafka', 'ClickHouse']
+    })
+    const session = core.createSession({
+      title: '基础架构面',
+      resumeId: resume.id,
+      mountedKbIds: [kb.id],
+      hotwords: ['TiDB', 'GRPC']
+    })
+
+    await core.startAudioCapture(session.id)
+    expect(asrProvider.openedStreams).toHaveLength(1)
+    expect(asrProvider.openedStreams[0].config.hotwords).toEqual([
+      'Kubernetes',
+      'Redis',
+      'TiDB',
+      'GRPC',
+      'Kafka',
+      'ClickHouse'
+    ])
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '聊聊你们服务网格的演进'
+    })
+    const systemPrompt = String(llmClient.streamRequests[0].messages[0].content)
+    expect(systemPrompt).toContain('本场面试专业热词表')
+    for (const term of ['Kubernetes', 'Redis', 'TiDB', 'GRPC', 'Kafka', 'ClickHouse']) {
+      expect(systemPrompt).toContain(term)
+    }
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('auto-reconnects with exponential backoff on unexpected ASR disconnect and resumes transcripts', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
+    core.updateAsrConfig({
+      provider: 'tencent',
+      tencent: {
+        appId: '1250000123',
+        secretId: 'AKID_RECONNECT',
+        secretKey: 'SECRET_RECONNECT',
+        engineModelType: '16k_zh'
+      }
+    })
+
+    const session = core.createSession({ title: '断线重连测试', captureMode: 'dual' })
+    const events: TranscriptStreamEvent[] = []
+    const unsubscribe = core.onTranscriptStreamEvent((e) => events.push(e))
+
+    await core.startAudioCapture(session.id)
+    expect(asrProvider.openedStreams).toHaveLength(1)
+    expect(core.getAudioCaptureStatus().connectedChannels).toEqual(['system'])
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual([])
+
+    // First reconnect attempt fails, second succeeds
+    asrProvider.openStreamErrors.push(new Error('network blip'))
+    asrProvider.simulateUnexpectedClose('system', 'code=1006')
+
+    expect(core.getAudioCaptureStatus().connectedChannels).toEqual([])
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual(['system'])
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'reconnecting' &&
+          e.channel === 'system' &&
+          e.attempt === 1 &&
+          e.maxAttempts === 5
+      )
+    ).toBe(true)
+
+    // Pushing PCM while reconnecting drops safely without throwing
+    expect(() => core.pushAudioPcm('system', makePcmMs(100, 12))).not.toThrow()
+
+    // Before 1000ms backoff, no reconnect attempt yet
+    clock.advanceMs(999)
+    await Promise.resolve()
+    expect(asrProvider.openedStreams).toHaveLength(1)
+
+    // At 1000ms, attempt 1 fires and fails => schedules attempt 2 (2000ms backoff)
+    clock.advanceMs(1)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(asrProvider.openedStreams).toHaveLength(1)
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'reconnecting' &&
+          e.channel === 'system' &&
+          e.attempt === 2 &&
+          e.maxAttempts === 5
+      )
+    ).toBe(true)
+
+    // Before 2000ms backoff, still reconnecting
+    clock.advanceMs(1999)
+    await Promise.resolve()
+    expect(asrProvider.openedStreams).toHaveLength(1)
+
+    // At 2000ms, attempt 2 succeeds
+    clock.advanceMs(1)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(asrProvider.openedStreams).toHaveLength(2)
+    expect(core.getAudioCaptureStatus().connectedChannels).toEqual(['system'])
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual([])
+    expect(events.some((e) => e.type === 'reconnected' && e.channel === 'system')).toBe(true)
+
+    // Transcripts flow normally on the reconnected stream
+    asrProvider.emitTranscript('system', {
+      text: '重连后继续回答微服务限流问题',
+      startMs: 100,
+      endMs: 2200,
+      isFinal: true
+    })
+    expect(core.getSessionDetail(session.id)?.transcriptSegments).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.transcriptSegments[0].text).toBe(
+      '重连后继续回答微服务限流问题'
+    )
+
+    unsubscribe()
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('cancels pending reconnect timers on stopAudioCapture and emits error when max reconnect retries are exhausted', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
+    core.updateAsrConfig({
+      provider: 'tencent',
+      tencent: {
+        appId: '1250000123',
+        secretId: 'AKID_STOP',
+        secretKey: 'SECRET_STOP',
+        engineModelType: '16k_zh'
+      }
+    })
+
+    const session = core.createSession({ title: '重连取消与耗尽测试', captureMode: 'dual' })
+    const events: TranscriptStreamEvent[] = []
+    const unsubscribe = core.onTranscriptStreamEvent((e) => events.push(e))
+
+    // Part A: stopAudioCapture cancels pending reconnect timer
+    await core.startAudioCapture(session.id)
+    asrProvider.simulateUnexpectedClose('system', 'code=1006')
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual(['system'])
+
+    await core.stopAudioCapture()
+    expect(core.getAudioCaptureStatus().active).toBe(false)
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual([])
+
+    const streamCountAfterStop = asrProvider.openedStreams.length
+    clock.advanceMs(30_000)
+    await new Promise((r) => setTimeout(r, 10))
+    expect(asrProvider.openedStreams.length).toBe(streamCountAfterStop)
+
+    // Part B: exhausting all 5 backoff retries emits clear error event
+    events.length = 0
+    await core.startAudioCapture(session.id)
+    for (let i = 0; i < 5; i += 1) {
+      asrProvider.openStreamErrors.push(new Error(`fail-${i + 1}`))
+    }
+    asrProvider.simulateUnexpectedClose('system', 'code=1006')
+
+    for (const backoffMs of [1000, 2000, 4000, 8000, 15000]) {
+      clock.advanceMs(backoffMs)
+      await new Promise((r) => setTimeout(r, 10))
+    }
+
+    const reconnectingAttempts = events
+      .filter((e): e is Extract<TranscriptStreamEvent, { type: 'reconnecting' }> => e.type === 'reconnecting')
+      .map((e) => e.attempt)
+    expect(reconnectingAttempts).toEqual([1, 2, 3, 4, 5])
+    expect(core.getAudioCaptureStatus().reconnectingChannels).toEqual([])
+    expect(
+      events.some(
+        (e) =>
+          e.type === 'error' &&
+          e.channel === 'system' &&
+          e.message === '语音识别连接已断开，自动重连失败，请重新开始监听'
+      )
+    ).toBe(true)
+
+    unsubscribe()
+    await core.stopAudioCapture()
+    core.close()
   })
 })

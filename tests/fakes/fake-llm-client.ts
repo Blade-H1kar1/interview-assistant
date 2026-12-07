@@ -1,9 +1,23 @@
 import type { LlmConnectionTestResult } from '@shared/domain'
 import type { LlmClientPort, LlmResolvedConfig, LlmStreamRequest } from '../../src/main/core/ports'
 
+export type FakeStreamHandler = (
+  request: LlmStreamRequest,
+  onDelta: (chunk: string) => void
+) => Promise<string>
+
+export interface ControlledLlmStream {
+  readonly request: LlmStreamRequest
+  readonly aborted: boolean
+  emitChunk(chunk: string): void
+  finish(finalText?: string): void
+  fail(error: Error): void
+}
+
 export class FakeLlmClient implements LlmClientPort {
   public streamRequests: LlmStreamRequest[] = []
   public testRequests: LlmResolvedConfig[] = []
+  public nextStreamHandlers: FakeStreamHandler[] = []
   public nextChunks: string[] = [
     '### 核心要点\n- 先说结论：通过事件循环与微任务队列保证异步非阻塞。\n\n',
     '### 展开详述\n在我的项目实践里，我会区分宏任务和微任务，避免长耗时同步计算阻塞渲染。'
@@ -15,8 +29,66 @@ export class FakeLlmClient implements LlmClientPort {
     latencyMs: 42
   }
 
+  enqueueControlledStream(): Promise<ControlledLlmStream> {
+    let resolveReady!: (ctrl: ControlledLlmStream) => void
+    const readyPromise = new Promise<ControlledLlmStream>((resolve) => {
+      resolveReady = resolve
+    })
+
+    this.nextStreamHandlers.push((request, onDelta) => {
+      return new Promise<string>((resolve, reject) => {
+        let full = ''
+        let settled = false
+
+        const settle = (fn: () => void): void => {
+          if (settled) return
+          settled = true
+          fn()
+        }
+
+        const onAbort = (): void => {
+          const err = new Error('The operation was aborted')
+          err.name = 'AbortError'
+          settle(() => reject(err))
+        }
+
+        if (request.signal?.aborted) {
+          onAbort()
+          return
+        }
+        request.signal?.addEventListener('abort', onAbort, { once: true })
+
+        resolveReady({
+          request,
+          get aborted(): boolean {
+            return Boolean(request.signal?.aborted)
+          },
+          emitChunk(chunk: string): void {
+            full += chunk
+            onDelta(chunk)
+          },
+          finish(finalText?: string): void {
+            request.signal?.removeEventListener('abort', onAbort)
+            settle(() => resolve(finalText ?? full))
+          },
+          fail(error: Error): void {
+            request.signal?.removeEventListener('abort', onAbort)
+            settle(() => reject(error))
+          }
+        })
+      })
+    })
+
+    return readyPromise
+  }
+
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
     this.streamRequests.push(request)
+    const customHandler = this.nextStreamHandlers.shift()
+    if (customHandler) {
+      return customHandler(request, onDelta)
+    }
+
     if (this.nextError) {
       throw this.nextError
     }

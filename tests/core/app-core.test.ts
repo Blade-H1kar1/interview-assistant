@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createApplicationCore } from '../../src/main/core/app-core'
-import { openDatabase } from '../../src/main/core/db'
+import { openDatabase, updateTranscriptSegmentsSpeaker } from '../../src/main/core/db'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -229,7 +229,10 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     expect(settings.shortcuts).toEqual({
       quickAnswer: 'Alt+Q',
       toggleFloating: 'Alt+F',
-      screenshotQa: 'Alt+S'
+      screenshotQa: 'Alt+S',
+      prevQuestion: 'Alt+Left',
+      nextQuestion: 'Alt+Right',
+      toggleClickThrough: 'Alt+T'
     })
     expect('toggleStealth' in settings.shortcuts).toBe(false)
     expect(settings.answerStyle).toBe('default')
@@ -325,5 +328,79 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     expect(llmClient.streamRequests).toHaveLength(3)
 
     core.close()
+  })
+
+  it('persists isPinned, hotwords, floatingClickThrough, and updates transcript segment speakers via db helper', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T10:00:00.000Z')
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-hotword-key'
+    })
+
+    const clickThroughState = core.setFloatingClickThrough(true)
+    expect(clickThroughState.floatingClickThrough).toBe(true)
+    expect(core.getSettings().floatingClickThrough).toBe(true)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(true)
+
+    const resume = core.createResume({
+      title: '后端简历',
+      content: '熟悉 Kubernetes 与 Kafka',
+      hotwords: ['Kubernetes', 'Kafka', 'Kubernetes']
+    })
+    expect(resume.hotwords).toEqual(['Kubernetes', 'Kafka'])
+    const updatedResume = core.updateResume(resume.id, { hotwords: ['Raft', 'TiKV'] })
+    expect(updatedResume.hotwords).toEqual(['Raft', 'TiKV'])
+
+    const kb = core.createKnowledgeBase({
+      name: '分布式存储',
+      hotwords: ['LSM-Tree', 'RocksDB']
+    })
+    expect(kb.hotwords).toEqual(['LSM-Tree', 'RocksDB'])
+
+    const doc = core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '必读核心架构',
+      content: '核心内容',
+      isPinned: true
+    })
+    expect(doc.isPinned).toBe(true)
+    const unpinned = core.updateKnowledgeDocument(doc.id, { isPinned: false })
+    expect(unpinned.isPinned).toBe(false)
+
+    const session = core.createSession({
+      title: '存储一面',
+      position: '分布式存储架构师',
+      jd: '熟悉 Paxos 与 Raft 一致性协议',
+      hotwords: ['Paxos']
+    })
+    expect(session.hotwords).toEqual(['Paxos'])
+
+    llmClient.nextChunks = ['["Paxos", "Raft"]']
+    const extracted = await core.extractHotwords({ targetType: 'session', targetId: session.id })
+    expect(extracted).toEqual({
+      targetType: 'session',
+      targetId: session.id,
+      hotwords: ['Paxos', 'Raft']
+    })
+
+    core.close()
+
+    const db = openDatabase(dbPath)
+    db.prepare(
+      `INSERT INTO transcript_segments (id, session_id, speaker, text, start_ms, end_ms, is_final, created_at)
+       VALUES (?, ?, 'unknown', '测试文本', 0, 1000, 1, ?)`
+    ).run('seg-1', session.id, '2026-12-05T10:01:00.000Z')
+    const changed = updateTranscriptSegmentsSpeaker(db, session.id, ['seg-1'], 'interviewer')
+    expect(changed).toBe(1)
+    const row = db
+      .prepare('SELECT speaker FROM transcript_segments WHERE id = ?')
+      .get('seg-1') as { speaker: string }
+    expect(row.speaker).toBe('interviewer')
+    db.close()
   })
 })

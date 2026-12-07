@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_APP_SETTINGS, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { buildQaMessages } from '../../src/main/core/prompt-builder'
+import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
 
@@ -234,6 +235,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       jd: '',
       resumeId: null,
       mountedKbIds: [],
+      hotwords: [],
       status: 'active' as const,
       captureMode: 'dual' as const,
       qaCount: 0,
@@ -343,6 +345,294 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(logContent).toMatch(/- timing: ttft=\d+ms, total=\d+ms/)
     expect(logContent).not.toContain('sk-super-secret-do-not-log')
 
+    core.close()
+  })
+
+  it('keeps system prompt byte-identical across turns for KV prefix cache and keeps BM25 snippets out of history', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-kv-cache-test'
+    })
+
+    const resume = core.createResume({
+      title: '后端简历',
+      content: '负责交易核心系统稳定性与高并发架构演进。',
+      hotwords: ['Sentinel', 'Redisson']
+    })
+    const kb = core.createKnowledgeBase({ name: '中间件题库', hotwords: ['Kafka'] })
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '核心交易架构',
+      isPinned: true,
+      content: '交易核心采用读写分离与本地缓存二级兜底。'
+    })
+    const filler = (topic: string): string =>
+      Array.from(
+        { length: 160 },
+        (_, i) =>
+          `## ${topic} 详情 ${i + 1}\n工程实践中需要结合业务吞吐特征制定容量评估与压测基准，持续观测内存水位、连接池利用率与毛刺抖动情况。`
+      ).join('\n\n')
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: 'Redis 缓存架构',
+      content: '## 布隆过滤器防穿透\n网关前置 BloomFilter_Unique_Token 拦截恶意不存在 Key。\n\n' + filler('Redis')
+    })
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: 'Kafka 消费模型',
+      content: '## Rebalance 优化\n通过 CooperativeStickyAssignor_Unique_Token 减少消费组重平衡停顿。\n\n' + filler('Kafka')
+    })
+
+    const session = core.createSession({
+      title: 'KV Cache 稳定性测试',
+      position: '高级后端工程师',
+      resumeId: resume.id,
+      mountedKbIds: [kb.id]
+    })
+
+    llmClient.nextChunks = ['### 核心要点\n前置布隆过滤器。\n### 展开详述\n在网关层拦截不存在的 Key。']
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: 'Redis 怎么用布隆过滤器防穿透？'
+    })
+
+    clock.advanceMs(20_000)
+    llmClient.nextChunks = ['### 核心要点\n使用协作粘性分配策略。\n### 展开详述\n减少消费组 STW 停顿。']
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: 'Kafka Rebalance 怎么优化？'
+    })
+
+    const turn1Messages = llmClient.streamRequests[0].messages
+    const turn2Messages = llmClient.streamRequests[1].messages
+
+    // Byte-identical system prompt across turns
+    expect(turn2Messages[0].content).toBe(turn1Messages[0].content)
+
+    // Turn 1 BM25 snippet appears in Turn 1's final user message, NOT in Turn 2's history
+    expect(String(turn1Messages[turn1Messages.length - 1].content)).toContain('BloomFilter_Unique_Token')
+    const turn2History = turn2Messages.slice(1, -1)
+    expect(turn2History).toHaveLength(2)
+    expect(
+      turn2History.some((m) => String(m.content).includes('BloomFilter_Unique_Token'))
+    ).toBe(false)
+    expect(String(turn2Messages[turn2Messages.length - 1].content)).toContain(
+      'CooperativeStickyAssignor_Unique_Token'
+    )
+
+    core.close()
+  })
+
+  it('injects recent real transcript segments chronologically into final user message with candidate-overrides-AI instruction', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T15:30:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, asrProvider, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-transcript-test'
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'paraformer-realtime-v2', apiKey: 'sk-dash-key' }
+    })
+    core.updateSettings({ transcribeMyVoice: true })
+
+    const session = core.createSession({ title: '实时对话注入测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    // Stale segment (> 3 minutes before the question) should be excluded
+    asrProvider.emitTranscript('system', {
+      text: '四分钟前的旧寒暄内容',
+      startMs: 1000,
+      endMs: 2000,
+      isFinal: true
+    })
+
+    clock.advanceMs(240_000)
+    asrProvider.emitTranscript('system', {
+      text: '你们订单系统用的是什么消息队列？',
+      startMs: 241_000,
+      endMs: 244_000,
+      isFinal: true
+    })
+    clock.advanceMs(5_000)
+    asrProvider.emitTranscript('mic', {
+      text: '我们实际用的是 RocketMQ 事务消息，不是 Kafka。',
+      startMs: 246_000,
+      endMs: 250_000,
+      isFinal: true
+    })
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '那它的半消息回查机制是怎么保证一致性的？'
+    })
+
+    const messages = llmClient.streamRequests[0].messages
+    const systemPrompt = String(messages[0].content)
+    const finalUserPrompt = String(messages[messages.length - 1].content)
+
+    expect(systemPrompt).not.toContain('RocketMQ 事务消息')
+    expect(finalUserPrompt).not.toContain('四分钟前的旧寒暄内容')
+    expect(finalUserPrompt).toContain('以「我」实际说过的内容为准')
+
+    const interviewerIdx = finalUserPrompt.indexOf('面试官：你们订单系统用的是什么消息队列？')
+    const meIdx = finalUserPrompt.indexOf('我：我们实际用的是 RocketMQ 事务消息，不是 Kafka。')
+    expect(interviewerIdx).toBeGreaterThan(-1)
+    expect(meIdx).toBeGreaterThan(interviewerIdx)
+
+    await core.stopAudioCapture()
+    core.close()
+  })
+
+  it('includes light resume-practice append instruction only when resume or direct docs exist while preserving oral style rules', () => {
+    const baseSession = {
+      id: 's1',
+      title: '测试会话',
+      position: '后端工程师',
+      jd: '',
+      resumeId: null,
+      mountedKbIds: [],
+      hotwords: [],
+      status: 'active' as const,
+      captureMode: 'dual' as const,
+      qaCount: 0,
+      createdAt: '2026-12-05T14:00:00.000Z',
+      updatedAt: '2026-12-05T14:00:00.000Z'
+    }
+
+    const withoutMaterials = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [],
+      settings: { ...DEFAULT_APP_SETTINGS, answerMode: 'standard', answerStyle: 'default' },
+      questionText: '为什么 MySQL 用 B+ 树？'
+    })
+    const sysWithout = String(withoutMaterials[0].content)
+    expect(sysWithout).not.toContain('结合个人项目实践提示')
+    expect(sysWithout).toContain('B+ 树的非叶子节点只存索引不存数据')
+    expect(sysWithout).toContain('大白话')
+
+    const withResume = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [],
+      settings: { ...DEFAULT_APP_SETTINGS, answerMode: 'standard', answerStyle: 'default' },
+      questionText: '为什么 MySQL 用 B+ 树？',
+      resume: { title: '个人简历', content: '负责高并发订单库索引优化。' }
+    })
+    const sysWith = String(withResume[0].content)
+    expect(sysWith).toContain('结合个人项目实践提示')
+    expect(sysWith).toContain('切勿强行硬套')
+    expect(sysWith).toContain('B+ 树的非叶子节点只存索引不存数据')
+  })
+
+  it('interrupts an in-flight streaming Q&A via askQuestion or quickAnswer without persisting partial answer', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-07T08:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, asrProvider, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-interrupt-test'
+    })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'paraformer-realtime-v2', apiKey: 'sk-dash-key' }
+    })
+
+    const session = core.createSession({ title: '可打断流式问答测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    const qaEvents: QaStreamEvent[] = []
+    const unsubscribe = core.onQaStreamEvent((ev) => qaEvents.push(ev))
+
+    // 1. Start first streaming Q&A and emit partial chunk
+    const firstStreamReady = llmClient.enqueueControlledStream()
+    const firstPromise = core
+      .askQuestion({
+        sessionId: session.id,
+        questionText: '第一个被中断的问题'
+      })
+      .catch(() => null)
+
+    const firstStream = await firstStreamReady
+    firstStream.emitChunk('### 核心要点\n这是未完成的半截回答')
+    expect(core.getActiveQaStream()?.questionText).toBe('第一个被中断的问题')
+
+    // 2. Interrupt via askQuestion -> first stream aborts, late chunk ignored, second persists cleanly
+    llmClient.nextChunks = ['### 核心要点\n完整的新回答。\n### 展开详述\n第二题正常落库。']
+    const secondRecord = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '第二个抢占的问题'
+    })
+    expect(firstStream.aborted).toBe(true)
+    firstStream.emitChunk('迟到的脏数据')
+    await firstPromise
+
+    expect(secondRecord.sequenceNo).toBe(1)
+    expect(secondRecord.questionText).toBe('第二个抢占的问题')
+    expect(qaEvents.some((e) => e.type === 'aborted')).toBe(true)
+    expect(qaEvents.some((e) => e.type === 'error')).toBe(false)
+    expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.qaRecords[0].questionText).toBe('第二个抢占的问题')
+
+    // 3. Interrupt an in-flight askQuestion via quickAnswer
+    qaEvents.length = 0
+    const thirdStreamReady = llmClient.enqueueControlledStream()
+    const thirdPromise = core
+      .askQuestion({
+        sessionId: session.id,
+        questionText: '第三个将被快答打断的问题'
+      })
+      .catch(() => null)
+
+    const thirdStream = await thirdStreamReady
+    thirdStream.emitChunk('半截内容')
+
+    asrProvider.emitTranscript('system', {
+      text: '请用一句话解释什么是缓存击穿？',
+      startMs: 1000,
+      endMs: 3000,
+      isFinal: true
+    })
+    llmClient.nextChunks = ['### 核心要点\n热点 Key 过期瞬间大量请求打到数据库。']
+    const quickRecord = await core.quickAnswer(session.id)
+    await thirdPromise
+
+    expect(thirdStream.aborted).toBe(true)
+    expect(quickRecord).not.toBeNull()
+    expect(quickRecord?.triggerType).toBe('manual')
+    expect(quickRecord?.sequenceNo).toBe(2)
+    expect(qaEvents.some((e) => e.type === 'aborted')).toBe(true)
+    expect(qaEvents.some((e) => e.type === 'error')).toBe(false)
+    expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(2)
+
+    unsubscribe()
+    await core.stopAudioCapture()
     core.close()
   })
 })

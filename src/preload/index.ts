@@ -8,6 +8,7 @@ import type {
   CreateResumeInput,
   DesktopEvent,
   ExportSessionMarkdownInput,
+  ExtractHotwordsInput,
   QaStreamEvent,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -32,6 +33,8 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_WINDOW_MODE, mode, sessionId),
   setActiveSession: (sessionId: string | null) =>
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_ACTIVE_SESSION, sessionId),
+  setFloatingClickThrough: (enabled: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_SET_FLOATING_CLICK_THROUGH, enabled),
   triggerScreenshotQa: (sessionId?: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.DESKTOP_TRIGGER_SCREENSHOT_QA, sessionId),
   resizeFloatingHeight: (height: number) => {
@@ -126,6 +129,8 @@ const interviewAssistApi: InterviewAssistApi = {
   updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
   deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),
+  extractHotwords: (input: ExtractHotwordsInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOTWORDS_EXTRACT, input),
   pickVoiceprintModelFile: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE),
   getVoiceprintProfile: () => ipcRenderer.invoke(IPC_CHANNELS.VOICEPRINT_GET_PROFILE),
   enrollVoiceprint: (pcmData: Uint8Array, options?: VoiceprintEnrollOptions) =>

@@ -451,7 +451,8 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     await flushMicrotasks()
 
     expect(llmClient.streamRequests).toHaveLength(2)
-    expect(llmClient.streamRequests[1].messages[0].content).toContain('[SKIP]')
+    const gatedMessages = llmClient.streamRequests[1].messages
+    expect(gatedMessages[gatedMessages.length - 1].content).toContain('[SKIP]')
     expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
     expect(core.getActiveQaStream()).toBeNull()
     expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(1)
@@ -736,7 +737,8 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     await flushMicrotasks()
 
     expect(llmClient.streamRequests).toHaveLength(1)
-    expect(String(llmClient.streamRequests[0].messages[0].content)).toContain('[SKIP]')
+    const firstTurnMessages = llmClient.streamRequests[0].messages
+    expect(String(firstTurnMessages[firstTurnMessages.length - 1].content)).toContain('[SKIP]')
     const detail = core.getSessionDetail(session.id)!
     expect(detail.qaRecords).toHaveLength(1)
     expect(detail.qaRecords[0]).toMatchObject({
@@ -754,5 +756,160 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     clock.advanceMs(2500)
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(1)
+  })
+
+  it('merges continuation overwrite on silence trigger when interviewer appends follow-up mid-stream', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      silenceTimeoutMs: 600,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '停顿续说合并覆盖测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    const qaEvents: QaStreamEvent[] = []
+    const unsubscribe = core.onQaStreamEvent((ev) => qaEvents.push(ev))
+
+    const firstStreamReady = llmClient.enqueueControlledStream()
+
+    // Part 1 of interviewer's question
+    asrProvider.emitTranscript('system', {
+      text: '请讲一下 Redis 持久化机制',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+    clock.advanceMs(700)
+
+    const firstStream = await firstStreamReady
+    firstStream.emitChunk('### 核心要点\nRDB 是快照')
+
+    // Shortly after (within 10s), interviewer continues with Part 2 (even without its own question cue)
+    clock.advanceMs(1200)
+    llmClient.nextChunks = [
+      '### 核心要点\nRDB 快照 + AOF 日志，高并发下常用混合持久化。\n### 展开详述\n兼顾恢复速度与数据完整性。'
+    ]
+    asrProvider.emitTranscript('system', {
+      text: '特别是在高并发写入和数据恢复时的权衡',
+      startMs: 3200,
+      endMs: 5400,
+      isFinal: true
+    })
+    clock.advanceMs(700)
+    await flushMicrotasks()
+
+    expect(firstStream.aborted).toBe(true)
+    expect(llmClient.streamRequests).toHaveLength(2)
+    expect(qaEvents.some((e) => e.type === 'aborted')).toBe(true)
+    expect(qaEvents.some((e) => e.type === 'error')).toBe(false)
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(1)
+    expect(detail.qaRecords[0]).toMatchObject({
+      sequenceNo: 1,
+      triggerType: 'silence',
+      questionText: '请讲一下 Redis 持久化机制 特别是在高并发写入和数据恢复时的权衡'
+    })
+
+    unsubscribe()
+  })
+
+  it('applies local non-question filter and LLM [SKIP] gate in dual-channel silence mode without altering speakers', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      silenceTimeoutMs: 600,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '双路静默门控测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    const qaEvents: QaStreamEvent[] = []
+    const unsubscribe = core.onQaStreamEvent((ev) => qaEvents.push(ev))
+
+    // 1. Declarative non-question chitchat from interviewer -> filtered locally, LLM not called
+    asrProvider.emitTranscript('system', {
+      text: '我们这边团队大概有二十个人，主要做电商中台',
+      startMs: 0,
+      endMs: 3000,
+      isFinal: true
+    })
+    clock.advanceMs(700)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // 2. Question-like device check -> reaches LLM with dual [SKIP] gate, LLM returns [SKIP] -> 0 QA records
+    clock.advanceMs(3000)
+    llmClient.nextChunks = ['[SK', 'IP]']
+    asrProvider.emitTranscript('system', {
+      text: '你现在那边网络还稳定吗，画面能看到吗？',
+      startMs: 5000,
+      endMs: 7500,
+      isFinal: true
+    })
+    clock.advanceMs(700)
+    await flushMicrotasks()
+
+    expect(llmClient.streamRequests).toHaveLength(1)
+    const prompt = String(
+      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+    )
+    expect(prompt).toContain('[SKIP]')
+    expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
+
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(0)
+    expect(detail.transcriptSegments.every((seg) => seg.speaker === 'interviewer')).toBe(true)
+
+    unsubscribe()
+  })
+
+  it('never blocks keyword trigger while another Q&A stream is in flight', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: true,
+      silenceTriggerEnabled: false,
+      triggerPhrases: ['我想想']
+    })
+
+    const session = core.createSession({ title: '触发词抢占测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    const firstStreamReady = llmClient.enqueueControlledStream()
+    const firstPromise = core
+      .askQuestion({ sessionId: session.id, questionText: '慢速流式旧问题' })
+      .catch(() => null)
+    const firstStream = await firstStreamReady
+    firstStream.emitChunk('旧回答进行中')
+
+    clock.advanceMs(4000)
+    asrProvider.emitTranscript('system', {
+      text: '请解释一下 TCP 拥塞控制的四个阶段？',
+      startMs: 1000,
+      endMs: 3500,
+      isFinal: true
+    })
+    llmClient.nextChunks = ['### 核心要点\n慢启动、拥塞避免、快重传、快恢复。']
+    asrProvider.emitTranscript('mic', {
+      text: '我想想',
+      startMs: 4000,
+      endMs: 4600,
+      isFinal: true
+    })
+    await flushMicrotasks()
+    await firstPromise
+
+    expect(firstStream.aborted).toBe(true)
+    const detail = core.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(1)
+    expect(detail.qaRecords[0]).toMatchObject({
+      triggerType: 'keyword',
+      questionText: '请解释一下 TCP 拥塞控制的四个阶段？'
+    })
   })
 })

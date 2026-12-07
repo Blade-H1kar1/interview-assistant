@@ -285,8 +285,9 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
     await new Promise((resolve) => setTimeout(resolve, 20))
 
     expect(llmClient.streamRequests).toHaveLength(1)
-    const systemPrompt = String(llmClient.streamRequests[0].messages[0].content)
-    expect(systemPrompt).toContain('[SKIP]')
+    const messages = llmClient.streamRequests[0].messages
+    const userPrompt = String(messages[messages.length - 1].content)
+    expect(userPrompt).toContain('[SKIP]')
 
     const detail = core.getSessionDetail(session.id)!
     expect(detail.qaRecords).toHaveLength(1)
@@ -1044,5 +1045,310 @@ describe('ApplicationCore — Local Voiceprint Profile & Single-Mic Speaker Attr
 
     await core.stopAudioCapture()
     core.close()
+  })
+
+  it('supports all 4 single-mic speaker modes (voiceprint_only, ai_only, voiceprint_first, ai_first) with [SKIP:ME] and [SKIP:INTERVIEWER]', async () => {
+    const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
+
+    // --- Mode 1: voiceprint_only ---
+    {
+      const dbPath = createTempDbPath()
+      const desktopHost = new FakeDesktopHost()
+      const asrProvider = new FakeAsrProvider()
+      const llmClient = new FakeLlmClient()
+      const voiceprintMatcher = new FakeVoiceprintMatcher()
+      const clock = new FakeClock('2026-12-07T09:00:00.000Z')
+
+      const core = createApplicationCore({
+        dbPath,
+        ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+      })
+      core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+      core.updateAsrConfig({
+        provider: 'dashscope',
+        dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+      })
+      core.updateSettings({
+        singleMicSpeakerMode: 'voiceprint_only',
+        silenceTriggerEnabled: true,
+        silenceTimeoutMs: 600,
+        minTriggerCharCount: 6
+      })
+      core.enrollVoiceprint(makePcmMs(4000, 2000)) // me = +2000
+
+      const session = core.createSession({ title: '仅声纹模式', captureMode: 'mic' })
+      const speakerUpdates: Array<Extract<TranscriptStreamEvent, { type: 'speakerUpdated' }>> = []
+      core.onTranscriptStreamEvent((e) => {
+        if (e.type === 'speakerUpdated') speakerUpdates.push(e)
+      })
+      await core.startAudioCapture(session.id)
+
+      llmClient.nextChunks = ['[SKIP:ME]']
+      core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+      asrProvider.emitTranscript('mic', {
+        text: '为什么这个接口要加幂等校验呢？',
+        startMs: 0,
+        endMs: 2000,
+        isFinal: true
+      })
+      clock.advanceMs(700)
+      await flush()
+
+      const detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('interviewer')
+      expect(speakerUpdates).toHaveLength(0)
+      expect(detail.qaRecords).toHaveLength(0)
+
+      await core.stopAudioCapture()
+      core.close()
+    }
+
+    // --- Mode 2: ai_only (no voiceprint matcher / profile at all) ---
+    {
+      const dbPath = createTempDbPath()
+      const desktopHost = new FakeDesktopHost()
+      const asrProvider = new FakeAsrProvider()
+      const llmClient = new FakeLlmClient()
+      const clock = new FakeClock('2026-12-07T09:10:00.000Z')
+
+      const core = createApplicationCore({
+        dbPath,
+        ports: { desktopHost, asrProvider, llmClient, clock }
+      })
+      core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+      core.updateAsrConfig({
+        provider: 'dashscope',
+        dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+      })
+      core.updateSettings({
+        singleMicSpeakerMode: 'ai_only',
+        silenceTriggerEnabled: true,
+        silenceTimeoutMs: 600,
+        minTriggerCharCount: 6
+      })
+
+      const session = core.createSession({ title: '仅AI模式', captureMode: 'mic' })
+      const speakerUpdates: Array<Extract<TranscriptStreamEvent, { type: 'speakerUpdated' }>> = []
+      core.onTranscriptStreamEvent((e) => {
+        if (e.type === 'speakerUpdated') speakerUpdates.push(e)
+      })
+      await core.startAudioCapture(session.id)
+
+      // 2a. Declarative candidate statement -> [SKIP:ME] updates DB & emits speakerUpdated('me')
+      llmClient.nextChunks = ['[SKIP:', 'ME]']
+      asrProvider.emitTranscript('mic', {
+        text: '我在上家公司负责高并发订单系统和分布式事务落地',
+        startMs: 0,
+        endMs: 2500,
+        isFinal: true
+      })
+      expect(core.getSessionDetail(session.id)!.transcriptSegments[0].speaker).toBe('unknown')
+      clock.advanceMs(700)
+      await flush()
+
+      let detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('me')
+      expect(detail.qaRecords).toHaveLength(0)
+      expect(speakerUpdates).toHaveLength(1)
+      expect(speakerUpdates[0]).toMatchObject({
+        sessionId: session.id,
+        segmentIds: [detail.transcriptSegments[0].id],
+        speaker: 'me'
+      })
+
+      // 2b. Declarative interviewer intro -> [SKIP:INTERVIEWER] updates DB & emits speakerUpdated('interviewer')
+      clock.advanceMs(3000)
+      llmClient.nextChunks = ['[SKIP:INTER', 'VIEWER]']
+      asrProvider.emitTranscript('mic', {
+        text: '我们团队目前主要做核心交易链路和稳定性保障',
+        startMs: 4000,
+        endMs: 6500,
+        isFinal: true
+      })
+      clock.advanceMs(700)
+      await flush()
+
+      detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[1].speaker).toBe('interviewer')
+      expect(detail.qaRecords).toHaveLength(0)
+      expect(speakerUpdates).toHaveLength(2)
+      expect(speakerUpdates[1].speaker).toBe('interviewer')
+
+      // 2c. Genuine interviewer question -> normal answer updates DB to 'interviewer' AND recent transcript log shows '我'
+      clock.advanceMs(3000)
+      llmClient.nextChunks = ['### 核心要点\n通过本地消息表或 RocketMQ 事务消息保证最终一致。']
+      asrProvider.emitTranscript('mic', {
+        text: '那你们分布式事务具体是怎么保证一致性的？',
+        startMs: 9000,
+        endMs: 11500,
+        isFinal: true
+      })
+      clock.advanceMs(700)
+      await flush()
+
+      detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[2].speaker).toBe('interviewer')
+      expect(detail.qaRecords).toHaveLength(1)
+      expect(speakerUpdates).toHaveLength(3)
+      expect(speakerUpdates[2].speaker).toBe('interviewer')
+
+      const lastReqMessages = llmClient.streamRequests[llmClient.streamRequests.length - 1].messages
+      const lastUserPrompt = String(lastReqMessages[lastReqMessages.length - 1].content)
+      expect(lastUserPrompt).toContain('我：我在上家公司负责高并发订单系统和分布式事务落地')
+      expect(lastUserPrompt).toContain('面试官：我们团队目前主要做核心交易链路和稳定性保障')
+
+      // 2d. When silenceTriggerEnabled is false, ai_only still tags speakers without auto-answering
+      core.updateSettings({ silenceTriggerEnabled: false })
+      clock.advanceMs(3000)
+      llmClient.nextChunks = ['[SKIP:ME]']
+      asrProvider.emitTranscript('mic', {
+        text: '我补充一下我们压测时单机峰值达到一万二 QPS',
+        startMs: 14000,
+        endMs: 16500,
+        isFinal: true
+      })
+      clock.advanceMs(700)
+      await flush()
+
+      detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[3].speaker).toBe('me')
+      expect(detail.qaRecords).toHaveLength(1) // still 1, never auto-answered
+
+      await core.stopAudioCapture()
+      core.close()
+    }
+
+    // --- Mode 3: voiceprint_first ---
+    {
+      const dbPath = createTempDbPath()
+      const desktopHost = new FakeDesktopHost()
+      const asrProvider = new FakeAsrProvider()
+      const llmClient = new FakeLlmClient()
+      const voiceprintMatcher = new FakeVoiceprintMatcher()
+      const clock = new FakeClock('2026-12-07T09:20:00.000Z')
+
+      const core = createApplicationCore({
+        dbPath,
+        ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+      })
+      core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+      core.updateAsrConfig({
+        provider: 'dashscope',
+        dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+      })
+      core.updateSettings({
+        singleMicSpeakerMode: 'voiceprint_first',
+        silenceTriggerEnabled: true,
+        silenceTimeoutMs: 600,
+        minTriggerCharCount: 6
+      })
+      core.enrollVoiceprint(makePcmMs(4000, 2000)) // me = +2000
+
+      const session = core.createSession({ title: '声纹优先模式', captureMode: 'mic' })
+      const speakerUpdates: Array<Extract<TranscriptStreamEvent, { type: 'speakerUpdated' }>> = []
+      core.onTranscriptStreamEvent((e) => {
+        if (e.type === 'speakerUpdated') speakerUpdates.push(e)
+      })
+      await core.startAudioCapture(session.id)
+
+      // Segment 1: short (< 1.2s) -> voiceprint yields 'unknown'; Segment 2: 2s interviewer -> voiceprint yields 'interviewer'
+      core.pushAudioPcm('mic', makePcmMs(900, 2000))
+      asrProvider.emitTranscript('mic', {
+        text: '我先简单补充一句',
+        startMs: 0,
+        endMs: 900,
+        isFinal: true
+      })
+      core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+      asrProvider.emitTranscript('mic', {
+        text: '请讲一下 MySQL 聚簇索引和非聚簇索引的区别？',
+        startMs: 900,
+        endMs: 2900,
+        isFinal: true
+      })
+
+      let detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('unknown')
+      expect(detail.transcriptSegments[1].speaker).toBe('interviewer')
+
+      // AI says [SKIP:ME] -> only 'unknown' segment is backfilled to 'me'; voiceprint-matched 'interviewer' is preserved!
+      llmClient.nextChunks = ['[SKIP:ME]']
+      clock.advanceMs(700)
+      await flush()
+
+      detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('me')
+      expect(detail.transcriptSegments[1].speaker).toBe('interviewer')
+      expect(speakerUpdates).toHaveLength(1)
+      expect(speakerUpdates[0]).toMatchObject({
+        segmentIds: [detail.transcriptSegments[0].id],
+        speaker: 'me'
+      })
+
+      await core.stopAudioCapture()
+      core.close()
+    }
+
+    // --- Mode 4: ai_first ---
+    {
+      const dbPath = createTempDbPath()
+      const desktopHost = new FakeDesktopHost()
+      const asrProvider = new FakeAsrProvider()
+      const llmClient = new FakeLlmClient()
+      const voiceprintMatcher = new FakeVoiceprintMatcher()
+      const clock = new FakeClock('2026-12-07T09:30:00.000Z')
+
+      const core = createApplicationCore({
+        dbPath,
+        ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+      })
+      core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+      core.updateAsrConfig({
+        provider: 'dashscope',
+        dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+      })
+      core.updateSettings({
+        singleMicSpeakerMode: 'ai_first',
+        silenceTriggerEnabled: true,
+        silenceTimeoutMs: 600,
+        minTriggerCharCount: 6
+      })
+      core.enrollVoiceprint(makePcmMs(4000, 2000)) // me = +2000
+
+      const session = core.createSession({ title: 'AI优先模式', captureMode: 'mic' })
+      const speakerUpdates: Array<Extract<TranscriptStreamEvent, { type: 'speakerUpdated' }>> = []
+      core.onTranscriptStreamEvent((e) => {
+        if (e.type === 'speakerUpdated') speakerUpdates.push(e)
+      })
+      await core.startAudioCapture(session.id)
+
+      // Voiceprint initially labels declarative statement as 'me'
+      core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+      asrProvider.emitTranscript('mic', {
+        text: '我们团队目前主要做底层存储引擎和分布式调度',
+        startMs: 0,
+        endMs: 2000,
+        isFinal: true
+      })
+      let detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('me')
+
+      // AI pause gate overwrites 'me' -> 'interviewer' and broadcasts speakerUpdated
+      llmClient.nextChunks = ['[SKIP:INTERVIEWER]']
+      clock.advanceMs(700)
+      await flush()
+
+      detail = core.getSessionDetail(session.id)!
+      expect(detail.transcriptSegments[0].speaker).toBe('interviewer')
+      expect(speakerUpdates).toHaveLength(1)
+      expect(speakerUpdates[0]).toMatchObject({
+        sessionId: session.id,
+        segmentIds: [detail.transcriptSegments[0].id],
+        speaker: 'interviewer'
+      })
+
+      await core.stopAudioCapture()
+      core.close()
+    }
   })
 })

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT } from '../../src/shared/domain'
 import { LocalDocumentParser } from '../../src/main/adapters/local-document-parser'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
@@ -209,7 +210,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       '针对恶意不存在的 Key 查询，我们在网关层前置布隆过滤器（BloomFilter）并对空值设置 60 秒短 TTL，彻底拦截穿透流量。',
       '## 缓存击穿与互斥锁',
       '热点 Key 过期瞬间通过 Redis SETNX 分布式互斥锁或逻辑过期异步刷新机制，避免海量请求同时打穿数据库。',
-      ...Array.from({ length: 28 }, (_, i) => fillerParagraph('Redis 集群运维细节', i + 1))
+      ...Array.from({ length: 80 }, (_, i) => fillerParagraph('Redis 集群运维细节', i + 1))
     ].join('\n\n')
     writeFileSync(mdPath, redisMd, 'utf-8')
 
@@ -233,13 +234,13 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       content: [
         '## MVCC 与快照隔离',
         'PostgreSQL 通过 xmin 与 xmax 事务版本号实现多版本并发控制，读不阻塞写，写不阻塞读，并依赖 autovacuum 清理死元组防止事务 ID 回卷。',
-        ...Array.from({ length: 25 }, (_, i) => fillerParagraph('PostgreSQL 存储引擎细节', i + 1))
+        ...Array.from({ length: 75 }, (_, i) => fillerParagraph('PostgreSQL 存储引擎细节', i + 1))
       ].join('\n\n')
     })
 
     const kbs = core.listKnowledgeBases()
     const totalChars = kbs.reduce((sum, item) => sum + item.totalCharCount, 0)
-    expect(totalChars).toBeGreaterThan(4000)
+    expect(totalChars).toBeGreaterThan(KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT)
 
     const session = core.createSession({
       title: '中间件二面',
@@ -251,17 +252,20 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       questionText: '缓存穿透怎么用布隆过滤器解决？'
     })
 
-    const systemPrompt = llmClient.streamRequests[0].messages[0].content
-    expect(systemPrompt).toContain('布隆过滤器（BloomFilter）')
-    // Must not inject the entire corpus (> 4000 chars)
-    expect(systemPrompt.length).toBeLessThan(totalChars)
+    const firstMessages = llmClient.streamRequests[0].messages
+    const firstSystemPrompt = String(firstMessages[0].content)
+    const firstUserPrompt = String(firstMessages[firstMessages.length - 1].content)
+    expect(firstUserPrompt).toContain('布隆过滤器（BloomFilter）')
+    expect(firstSystemPrompt).not.toContain('布隆过滤器（BloomFilter）')
+    // Must not inject the entire corpus (> 12000 chars)
+    expect(firstSystemPrompt.length + firstUserPrompt.length).toBeLessThan(totalChars)
     expect(record.sourceBadges).toContain('知识库：Redis 专题')
 
     // Update pgDoc to add a brand-new unique keyword and verify FTS5 re-indexing works immediately
     core.updateKnowledgeDocument(pgDoc.id, {
       content:
         '## 索引优化实战\n在 PostgreSQL 中使用 GIN 倒排索引加速 JSONB 字段检索，并结合 BRIN 索引压缩时序日志表空间。\n\n' +
-        Array.from({ length: 25 }, (_, i) => fillerParagraph('PostgreSQL 查询计划', i + 1)).join(
+        Array.from({ length: 75 }, (_, i) => fillerParagraph('PostgreSQL 查询计划', i + 1)).join(
           '\n\n'
         )
     })
@@ -270,8 +274,9 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       sessionId: session.id,
       questionText: 'PostgreSQL 里 JSONB 怎么建 GIN 倒排索引？'
     })
-    const secondPrompt = llmClient.streamRequests[1].messages[0].content
-    expect(secondPrompt).toContain('GIN 倒排索引加速 JSONB')
+    const secondMessages = llmClient.streamRequests[1].messages
+    const secondUserPrompt = String(secondMessages[secondMessages.length - 1].content)
+    expect(secondUserPrompt).toContain('GIN 倒排索引加速 JSONB')
     expect(secondRecord.sourceBadges).toContain('知识库：PostgreSQL 专题')
 
     core.close()
@@ -330,6 +335,205 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(detail?.qaRecords).toHaveLength(1)
     expect(detail?.qaRecords[0].rawAnswer).toBe(savedQa.rawAnswer)
     expect(detail?.qaRecords[0].sourceBadges).toEqual(['简历：原版简历', '知识库：IM 架构笔记'])
+
+    core.close()
+  })
+
+  it('injects pinned doc into system even when mounted KB exceeds 12000 chars while retrieving non-pinned doc via BM25 into final user message', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'interview-assist.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-pinned-0001'
+    })
+
+    const kb = core.createKnowledgeBase({ name: '架构实战笔记' })
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '订单系统核心架构',
+      isPinned: true,
+      content: '订单核心链路采用分库分表 + 异步状态机，峰值 QPS 达到 18000。'
+    })
+
+    const filler = Array.from(
+      { length: 240 },
+      (_, idx) =>
+        `## 通用运维章节 ${idx + 1}\n在日常集群扩容与灰度发布中，需要结合指标监控、容量评估和回滚预案平稳推进发布窗口，避免线上抖动。`
+    ).join('\n\n')
+
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: 'Kafka 延迟消息方案',
+      isPinned: false,
+      content: `## 时间轮延迟队列\n通过多级时间轮（TimingWheel）与死信主题实现分钟级精准延迟投递。\n\n${filler}`
+    })
+
+    const session = core.createSession({
+      title: '架构终面',
+      mountedKbIds: [kb.id]
+    })
+
+    const record = await core.askQuestion({
+      sessionId: session.id,
+      questionText: 'Kafka 怎么做时间轮延迟投递？'
+    })
+
+    const messages = llmClient.streamRequests[0].messages
+    const systemPrompt = String(messages[0].content)
+    const userPrompt = String(messages[messages.length - 1].content)
+
+    expect(systemPrompt).toContain('峰值 QPS 达到 18000')
+    expect(systemPrompt).not.toContain('TimingWheel')
+    expect(userPrompt).toContain('TimingWheel')
+    expect(userPrompt).not.toContain('峰值 QPS 达到 18000')
+    expect(record.sourceBadges).toEqual(['知识库：架构实战笔记'])
+
+    core.close()
+  })
+
+  it('retrieves the right non-pinned doc on pronoun follow-ups using recent QA/transcript context and title/heading weighting', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'interview-assist.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-context-bm25'
+    })
+
+    const kb = core.createKnowledgeBase({ name: '交易与消息设计' })
+    const filler = (prefix: string): string =>
+      Array.from(
+        { length: 160 },
+        (_, idx) =>
+          `## ${prefix} 背景 ${idx + 1}\n工程落地中需要持续关注告警阈值、连接池容量与超时重试策略的协同调优，保障高并发稳定性。`
+      ).join('\n\n')
+
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '订单支付幂等与防重设计',
+      content:
+        '## 支付回调防重 Token 机制\n支付回调通过 Redis SETNX 与唯一幂等键（IdempotencyKey）防止重复扣款和重复建单。\n\n' +
+        filler('支付网关')
+    })
+
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '日志采集与链路追踪',
+      content:
+        '## 采样去重策略\n日志采集端通过本地滑动窗口对重复心跳日志进行简单防重过滤，降低存储成本。\n\n' +
+        filler('可观测性')
+    })
+
+    const session = core.createSession({
+      title: '交易链路一面',
+      mountedKbIds: [kb.id]
+    })
+
+    // First turn establishes the topic: payment callback & idempotency
+    llmClient.nextChunks = [
+      '### 核心要点\n支付回调异步化 + 状态机流转。\n### 展开详述\n我们用 IdempotencyKey 保证订单支付状态一致。'
+    ]
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '讲一下你们订单支付回调的整体设计'
+    })
+
+    // Pronoun follow-up without naming "订单支付" or "IdempotencyKey"
+    clock.advanceMs(15_000)
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '刚才那个方案怎么防重？'
+    })
+
+    const followUpMessages = llmClient.streamRequests[1].messages
+    const followUpUserPrompt = String(followUpMessages[followUpMessages.length - 1].content)
+    expect(followUpUserPrompt).toContain('订单支付幂等与防重设计')
+    expect(followUpUserPrompt).toContain('IdempotencyKey')
+
+    core.close()
+  })
+
+  it('extracts, deduplicates, and persists hotwords for resume, knowledge base, and session via LLM', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'interview-assist.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-05T15:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-extract-hw'
+    })
+
+    const resume = core.createResume({
+      title: '资深后端简历',
+      content: '主导 Kubernetes、ClickHouse 与 gRPC 服务网格改造。'
+    })
+    const kb = core.createKnowledgeBase({ name: '中间件专题', description: '缓存与队列' })
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: 'Redis 集群',
+      content: '基于 Redis Cluster 与 Redisson Watchdog 实现分布式锁。'
+    })
+    const session = core.createSession({
+      title: '基础架构一面',
+      position: '基础架构工程师',
+      jd: '负责 TiDB、RocksDB 与 Raft 协议研发'
+    })
+    const emptySession = core.createSession({ title: '空白会话' })
+
+    // 1. Resume extraction with JSON array + case-insensitive dedup
+    llmClient.nextChunks = ['```json\n["Kubernetes", "ClickHouse", "kubernetes", "gRPC"]\n```']
+    const resumeResult = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
+    expect(resumeResult.hotwords).toEqual(['Kubernetes', 'ClickHouse', 'gRPC'])
+    expect(core.listResumes().find((r) => r.id === resume.id)?.hotwords).toEqual([
+      'Kubernetes',
+      'ClickHouse',
+      'gRPC'
+    ])
+
+    // 2. KnowledgeBase extraction with resilient fallback list parsing
+    llmClient.nextChunks = ['- Redis Cluster\n- Redisson\n- Watchdog, redisson']
+    const kbResult = await core.extractHotwords({ targetType: 'knowledgeBase', targetId: kb.id })
+    expect(kbResult.hotwords).toEqual(['Redis Cluster', 'Redisson', 'Watchdog'])
+    expect(core.listKnowledgeBases().find((item) => item.id === kb.id)?.hotwords).toEqual([
+      'Redis Cluster',
+      'Redisson',
+      'Watchdog'
+    ])
+
+    // 3. Session extraction
+    llmClient.nextChunks = ['["TiDB", "RocksDB", "Raft"]']
+    const sessionResult = await core.extractHotwords({ targetType: 'session', targetId: session.id })
+    expect(sessionResult.hotwords).toEqual(['TiDB', 'RocksDB', 'Raft'])
+    expect(core.getSessionDetail(session.id)?.session.hotwords).toEqual(['TiDB', 'RocksDB', 'Raft'])
+
+    // 4. Empty session job context rejects with clear Chinese hint
+    await expect(
+      core.extractHotwords({ targetType: 'session', targetId: emptySession.id })
+    ).rejects.toThrow(/请先填写岗位上下文或目标职位后再提取热词/)
 
     core.close()
   })

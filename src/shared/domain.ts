@@ -9,6 +9,14 @@ export type NavSection = z.infer<typeof NavSectionSchema>
 export const CaptureModeSchema = z.enum(['dual', 'mic'])
 export type CaptureMode = z.infer<typeof CaptureModeSchema>
 
+export const SingleMicSpeakerModeSchema = z.enum([
+  'voiceprint_only',
+  'ai_only',
+  'voiceprint_first',
+  'ai_first'
+])
+export type SingleMicSpeakerMode = z.infer<typeof SingleMicSpeakerModeSchema>
+
 export const SpeakerSchema = z.enum(['interviewer', 'me', 'unknown'])
 export type Speaker = z.infer<typeof SpeakerSchema>
 
@@ -31,7 +39,8 @@ export type InterviewSessionStatus = z.infer<typeof InterviewSessionStatusSchema
 export const QaTriggerTypeSchema = z.enum(['manual', 'keyword', 'silence', 'screenshot', 'text'])
 export type QaTriggerType = z.infer<typeof QaTriggerTypeSchema>
 
-export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 4000
+export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 12000
+export const KNOWLEDGE_PINNED_WARN_CHAR_LIMIT = 16000
 
 export const DocumentSourceTypeSchema = z.enum(['pdf', 'markdown', 'manual'])
 export type DocumentSourceType = z.infer<typeof DocumentSourceTypeSchema>
@@ -41,6 +50,7 @@ export interface Resume {
   title: string
   sourceType: DocumentSourceType
   content: string
+  hotwords: string[]
   createdAt: string
   updatedAt: string
 }
@@ -48,13 +58,15 @@ export interface Resume {
 export const CreateResumeInputSchema = z.object({
   title: z.string().optional(),
   content: z.string(),
-  sourceType: DocumentSourceTypeSchema.optional()
+  sourceType: DocumentSourceTypeSchema.optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type CreateResumeInput = z.infer<typeof CreateResumeInputSchema>
 
 export const UpdateResumeInputSchema = z.object({
   title: z.string().optional(),
-  content: z.string().optional()
+  content: z.string().optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type UpdateResumeInput = z.infer<typeof UpdateResumeInputSchema>
 
@@ -62,6 +74,7 @@ export interface KnowledgeBase {
   id: string
   name: string
   description: string
+  hotwords: string[]
   documentCount: number
   totalCharCount: number
   createdAt: string
@@ -70,13 +83,15 @@ export interface KnowledgeBase {
 
 export const CreateKnowledgeBaseInputSchema = z.object({
   name: z.string().trim().min(1, '请填写知识库名称'),
-  description: z.string().optional()
+  description: z.string().optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type CreateKnowledgeBaseInput = z.infer<typeof CreateKnowledgeBaseInputSchema>
 
 export const UpdateKnowledgeBaseInputSchema = z.object({
   name: z.string().trim().min(1, '知识库名称不能为空').optional(),
-  description: z.string().optional()
+  description: z.string().optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type UpdateKnowledgeBaseInput = z.infer<typeof UpdateKnowledgeBaseInputSchema>
 
@@ -87,6 +102,7 @@ export interface KnowledgeDocument {
   sourceType: DocumentSourceType
   content: string
   charCount: number
+  isPinned: boolean
   createdAt: string
   updatedAt: string
 }
@@ -95,13 +111,15 @@ export const CreateKnowledgeDocumentInputSchema = z.object({
   kbId: z.string().min(1),
   title: z.string().optional(),
   content: z.string(),
-  sourceType: DocumentSourceTypeSchema.optional()
+  sourceType: DocumentSourceTypeSchema.optional(),
+  isPinned: z.boolean().optional()
 })
 export type CreateKnowledgeDocumentInput = z.infer<typeof CreateKnowledgeDocumentInputSchema>
 
 export const UpdateKnowledgeDocumentInputSchema = z.object({
   title: z.string().optional(),
-  content: z.string().optional()
+  content: z.string().optional(),
+  isPinned: z.boolean().optional()
 })
 export type UpdateKnowledgeDocumentInput = z.infer<typeof UpdateKnowledgeDocumentInputSchema>
 
@@ -115,6 +133,7 @@ export interface InterviewSession extends JobContext {
   id: string
   resumeId: string | null
   mountedKbIds: string[]
+  hotwords: string[]
   status: InterviewSessionStatus
   captureMode: CaptureMode
   qaCount: number
@@ -128,8 +147,24 @@ const SessionFieldsInputSchema = z.object({
   jd: z.string().optional(),
   resumeId: z.string().nullable().optional(),
   mountedKbIds: z.array(z.string()).optional(),
+  hotwords: z.array(z.string()).optional(),
   captureMode: CaptureModeSchema.optional()
 })
+
+export const HotwordExtractTargetTypeSchema = z.enum(['resume', 'knowledgeBase', 'session'])
+export type HotwordExtractTargetType = z.infer<typeof HotwordExtractTargetTypeSchema>
+
+export const ExtractHotwordsInputSchema = z.object({
+  targetType: HotwordExtractTargetTypeSchema,
+  targetId: z.string().min(1)
+})
+export type ExtractHotwordsInput = z.infer<typeof ExtractHotwordsInputSchema>
+
+export interface ExtractHotwordsResult {
+  targetType: HotwordExtractTargetType
+  targetId: string
+  hotwords: string[]
+}
 
 export const CreateInterviewSessionInputSchema = SessionFieldsInputSchema.optional()
 export type CreateInterviewSessionInput = z.infer<typeof CreateInterviewSessionInputSchema>
@@ -209,21 +244,30 @@ export const DEFAULT_FLOATING_BOUNDS: FloatingWindowBounds = {
 export const ShortcutActionSchema = z.enum([
   'quickAnswer',
   'toggleFloating',
-  'screenshotQa'
+  'screenshotQa',
+  'prevQuestion',
+  'nextQuestion',
+  'toggleClickThrough'
 ])
 export type ShortcutAction = z.infer<typeof ShortcutActionSchema>
 
 export const GlobalShortcutsSchema = z.object({
   quickAnswer: z.string(),
   toggleFloating: z.string(),
-  screenshotQa: z.string()
+  screenshotQa: z.string(),
+  prevQuestion: z.string(),
+  nextQuestion: z.string(),
+  toggleClickThrough: z.string()
 })
 export type GlobalShortcuts = z.infer<typeof GlobalShortcutsSchema>
 
 export const DEFAULT_GLOBAL_SHORTCUTS: GlobalShortcuts = {
   quickAnswer: 'Alt+Q',
   toggleFloating: 'Alt+F',
-  screenshotQa: 'Alt+S'
+  screenshotQa: 'Alt+S',
+  prevQuestion: 'Alt+Left',
+  nextQuestion: 'Alt+Right',
+  toggleClickThrough: 'Alt+T'
 }
 
 export interface DesktopWindowState {
@@ -232,6 +276,7 @@ export interface DesktopWindowState {
   contentProtectionEnabled: boolean
   alwaysOnTop: boolean
   floatingOpacity: number
+  floatingClickThrough: boolean
   shortcutErrors: Partial<Record<ShortcutAction, string>>
 }
 
@@ -241,6 +286,7 @@ export const DEFAULT_DESKTOP_WINDOW_STATE: DesktopWindowState = {
   contentProtectionEnabled: true,
   alwaysOnTop: false,
   floatingOpacity: DEFAULT_FLOATING_OPACITY,
+  floatingClickThrough: false,
   shortcutErrors: {}
 }
 
@@ -270,6 +316,8 @@ export const AppSettingsSchema = z.object({
   contentProtectionEnabled: z.boolean(),
   alwaysOnTop: z.boolean(),
   floatingOpacity: z.number().min(MIN_FLOATING_OPACITY).max(MAX_FLOATING_OPACITY),
+  floatingClickThrough: z.boolean(),
+  floatingShowLiveTranscript: z.boolean(),
   floatingBounds: FloatingWindowBoundsSchema,
   shortcuts: GlobalShortcutsSchema,
   answerMode: AnswerModeSchema,
@@ -277,6 +325,7 @@ export const AppSettingsSchema = z.object({
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
   transcribeMyVoice: z.boolean(),
+  singleMicSpeakerMode: SingleMicSpeakerModeSchema,
   micDeviceId: z.string(),
   keywordTriggerEnabled: z.boolean(),
   silenceTriggerEnabled: z.boolean(),
@@ -287,7 +336,9 @@ export const AppSettingsSchema = z.object({
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>
 
-export const UpdateAppSettingsInputSchema = AppSettingsSchema.partial()
+export const UpdateAppSettingsInputSchema = AppSettingsSchema.partial().extend({
+  shortcuts: GlobalShortcutsSchema.partial().optional()
+})
 export type UpdateAppSettingsInput = z.infer<typeof UpdateAppSettingsInputSchema>
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -296,6 +347,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   contentProtectionEnabled: true,
   alwaysOnTop: false,
   floatingOpacity: DEFAULT_FLOATING_OPACITY,
+  floatingClickThrough: false,
+  floatingShowLiveTranscript: true,
   floatingBounds: { ...DEFAULT_FLOATING_BOUNDS },
   shortcuts: { ...DEFAULT_GLOBAL_SHORTCUTS },
   answerMode: 'standard',
@@ -303,6 +356,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   customStylePrompt: '',
   answerFontSize: 15,
   transcribeMyVoice: false,
+  singleMicSpeakerMode: 'voiceprint_only',
   micDeviceId: '',
   keywordTriggerEnabled: false,
   silenceTriggerEnabled: false,
@@ -442,6 +496,11 @@ export type QaStreamEvent =
       record: QaRecord
     }
   | {
+      type: 'aborted'
+      requestId: string
+      sessionId: string
+    }
+  | {
       type: 'error'
       requestId: string
       sessionId: string
@@ -547,6 +606,7 @@ export interface AudioCaptureStatus {
   captureMode: CaptureMode
   transcribeMyVoice: boolean
   connectedChannels: AudioChannel[]
+  reconnectingChannels?: AudioChannel[]
 }
 
 export const DEFAULT_AUDIO_CAPTURE_STATUS: AudioCaptureStatus = {
@@ -586,6 +646,25 @@ export type TranscriptStreamEvent =
   | {
       type: 'status'
       status: AudioCaptureStatus
+    }
+  | {
+      type: 'speakerUpdated'
+      sessionId: string
+      segmentIds: string[]
+      speaker: Speaker
+    }
+  | {
+      type: 'reconnecting'
+      sessionId: string
+      channel: AudioChannel
+      attempt: number
+      maxAttempts: number
+      reason?: string
+    }
+  | {
+      type: 'reconnected'
+      sessionId: string
+      channel: AudioChannel
     }
   | {
       type: 'error'

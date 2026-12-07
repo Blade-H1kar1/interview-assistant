@@ -2,12 +2,15 @@ import { KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT } from '@shared/domain'
 import type { SqliteDb } from './db'
 
 export const DIRECT_INJECTION_CHAR_LIMIT = KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
+const PINNED_DIRECT_INJECTION_CHAR_CAP = 32_000
 const TARGET_CHUNK_CHARS = 520
 const MAX_CHUNK_CHARS = 700
 const CHUNK_OVERLAP_CHARS = 80
 const BM25_TOP_K = 5
+const BM25_CANDIDATE_LIMIT = 24
 const BM25_CHAR_BUDGET = 3200
-const MAX_QUERY_TOKENS = 24
+const MAX_PRIMARY_QUERY_TOKENS = 24
+const MAX_CONTEXT_QUERY_TOKENS = 16
 
 const CJK_STOP_BIGRAMS = new Set([
   '请问',
@@ -24,17 +27,42 @@ const CJK_STOP_BIGRAMS = new Set([
   '可以',
   '这个',
   '那个',
+  '刚才',
   '说说',
   '聊聊',
-  '谈谈'
+  '谈谈',
+  '就是',
+  '然后',
+  '其实',
+  '里面',
+  '这边',
+  '那边'
 ])
 
-function extractAsciiTokens(normalized: string): string[] {
-  const matches = normalized.match(/[a-z0-9_+#.-]+/g)
-  if (!matches) return []
-  return matches
-    .map((token) => token.replace(/^[.-]+|[.-]+$/g, ''))
-    .filter((token) => token.length >= 2)
+function isAsciiToken(token: string): boolean {
+  return /^[a-z0-9_+#./-]+$/.test(token)
+}
+
+function extractAsciiTokens(text: string): string[] {
+  const rawMatches = text.match(/[A-Za-z0-9_+#./-]+/g)
+  if (!rawMatches) return []
+  const tokens: string[] = []
+  for (const raw of rawMatches) {
+    const cleaned = raw.replace(/^[./-]+|[./-]+$/g, '')
+    if (cleaned.length < 2) continue
+    const lower = cleaned.toLowerCase()
+    tokens.push(lower)
+
+    // Split camelCase / PascalCase and separator-joined identifiers so partial queries match
+    const splitParts = cleaned
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+      .split(/[-_./\s]+/)
+      .map((part) => part.toLowerCase())
+      .filter((part) => part.length >= 2 && part !== lower)
+    tokens.push(...splitParts)
+  }
+  return tokens
 }
 
 function extractCjkBigrams(normalized: string): string[] {
@@ -55,18 +83,53 @@ function extractCjkBigrams(normalized: string): string[] {
 
 export function tokenizeForFts(text: string): string {
   const normalized = text.toLowerCase()
-  return [...extractAsciiTokens(normalized), ...extractCjkBigrams(normalized)].join(' ')
+  return [...extractAsciiTokens(text), ...extractCjkBigrams(normalized)].join(' ')
 }
 
-export function buildFtsQuery(questionText: string): string | null {
-  const rawTokens = tokenizeForFts(questionText)
+function extractQueryTokens(text: string, limit: number): string[] {
+  const rawTokens = tokenizeForFts(text)
     .split(/\s+/)
     .filter((token) => token.length > 0 && !CJK_STOP_BIGRAMS.has(token))
 
-  const unique = Array.from(new Set(rawTokens)).slice(0, MAX_QUERY_TOKENS)
-  if (unique.length === 0) return null
+  return Array.from(new Set(rawTokens)).slice(0, limit)
+}
 
+function extractContextSupplementaryTokens(
+  recentContextTexts: string[],
+  primaryTokenSet: Set<string>
+): string[] {
+  if (recentContextTexts.length === 0) return []
+
+  const asciiTokens: string[] = []
+  const cjkTokens: string[] = []
+  const seen = new Set<string>(primaryTokenSet)
+
+  for (let i = recentContextTexts.length - 1; i >= 0; i -= 1) {
+    const text = recentContextTexts[i]?.trim()
+    if (!text) continue
+    for (const token of extractAsciiTokens(text)) {
+      if (seen.has(token)) continue
+      seen.add(token)
+      asciiTokens.push(token)
+    }
+    for (const token of extractCjkBigrams(text.toLowerCase())) {
+      if (token.length < 2 || CJK_STOP_BIGRAMS.has(token) || seen.has(token)) continue
+      seen.add(token)
+      cjkTokens.push(token)
+    }
+  }
+
+  return [...asciiTokens, ...cjkTokens].slice(0, MAX_CONTEXT_QUERY_TOKENS)
+}
+
+function buildFtsMatchClause(tokens: string[]): string | null {
+  const unique = Array.from(new Set(tokens.filter(Boolean)))
+  if (unique.length === 0) return null
   return unique.map((token) => `"${token.replace(/"/g, '""')}"`).join(' OR ')
+}
+
+export function buildFtsQuery(questionText: string): string | null {
+  return buildFtsMatchClause(extractQueryTokens(questionText, MAX_PRIMARY_QUERY_TOKENS))
 }
 
 function splitLongText(text: string, headingPrefix: string): string[] {
@@ -202,108 +265,252 @@ export function replaceDocumentChunks(params: {
   })
 }
 
+export interface RetrieveKnowledgeOptions {
+  excludeDocIds?: string[]
+  recentContextTexts?: string[]
+}
+
 export interface RetrievedKnowledgeContext {
-  contextBlocks: string[]
+  directBlocks: string[]
+  retrievedBlocks: string[]
   sourceBadges: string[]
-  mode: 'none' | 'direct' | 'bm25'
+  mode: 'none' | 'direct' | 'bm25' | 'hybrid'
 }
 
 interface MountedDocRow {
+  doc_id: string
   kb_id: string
   kb_name: string
   doc_title: string
   content: string
   char_count: number
+  is_pinned: number
 }
 
 interface Bm25HitRow {
+  doc_id: string
   kb_id: string
   kb_name: string
   doc_title: string
   content: string
+  bm25_score: number
+}
+
+function extractMarkdownHeadings(content: string): string[] {
+  const headings: string[] = []
+  const regex = /^#{1,3}\s+(.+)$/gm
+  let match: RegExpExecArray | null = regex.exec(content)
+  while (match !== null) {
+    headings.push(match[1].trim())
+    match = regex.exec(content)
+  }
+  return headings
+}
+
+function scoreBm25Candidate(params: {
+  hit: Bm25HitRow
+  primaryTokens: string[]
+  contextTokens: string[]
+}): number {
+  const { hit, primaryTokens, contextTokens } = params
+  const headings = extractMarkdownHeadings(hit.content)
+  const titleHeadingTokens = new Set(
+    tokenizeForFts(`${hit.doc_title}\n${headings.join('\n')}`)
+      .split(/\s+/)
+      .filter(Boolean)
+  )
+  const bodyTokens = new Set(tokenizeForFts(hit.content).split(/\s+/).filter(Boolean))
+
+  let score = Math.max(0, -Number(hit.bm25_score || 0)) * 0.5
+  let matchedPrimary = false
+  let matchedContext = false
+
+  for (const token of primaryTokens) {
+    const asciiBonus = isAsciiToken(token) ? 0.5 : 0
+    if (bodyTokens.has(token)) {
+      score += 1.5 + asciiBonus
+      matchedPrimary = true
+    }
+    if (titleHeadingTokens.has(token)) {
+      score += 2.5
+      matchedPrimary = true
+    }
+  }
+
+  for (const token of contextTokens) {
+    const asciiBonus = isAsciiToken(token) ? 0.4 : 0
+    if (bodyTokens.has(token)) {
+      score += 0.6 + asciiBonus
+      matchedContext = true
+    }
+    if (titleHeadingTokens.has(token)) {
+      score += 1.2
+      matchedContext = true
+    }
+  }
+
+  if (matchedPrimary && matchedContext) {
+    score += 1.5
+  }
+
+  return score
 }
 
 export function retrieveKnowledgeContext(
   db: SqliteDb,
   mountedKbIds: string[],
-  questionText: string
+  questionText: string,
+  options: RetrieveKnowledgeOptions = {}
 ): RetrievedKnowledgeContext {
   const uniqueKbIds = Array.from(new Set(mountedKbIds.filter(Boolean)))
   if (uniqueKbIds.length === 0) {
-    return { contextBlocks: [], sourceBadges: [], mode: 'none' }
+    return { directBlocks: [], retrievedBlocks: [], sourceBadges: [], mode: 'none' }
   }
 
   const placeholders = uniqueKbIds.map(() => '?').join(', ')
   const docs = db
     .prepare(
-      `SELECT d.kb_id, kb.name AS kb_name, d.title AS doc_title, d.content, d.char_count
+      `SELECT d.id AS doc_id, d.kb_id, kb.name AS kb_name, d.title AS doc_title,
+              d.content, d.char_count, d.is_pinned
        FROM knowledge_documents d
        INNER JOIN knowledge_bases kb ON kb.id = d.kb_id
        WHERE d.kb_id IN (${placeholders})
-       ORDER BY kb.updated_at DESC, d.updated_at DESC`
+       ORDER BY d.is_pinned DESC, kb.updated_at DESC, d.updated_at DESC`
     )
     .all(...uniqueKbIds) as unknown as MountedDocRow[]
 
   const nonEmptyDocs = docs.filter((doc) => doc.content.trim().length > 0)
   if (nonEmptyDocs.length === 0) {
-    return { contextBlocks: [], sourceBadges: [], mode: 'none' }
+    return { directBlocks: [], retrievedBlocks: [], sourceBadges: [], mode: 'none' }
   }
 
   const totalCharCount = nonEmptyDocs.reduce((sum, doc) => sum + doc.char_count, 0)
   if (totalCharCount <= DIRECT_INJECTION_CHAR_LIMIT) {
     const kbNames = new Set<string>()
-    const contextBlocks = nonEmptyDocs.map((doc) => {
+    const directBlocks = nonEmptyDocs.map((doc) => {
       kbNames.add(doc.kb_name)
       return `【知识库：${doc.kb_name} / ${doc.doc_title}】\n${doc.content.trim()}`
     })
     return {
-      contextBlocks,
+      directBlocks,
+      retrievedBlocks: [],
       sourceBadges: Array.from(kbNames).map((name) => `知识库：${name}`),
       mode: 'direct'
     }
   }
 
-  const ftsQuery = buildFtsQuery(questionText)
-  if (!ftsQuery) {
-    return { contextBlocks: [], sourceBadges: [], mode: 'bm25' }
+  // Total mounted chars exceed DIRECT_INJECTION_CHAR_LIMIT:
+  // Always direct-inject pinned documents into system prompt, and run BM25 on the remaining docs.
+  const directBlocks: string[] = []
+  const directDocIds = new Set<string>()
+  const usedKbNames = new Set<string>()
+  let pinnedUsedChars = 0
+
+  for (const doc of nonEmptyDocs) {
+    if (doc.is_pinned !== 1) continue
+    const trimmed = doc.content.trim()
+    if (pinnedUsedChars > 0 && pinnedUsedChars + trimmed.length > PINNED_DIRECT_INJECTION_CHAR_CAP) {
+      break
+    }
+    directDocIds.add(doc.doc_id)
+    usedKbNames.add(doc.kb_name)
+    pinnedUsedChars += trimmed.length
+    directBlocks.push(`【知识库：${doc.kb_name} / ${doc.doc_title}（置顶）】\n${trimmed}`)
   }
 
-  const hits = db
+  const excludedDocIds = Array.from(
+    new Set([
+      ...directDocIds,
+      ...(options.excludeDocIds ?? []).map((id) => id.trim()).filter(Boolean)
+    ])
+  )
+
+  const hasSearchableDocs = nonEmptyDocs.some((doc) => !excludedDocIds.includes(doc.doc_id))
+  if (!hasSearchableDocs) {
+    return {
+      directBlocks,
+      retrievedBlocks: [],
+      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      mode: directBlocks.length > 0 ? 'direct' : 'none'
+    }
+  }
+
+  const primaryTokens = extractQueryTokens(questionText, MAX_PRIMARY_QUERY_TOKENS)
+  const contextTokens = extractContextSupplementaryTokens(
+    options.recentContextTexts ?? [],
+    new Set(primaryTokens)
+  )
+  const ftsQuery = buildFtsMatchClause([...primaryTokens, ...contextTokens])
+  if (!ftsQuery) {
+    return {
+      directBlocks,
+      retrievedBlocks: [],
+      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
+    }
+  }
+
+  const excludeClause =
+    excludedDocIds.length > 0
+      ? `AND fts.doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
+      : ''
+
+  const candidates = db
     .prepare(
-      `SELECT c.kb_id, kb.name AS kb_name, d.title AS doc_title, c.content
+      `SELECT c.doc_id, c.kb_id, kb.name AS kb_name, d.title AS doc_title, c.content,
+              bm25(knowledge_chunks_fts) AS bm25_score
        FROM knowledge_chunks_fts fts
        INNER JOIN knowledge_chunks c ON c.id = fts.chunk_id
        INNER JOIN knowledge_documents d ON d.id = c.doc_id
        INNER JOIN knowledge_bases kb ON kb.id = c.kb_id
        WHERE fts.kb_id IN (${placeholders})
+         ${excludeClause}
          AND knowledge_chunks_fts MATCH ?
        ORDER BY bm25(knowledge_chunks_fts) ASC
        LIMIT ?`
     )
-    .all(...uniqueKbIds, ftsQuery, BM25_TOP_K) as unknown as Bm25HitRow[]
+    .all(
+      ...uniqueKbIds,
+      ...excludedDocIds,
+      ftsQuery,
+      BM25_CANDIDATE_LIMIT
+    ) as unknown as Bm25HitRow[]
 
-  if (hits.length === 0) {
-    return { contextBlocks: [], sourceBadges: [], mode: 'bm25' }
+  if (candidates.length === 0) {
+    return {
+      directBlocks,
+      retrievedBlocks: [],
+      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
+    }
   }
 
-  const contextBlocks: string[] = []
-  const hitKbNames = new Set<string>()
+  const ranked = candidates
+    .map((hit) => ({
+      hit,
+      score: scoreBm25Candidate({ hit, primaryTokens, contextTokens })
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, BM25_TOP_K)
+
+  const retrievedBlocks: string[] = []
   let usedChars = 0
 
-  for (const hit of hits) {
+  for (const { hit } of ranked) {
     const snippet = hit.content.trim()
     if (!snippet) continue
     if (usedChars > 0 && usedChars + snippet.length > BM25_CHAR_BUDGET) {
       break
     }
     usedChars += snippet.length
-    hitKbNames.add(hit.kb_name)
-    contextBlocks.push(`【知识库：${hit.kb_name} / ${hit.doc_title}】\n${snippet}`)
+    usedKbNames.add(hit.kb_name)
+    retrievedBlocks.push(`【知识库：${hit.kb_name} / ${hit.doc_title}】\n${snippet}`)
   }
 
   return {
-    contextBlocks,
-    sourceBadges: Array.from(hitKbNames).map((name) => `知识库：${name}`),
-    mode: 'bm25'
+    directBlocks,
+    retrievedBlocks,
+    sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+    mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
   }
 }

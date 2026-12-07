@@ -13,6 +13,8 @@ import type {
   DesktopWindowState,
   ExportSessionMarkdownInput,
   ExportSessionMarkdownResult,
+  ExtractHotwordsInput,
+  ExtractHotwordsResult,
   InterviewSession,
   InterviewSessionDetail,
   KnowledgeBase,
@@ -44,6 +46,7 @@ export const IPC_CHANNELS = {
   DESKTOP_GET_STATE: 'desktop:getState',
   DESKTOP_SET_WINDOW_MODE: 'desktop:setWindowMode',
   DESKTOP_SET_ACTIVE_SESSION: 'desktop:setActiveSession',
+  DESKTOP_SET_FLOATING_CLICK_THROUGH: 'desktop:setFloatingClickThrough',
   DESKTOP_TRIGGER_SCREENSHOT_QA: 'desktop:triggerScreenshotQa',
   DESKTOP_RESIZE_FLOATING_HEIGHT: 'desktop:resizeFloatingHeight',
   DESKTOP_EVENT: 'desktop:event',
@@ -88,6 +91,7 @@ export const IPC_CHANNELS = {
   KB_DOCS_IMPORT_FILE: 'kbDocs:importFile',
   KB_DOCS_UPDATE: 'kbDocs:update',
   KB_DOCS_DELETE: 'kbDocs:delete',
+  HOTWORDS_EXTRACT: 'hotwords:extract',
   DIALOG_PICK_VOICEPRINT_MODEL_FILE: 'dialog:pickVoiceprintModelFile',
   VOICEPRINT_GET_PROFILE: 'voiceprint:getProfile',
   VOICEPRINT_ENROLL: 'voiceprint:enroll',
@@ -107,6 +111,7 @@ export interface InterviewAssistApi {
   getDesktopWindowState(): Promise<DesktopWindowState>
   setWindowMode(mode: WindowMode, sessionId?: string): Promise<DesktopWindowState>
   setActiveSession(sessionId: string | null): Promise<DesktopWindowState>
+  setFloatingClickThrough(enabled: boolean): Promise<DesktopWindowState>
   triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
   resizeFloatingHeight(height: number): void
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
@@ -151,6 +156,7 @@ export interface InterviewAssistApi {
   importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): Promise<KnowledgeDocument>
   deleteKnowledgeDocument(id: string): Promise<void>
+  extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult>
   pickVoiceprintModelFile(): Promise<string | null>
   getVoiceprintProfile(): Promise<VoiceprintProfileSummary>
   enrollVoiceprint(

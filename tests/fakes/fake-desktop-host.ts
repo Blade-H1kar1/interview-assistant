@@ -21,6 +21,7 @@ export class FakeDesktopHost implements DesktopHostPort {
   public windowHidden = false
   public visibilityLog: string[] = []
   public floatingOpacity: number | null = null
+  public floatingIgnoreMouseEvents: boolean | null = null
   public floatingBounds: FloatingWindowBounds | null = null
   public registeredShortcuts: Partial<Record<ShortcutAction, string>> = {}
   public unregisterCount = 0
@@ -73,6 +74,10 @@ export class FakeDesktopHost implements DesktopHostPort {
 
   setFloatingOpacity(opacity: number): void {
     this.floatingOpacity = opacity
+  }
+
+  setFloatingIgnoreMouseEvents(enabled: boolean): void {
+    this.floatingIgnoreMouseEvents = enabled
   }
 
   setFloatingBounds(bounds: FloatingWindowBounds): void {

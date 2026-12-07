@@ -18,6 +18,7 @@ export interface FakeOpenedStream {
 export class FakeAsrProvider implements AsrProviderPort {
   readonly openedStreams: FakeOpenedStream[] = []
   readonly testRequests: AsrResolvedConfig[] = []
+  readonly openStreamErrors: Error[] = []
   nextTestResult: AsrConnectionTestResult = {
     ok: true,
     message: '连通测试成功（Fake）',
@@ -29,6 +30,9 @@ export class FakeAsrProvider implements AsrProviderPort {
     channel: AudioChannel,
     callbacks: AsrStreamCallbacks
   ): Promise<AsrStreamSession> {
+    if (this.openStreamErrors.length > 0) {
+      throw this.openStreamErrors.shift()!
+    }
     const record: FakeOpenedStream = {
       channel,
       config,
@@ -69,5 +73,14 @@ export class FakeAsrProvider implements AsrProviderPort {
       throw new Error(`No active fake ASR stream for channel: ${channel}`)
     }
     stream.callbacks.onTranscript(event)
+  }
+
+  simulateUnexpectedClose(channel: AudioChannel, reason = 'code=1006'): void {
+    const stream = this.getActiveStream(channel)
+    if (!stream) {
+      throw new Error(`No active fake ASR stream for channel: ${channel}`)
+    }
+    stream.stopped = true
+    stream.callbacks.onClose?.(reason)
   }
 }

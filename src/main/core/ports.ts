@@ -38,6 +38,7 @@ export interface DesktopHostPort {
   setWindowMode?(mode: WindowMode): void
   setWindowHidden?(hidden: boolean): void
   setFloatingOpacity?(opacity: number): void
+  setFloatingIgnoreMouseEvents?(enabled: boolean): void
   setFloatingBounds?(bounds: FloatingWindowBounds): void
   onFloatingBoundsChanged?(listener: (bounds: FloatingWindowBounds) => void): () => void
   registerGlobalShortcuts?(
@@ -129,6 +130,7 @@ export interface AsrStreamSession {
 export interface AsrStreamCallbacks {
   onTranscript: (event: AsrTranscriptCallbackEvent) => void
   onError: (message: string) => void
+  onClose?: (reason?: string) => void
 }
 
 export interface AsrProviderPort {

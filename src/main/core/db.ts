@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import type { Speaker } from '@shared/domain'
 
 export interface SqliteStatement {
   run(...params: unknown[]): unknown
@@ -51,6 +52,7 @@ export function openDatabase(dbPath: string): SqliteDb {
       jd TEXT NOT NULL DEFAULT '',
       resume_id TEXT,
       mounted_kb_ids_json TEXT NOT NULL DEFAULT '[]',
+      hotwords_json TEXT NOT NULL DEFAULT '[]',
       status TEXT NOT NULL DEFAULT 'active',
       capture_mode TEXT NOT NULL DEFAULT 'dual',
       created_at TEXT NOT NULL,
@@ -90,6 +92,7 @@ export function openDatabase(dbPath: string): SqliteDb {
       title TEXT NOT NULL,
       source_type TEXT NOT NULL DEFAULT 'manual',
       content TEXT NOT NULL DEFAULT '',
+      hotwords_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -98,6 +101,7 @@ export function openDatabase(dbPath: string): SqliteDb {
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
+      hotwords_json TEXT NOT NULL DEFAULT '[]',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -109,6 +113,7 @@ export function openDatabase(dbPath: string): SqliteDb {
       source_type TEXT NOT NULL DEFAULT 'manual',
       content TEXT NOT NULL DEFAULT '',
       char_count INTEGER NOT NULL DEFAULT 0,
+      is_pinned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
@@ -141,10 +146,42 @@ export function openDatabase(dbPath: string): SqliteDb {
     );
   `)
 
-  const qaColumns = db.prepare('PRAGMA table_info(qa_records)').all() as Array<{ name?: string }>
-  if (!qaColumns.some((col) => col.name === 'quality_tier')) {
-    db.exec('ALTER TABLE qa_records ADD COLUMN quality_tier TEXT')
-  }
+  ensureColumn(db, 'qa_records', 'quality_tier', 'TEXT')
+  ensureColumn(db, 'knowledge_documents', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0')
+  ensureColumn(db, 'resumes', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
+  ensureColumn(db, 'knowledge_bases', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
+  ensureColumn(db, 'interview_sessions', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
 
   return db
+}
+
+export function ensureColumn(
+  db: SqliteDb,
+  table: string,
+  column: string,
+  definition: string
+): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>
+  if (!columns.some((col) => col.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+  }
+}
+
+export function updateTranscriptSegmentsSpeaker(
+  db: SqliteDb,
+  sessionId: string,
+  segmentIds: string[],
+  speaker: Speaker
+): number {
+  const ids = Array.from(new Set(segmentIds.map((id) => id.trim()).filter(Boolean)))
+  if (ids.length === 0) return 0
+  const placeholders = ids.map(() => '?').join(', ')
+  const result = db
+    .prepare(
+      `UPDATE transcript_segments
+       SET speaker = ?
+       WHERE session_id = ? AND id IN (${placeholders})`
+    )
+    .run(speaker, sessionId, ...ids) as { changes?: number } | undefined
+  return Number(result?.changes ?? 0)
 }

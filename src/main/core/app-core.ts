@@ -15,6 +15,7 @@ import {
   DEFAULT_TENCENT_ENGINE_MODEL,
   DEFAULT_UI_FONT_SCALE,
   ExportSessionMarkdownInputSchema,
+  ExtractHotwordsInputSchema,
   FloatingWindowBoundsSchema,
   MAX_SILENCE_TIMEOUT_MS,
   MAX_UI_FONT_SCALE,
@@ -48,6 +49,8 @@ import {
   type DocumentSourceType,
   type ExportSessionMarkdownInput,
   type ExportSessionMarkdownResult,
+  type ExtractHotwordsInput,
+  type ExtractHotwordsResult,
   type FloatingWindowBounds,
   type GlobalShortcuts,
   type InterviewSession,
@@ -62,6 +65,7 @@ import {
   type QaTriggerType,
   type Resume,
   type ShortcutAction,
+  type SingleMicSpeakerMode,
   type Speaker,
   type StreamingQaSnapshot,
   type TranscriptSegment,
@@ -80,7 +84,7 @@ import {
   type WindowMode
 } from '@shared/domain'
 import { AsrSessionManager } from './asr-session-manager'
-import { openDatabase, type SqliteDb } from './db'
+import { openDatabase, updateTranscriptSegmentsSpeaker, type SqliteDb } from './db'
 import {
   cleanupSessionAttachments,
   deleteSessionImageFile,
@@ -101,9 +105,12 @@ import {
   buildQaMessages,
   maskApiKey,
   SKIP_GATE_TOKEN,
-  splitTwoSectionAnswer
+  SKIP_INTERVIEWER_TOKEN,
+  SKIP_ME_TOKEN,
+  splitTwoSectionAnswer,
+  type SkipGateMode
 } from './prompt-builder'
-import { TriggerEngine } from './trigger-engine'
+import { selectSegmentIdsToUpdate, TriggerEngine } from './trigger-engine'
 import { VoiceprintService } from './voiceprint-service'
 
 export interface CreateApplicationCoreOptions {
@@ -119,6 +126,7 @@ export interface ApplicationCore {
   getDesktopWindowState(): DesktopWindowState
   setWindowMode(mode: WindowMode, sessionId?: string): DesktopWindowState
   setActiveSession(sessionId: string | null): DesktopWindowState
+  setFloatingClickThrough(enabled: boolean): DesktopWindowState
   triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null>
   readQaImageDataUrl(imagePath: string): string | null
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
@@ -162,6 +170,7 @@ export interface ApplicationCore {
   importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
   deleteKnowledgeDocument(id: string): void
+  extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult>
   getVoiceprintProfile(): VoiceprintProfileSummary
   enrollVoiceprint(
     pcmData: Uint8Array | Buffer,
@@ -187,6 +196,10 @@ const ASR_TENCENT_SECRET_KEY = 'asr_tencent_secret_key_enc'
 const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
 const DEFAULT_SCREENSHOT_QUESTION_TEXT = '请结合截图内容解答这道面试题'
 const DEFAULT_IMAGE_QUESTION_TEXT = '请结合图片内容解答这道面试题'
+const RECENT_TRANSCRIPT_WINDOW_MS = 180_000
+const CONTINUATION_MERGE_WINDOW_MS = 10_000
+const MAX_EXTRACTED_HOTWORDS = 80
+const MAX_HOTWORD_SOURCE_CHARS = 12_000
 
 const SYSTEM_CLOCK: Clock = {
   now: () => new Date()
@@ -221,6 +234,7 @@ interface SessionRow {
   jd: string
   resume_id: string | null
   mounted_kb_ids_json: string
+  hotwords_json: string
   status: InterviewSessionStatus
   capture_mode: CaptureMode
   qa_count?: number
@@ -258,6 +272,7 @@ interface ResumeRow {
   title: string
   source_type: DocumentSourceType
   content: string
+  hotwords_json: string
   created_at: string
   updated_at: string
 }
@@ -266,6 +281,7 @@ interface KnowledgeBaseRow {
   id: string
   name: string
   description: string
+  hotwords_json: string
   document_count: number
   total_char_count: number
   created_at: string
@@ -279,6 +295,7 @@ interface KnowledgeDocumentRow {
   source_type: DocumentSourceType
   content: string
   char_count: number
+  is_pinned: number
   created_at: string
   updated_at: string
 }
@@ -319,6 +336,7 @@ function mapSessionRow(row: SessionRow): InterviewSession {
     jd: row.jd,
     resumeId: row.resume_id,
     mountedKbIds: parseJsonStringArray(row.mounted_kb_ids_json),
+    hotwords: parseJsonStringArray(row.hotwords_json),
     status: row.status,
     captureMode: row.capture_mode,
     qaCount: Number(row.qa_count ?? 0),
@@ -362,6 +380,7 @@ function mapResumeRow(row: ResumeRow): Resume {
     title: row.title,
     sourceType: row.source_type,
     content: row.content,
+    hotwords: parseJsonStringArray(row.hotwords_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -372,6 +391,7 @@ function mapKnowledgeBaseRow(row: KnowledgeBaseRow): KnowledgeBase {
     id: row.id,
     name: row.name,
     description: row.description,
+    hotwords: parseJsonStringArray(row.hotwords_json),
     documentCount: Number(row.document_count ?? 0),
     totalCharCount: Number(row.total_char_count ?? 0),
     createdAt: row.created_at,
@@ -387,6 +407,7 @@ function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
     sourceType: row.source_type,
     content: row.content,
     charCount: Number(row.char_count ?? 0),
+    isPinned: row.is_pinned === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -394,19 +415,51 @@ function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
 
 interface SkipGateStreamController {
   readonly skipped: boolean
+  readonly skippedSpeaker: Speaker | null
   pushDelta(delta: string): void
   finalize(streamedResult: string): string | null
 }
 
+const SKIP_CONTROL_TOKENS: ReadonlyArray<{ token: string; speaker: Speaker | null }> = [
+  { token: SKIP_INTERVIEWER_TOKEN, speaker: 'interviewer' },
+  { token: SKIP_ME_TOKEN, speaker: 'me' },
+  { token: SKIP_GATE_TOKEN, speaker: null }
+]
+
+const MAX_SKIP_PREFIX_BUFFER_CHARS = SKIP_INTERVIEWER_TOKEN.length
+
+function matchSkipControlToken(upperText: string): { matched: true; speaker: Speaker | null } | null {
+  for (const entry of SKIP_CONTROL_TOKENS) {
+    if (upperText.startsWith(entry.token)) {
+      return { matched: true, speaker: entry.speaker }
+    }
+  }
+  return null
+}
+
+function isPotentialSkipTokenPrefix(upperText: string, rawLength: number): boolean {
+  if (upperText.length === 0) {
+    return rawLength < MAX_SKIP_PREFIX_BUFFER_CHARS
+  }
+  if (upperText.length >= MAX_SKIP_PREFIX_BUFFER_CHARS) {
+    return false
+  }
+  return SKIP_CONTROL_TOKENS.some(({ token }) => token.startsWith(upperText))
+}
+
 function createSkipGateStreamController(params: {
   enableSkipGate: boolean
+  attributionOnly?: boolean
   abortController: AbortController
+  onPass?: () => void
   onStart: () => void
   onDelta: (delta: string, rawAnswer: string) => void
 }): SkipGateStreamController {
   let state: 'buffering' | 'passing' | 'skipped' = params.enableSkipGate ? 'buffering' : 'passing'
+  let skippedSpeaker: Speaker | null = null
   let buffer = ''
   let rawAnswer = ''
+  const attributionOnly = Boolean(params.attributionOnly)
 
   if (state === 'passing') {
     params.onStart()
@@ -417,22 +470,34 @@ function createSkipGateStreamController(params: {
       return state === 'skipped'
     },
 
+    get skippedSpeaker(): Speaker | null {
+      return skippedSpeaker
+    },
+
     pushDelta(delta: string): void {
       if (state === 'skipped') return
 
       if (state === 'buffering') {
         buffer += delta
         const upper = buffer.trimStart().toUpperCase()
-        if (upper.startsWith(SKIP_GATE_TOKEN)) {
+        const matched = matchSkipControlToken(upper)
+        if (matched) {
+          state = 'skipped'
+          skippedSpeaker = matched.speaker
+          params.abortController.abort()
+          return
+        }
+        if (isPotentialSkipTokenPrefix(upper, buffer.length)) {
+          return
+        }
+        if (attributionOnly) {
           state = 'skipped'
           params.abortController.abort()
           return
         }
-        if (upper.length < SKIP_GATE_TOKEN.length && SKIP_GATE_TOKEN.startsWith(upper)) {
-          return
-        }
         state = 'passing'
         rawAnswer = buffer
+        params.onPass?.()
         params.onStart()
         params.onDelta(buffer, rawAnswer)
         return
@@ -447,11 +512,23 @@ function createSkipGateStreamController(params: {
 
       if (state === 'buffering') {
         const candidate = (buffer || streamedResult).trim()
-        if (!candidate || candidate.toUpperCase().startsWith(SKIP_GATE_TOKEN)) {
+        if (!candidate) {
           state = 'skipped'
           return null
         }
+        const matched = matchSkipControlToken(candidate.toUpperCase())
+        if (matched) {
+          state = 'skipped'
+          skippedSpeaker = matched.speaker
+          return null
+        }
+        if (attributionOnly) {
+          state = 'skipped'
+          return null
+        }
+        state = 'passing'
         rawAnswer = buffer || streamedResult
+        params.onPass?.()
         params.onStart()
         params.onDelta(rawAnswer, rawAnswer)
         return rawAnswer
@@ -476,6 +553,62 @@ function normalizeTriggerPhrases(phrases: string[]): string[] {
   return result
 }
 
+function normalizeHotwordList(list: string[] | undefined, cap?: number): string[] {
+  if (!list) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of list) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+    if (cap !== undefined && result.length >= cap) break
+  }
+  return result
+}
+
+function cleanHotwordCandidate(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^[-*•\d.)、\s]+/, '')
+    .replace(/^["'`「『【（(]+|["'`」』】）)]+$/g, '')
+    .trim()
+  if (!cleaned || cleaned.length > 40) return ''
+  if (/^[\p{P}\p{S}\s]+$/u.test(cleaned)) return ''
+  return cleaned
+}
+
+function parseExtractedHotwords(rawText: string): string[] {
+  const trimmed = rawText.trim()
+  if (!trimmed) return []
+
+  const jsonMatch = trimmed.match(/\[[\s\S]*\]/)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0])
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map(cleanHotwordCandidate)
+          .filter(Boolean)
+        return normalizeHotwordList(cleaned, MAX_EXTRACTED_HOTWORDS)
+      }
+    } catch {
+      // Fall through to resilient line/delimiter parser
+    }
+  }
+
+  const withoutFences = trimmed.replace(/```[a-zA-Z]*\n?/g, '').replace(/```/g, '')
+  const pieces = withoutFences
+    .split(/[\r\n,，、;；]+/)
+    .map(cleanHotwordCandidate)
+    .filter(Boolean)
+
+  return normalizeHotwordList(pieces, MAX_EXTRACTED_HOTWORDS)
+}
+
 function normalizeIdList(ids: string[] | undefined): string[] {
   if (!ids) return []
   return Array.from(new Set(ids.map((id) => id.trim()).filter(Boolean)))
@@ -485,7 +618,10 @@ function normalizeAndValidateShortcuts(shortcuts: GlobalShortcuts): GlobalShortc
   const normalized: GlobalShortcuts = {
     quickAnswer: shortcuts.quickAnswer.trim(),
     toggleFloating: shortcuts.toggleFloating.trim(),
-    screenshotQa: shortcuts.screenshotQa.trim()
+    screenshotQa: shortcuts.screenshotQa.trim(),
+    prevQuestion: shortcuts.prevQuestion.trim(),
+    nextQuestion: shortcuts.nextQuestion.trim(),
+    toggleClickThrough: shortcuts.toggleClickThrough.trim()
   }
   const seen = new Set<string>()
   for (const value of Object.values(normalized)) {
@@ -514,9 +650,22 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     clock,
     generateId
   })
+  interface ActiveQaExecution {
+    generation: number
+    requestId: string
+    sessionId: string
+    triggerType: QaTriggerType
+    abortController: AbortController
+    segmentIds: string[]
+    questionText: string
+    startedAtMs: number
+    attributionOnly: boolean
+  }
+
   const qaListeners = new Set<(event: QaStreamEvent) => void>()
   const desktopListeners = new Set<(event: DesktopEvent) => void>()
-  let qaInFlightCount = 0
+  let qaGeneration = 0
+  let activeQaExecution: ActiveQaExecution | null = null
   let screenshotCaptureInFlight = false
   let activeQaStream: StreamingQaSnapshot | null = null
   let windowMode: WindowMode = 'main'
@@ -551,7 +700,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           detailedAnswer: event.detailedAnswer
         }
       }
-    } else if (event.type === 'done' || event.type === 'error') {
+    } else if (event.type === 'done' || event.type === 'error' || event.type === 'aborted') {
       if (activeQaStream && activeQaStream.requestId === event.requestId) {
         activeQaStream = null
       }
@@ -640,7 +789,19 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           screenshotQa:
             typeof parsedShortcuts.screenshotQa === 'string'
               ? parsedShortcuts.screenshotQa
-              : DEFAULT_GLOBAL_SHORTCUTS.screenshotQa
+              : DEFAULT_GLOBAL_SHORTCUTS.screenshotQa,
+          prevQuestion:
+            typeof parsedShortcuts.prevQuestion === 'string'
+              ? parsedShortcuts.prevQuestion
+              : DEFAULT_GLOBAL_SHORTCUTS.prevQuestion,
+          nextQuestion:
+            typeof parsedShortcuts.nextQuestion === 'string'
+              ? parsedShortcuts.nextQuestion
+              : DEFAULT_GLOBAL_SHORTCUTS.nextQuestion,
+          toggleClickThrough:
+            typeof parsedShortcuts.toggleClickThrough === 'string'
+              ? parsedShortcuts.toggleClickThrough
+              : DEFAULT_GLOBAL_SHORTCUTS.toggleClickThrough
         }
       }
       const result = AppSettingsSchema.safeParse(merged)
@@ -657,6 +818,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       contentProtectionEnabled: settings.contentProtectionEnabled,
       alwaysOnTop: settings.alwaysOnTop,
       floatingOpacity: settings.floatingOpacity,
+      floatingClickThrough: settings.floatingClickThrough,
       shortcutErrors: { ...shortcutErrors }
     }
   }
@@ -665,6 +827,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     desktopHost.setContentProtection(settings.contentProtectionEnabled)
     desktopHost.setAlwaysOnTop(settings.alwaysOnTop)
     desktopHost.setFloatingOpacity?.(settings.floatingOpacity)
+    desktopHost.setFloatingIgnoreMouseEvents?.(settings.floatingClickThrough)
     if (includeFloatingBounds) {
       desktopHost.setFloatingBounds?.(settings.floatingBounds)
     }
@@ -715,8 +878,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   }
 
   function normalizeHotwords(list: string[] | undefined): string[] {
-    if (!list) return []
-    return Array.from(new Set(list.map((w) => w.trim()).filter(Boolean)))
+    return normalizeHotwordList(list)
   }
 
   function readAsrMeta(): StoredAsrMeta {
@@ -853,10 +1015,47 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
   }
 
-  const asrSessionManager = new AsrSessionManager({
+  let captureTargetSessionId: string | null = null
+
+  function resolveSessionHotwords(sessionId: string): string[] {
+    const merged: string[] = [...readAsrMeta().hotwords]
+    const session = findSessionById(sessionId)
+    if (!session) {
+      return normalizeHotwords(merged)
+    }
+
+    merged.push(...session.hotwords)
+
+    if (session.resumeId) {
+      const resume = findResumeById(session.resumeId)
+      if (resume) {
+        merged.push(...resume.hotwords)
+      }
+    }
+
+    for (const kbId of session.mountedKbIds) {
+      const kb = findKnowledgeBaseById(kbId)
+      if (kb) {
+        merged.push(...kb.hotwords)
+      }
+    }
+
+    return normalizeHotwords(merged)
+  }
+
+  const asrSessionManager: AsrSessionManager = new AsrSessionManager({
     getAsrProvider: () => asrProvider,
-    resolveAsrConfig: () => resolveAsrConfig(),
+    resolveAsrConfig: (): AsrResolvedConfig => {
+      const base = resolveAsrConfig()
+      const targetSessionId = asrSessionManager.getActiveSessionId() ?? captureTargetSessionId
+      if (!targetSessionId) return base
+      return {
+        ...base,
+        hotwords: resolveSessionHotwords(targetSessionId)
+      }
+    },
     persistFinalSegment: insertTranscriptSegment,
+    getSingleMicSpeakerMode: () => readSettings().singleMicSpeakerMode,
     attributeMicSegment: (pcmSlice, startMs, endMs) =>
       voiceprintService.attributeSpeaker(pcmSlice, startMs, endMs),
     classifyMicWindow: (pcmSlice, minDurationMs) =>
@@ -918,6 +1117,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return rows.map(mapTranscriptRow)
   }
 
+  function listRecentTranscriptSegments(
+    sessionId: string,
+    windowMs = RECENT_TRANSCRIPT_WINDOW_MS
+  ): TranscriptSegment[] {
+    const allSegments = listTranscriptSegments(sessionId)
+    if (allSegments.length === 0) return []
+    const nowMs = clock.now().getTime()
+    return allSegments.filter((seg) => {
+      const createdAtMs = Date.parse(seg.createdAt)
+      if (!Number.isFinite(createdAtMs)) return true
+      return nowMs - createdAtMs <= windowMs
+    })
+  }
+
   function resequenceQaRecords(sessionId: string): void {
     const rows = db
       .prepare('SELECT id, sequence_no FROM qa_records WHERE session_id = ? ORDER BY sequence_no ASC, created_at ASC')
@@ -959,7 +1172,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   function findKnowledgeBaseById(id: string): KnowledgeBase | null {
     const row = db
       .prepare(
-        `SELECT kb.id, kb.name, kb.description, kb.created_at, kb.updated_at,
+        `SELECT kb.id, kb.name, kb.description, kb.hotwords_json, kb.created_at, kb.updated_at,
                 COUNT(d.id) AS document_count,
                 COALESCE(SUM(d.char_count), 0) AS total_char_count
          FROM knowledge_bases kb
@@ -1002,15 +1215,17 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     title: string
     content: string
     sourceType: DocumentSourceType
+    hotwords?: string[]
   }): Resume {
     const id = generateId()
     const nowIso = clock.now().toISOString()
     const title = params.title.trim() || '未命名简历'
     const content = params.content.trim()
+    const hotwords = normalizeHotwords(params.hotwords)
     db.prepare(
-      `INSERT INTO resumes (id, title, source_type, content, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    ).run(id, title, params.sourceType, content, nowIso, nowIso)
+      `INSERT INTO resumes (id, title, source_type, content, hotwords_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, title, params.sourceType, content, JSON.stringify(hotwords), nowIso, nowIso)
     return requireResumeById(id)
   }
 
@@ -1019,6 +1234,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     title: string
     content: string
     sourceType: DocumentSourceType
+    isPinned?: boolean
   }): KnowledgeDocument {
     requireKnowledgeBaseById(params.kbId)
     const id = generateId()
@@ -1026,12 +1242,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const title = params.title.trim() || '未命名知识文档'
     const content = params.content.trim()
     const charCount = content.length
+    const isPinned = params.isPinned ? 1 : 0
 
     db.prepare(
       `INSERT INTO knowledge_documents (
-         id, kb_id, title, source_type, content, char_count, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, params.kbId, title, params.sourceType, content, charCount, nowIso, nowIso)
+         id, kb_id, title, source_type, content, char_count, is_pinned, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, params.kbId, title, params.sourceType, content, charCount, isPinned, nowIso, nowIso)
 
     replaceDocumentChunks({
       db,
@@ -1064,12 +1281,50 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     void asrSessionManager.reconcile(activeSession.captureMode, transcribeMyVoice)
   }
 
+  function isLlmReadyForAutoTrigger(): boolean {
+    if (!llmClient) return false
+    const config = resolveLlmConfig()
+    return Boolean(config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl)))
+  }
+
+  function applyAiSpeakerAttribution(
+    sessionId: string,
+    captureMode: CaptureMode,
+    mode: SingleMicSpeakerMode,
+    segmentIds: string[],
+    aiSpeaker: Speaker
+  ): void {
+    if (captureMode !== 'mic' || segmentIds.length === 0) return
+    const allSegments = listTranscriptSegments(sessionId)
+    const idSet = new Set(segmentIds)
+    const candidates = allSegments.filter((seg) => idSet.has(seg.id))
+    const idsToUpdate = selectSegmentIdsToUpdate(mode, candidates, aiSpeaker)
+    if (idsToUpdate.length === 0) return
+    updateTranscriptSegmentsSpeaker(db, sessionId, idsToUpdate, aiSpeaker)
+    asrSessionManager.emitSpeakerUpdated(sessionId, idsToUpdate, aiSpeaker)
+  }
+
+  function abortActiveQaExecution(): void {
+    if (!activeQaExecution) return
+    const prev = activeQaExecution
+    activeQaExecution = null
+    qaGeneration += 1
+    prev.abortController.abort()
+    emitQaEvent({
+      type: 'aborted',
+      requestId: prev.requestId,
+      sessionId: prev.sessionId
+    })
+  }
+
   async function executeQaRequest(params: {
     sessionId: string
     questionText: string
     imageDataUrl?: string
     triggerType: QaTriggerType
     enableSkipGate: boolean
+    segmentIds?: string[]
+    attributionOnly?: boolean
   }): Promise<QaRecord | null> {
     const session = requireSessionById(params.sessionId)
     if (!llmClient) {
@@ -1086,6 +1341,30 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       parseImageDataUrl(normalizedImageDataUrl)
     }
 
+    const attributionOnly = Boolean(params.attributionOnly)
+    const nowMs = clock.now().getTime()
+    const isContinuationMerge =
+      activeQaExecution !== null &&
+      params.triggerType === 'silence' &&
+      !attributionOnly &&
+      activeQaExecution.triggerType === 'silence' &&
+      !activeQaExecution.attributionOnly &&
+      activeQaExecution.sessionId === session.id &&
+      nowMs - activeQaExecution.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS
+
+    const effectiveQuestionText = isContinuationMerge
+      ? `${activeQaExecution!.questionText} ${params.questionText}`.trim()
+      : params.questionText
+    const effectiveSegmentIds = isContinuationMerge
+      ? Array.from(new Set([...activeQaExecution!.segmentIds, ...(params.segmentIds ?? [])]))
+      : [...(params.segmentIds ?? [])]
+
+    if (activeQaExecution !== null) {
+      abortActiveQaExecution()
+    }
+
+    const myGeneration = ++qaGeneration
+    const abortController = new AbortController()
     const settings = readSettings()
     const existingRecords = listQaRecords(session.id)
     const sequenceNo =
@@ -1100,22 +1379,45 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       sourceBadges.push(`简历：${linkedResume.title}`)
     }
 
+    const recentTranscripts = listRecentTranscriptSegments(session.id)
+    const recentContextTexts = [
+      ...existingRecords.slice(-2).flatMap((record) => [
+        record.questionText,
+        record.briefAnswer || record.detailedAnswer.slice(0, 200)
+      ]),
+      ...recentTranscripts.slice(-6).map((seg) => seg.text)
+    ].filter((text) => text.trim().length > 0)
+
     const retrievedKnowledge = retrieveKnowledgeContext(
       db,
       session.mountedKbIds,
-      params.questionText
+      effectiveQuestionText,
+      { recentContextTexts }
     )
     sourceBadges.push(...retrievedKnowledge.sourceBadges)
 
+    const skipGateMode: SkipGateMode = !params.enableSkipGate
+      ? 'none'
+      : session.captureMode === 'dual'
+        ? 'dual'
+        : attributionOnly
+          ? 'single_mic_attribution_only'
+          : 'single_mic'
+
+    const sessionHotwords = resolveSessionHotwords(session.id)
     const messages = buildQaMessages({
       session,
       recentQaRecords: existingRecords,
       settings,
-      questionText: params.questionText,
+      questionText: effectiveQuestionText,
       imageDataUrl: normalizedImageDataUrl,
       resume: linkedResume,
-      knowledgeBlocks: retrievedKnowledge.contextBlocks,
-      enableSkipGate: params.enableSkipGate
+      hotwords: sessionHotwords,
+      directKnowledgeBlocks: retrievedKnowledge.directBlocks,
+      retrievedKnowledgeBlocks: retrievedKnowledge.retrievedBlocks,
+      recentTranscripts,
+      enableSkipGate: params.enableSkipGate,
+      skipGateMode
     })
 
     const debugLogFilePath = llmDebugLogDir
@@ -1138,18 +1440,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       : null
 
     const emitStart = (): void => {
+      if (myGeneration !== qaGeneration) return
       emitQaEvent({
         type: 'start',
         requestId,
         sessionId: session.id,
         sequenceNo,
-        questionText: params.questionText,
+        questionText: effectiveQuestionText,
         triggerType: params.triggerType,
         sourceBadges
       })
     }
 
     const emitDelta = (delta: string, fullText: string): void => {
+      if (myGeneration !== qaGeneration) return
       const sections = splitTwoSectionAnswer(fullText, settings.answerMode)
       emitQaEvent({
         type: 'delta',
@@ -1162,10 +1466,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     }
 
-    const abortController = new AbortController()
     const streamController = createSkipGateStreamController({
       enableSkipGate: params.enableSkipGate,
+      attributionOnly,
       abortController,
+      onPass: () => {
+        if (myGeneration !== qaGeneration) return
+        applyAiSpeakerAttribution(
+          session.id,
+          session.captureMode,
+          settings.singleMicSpeakerMode,
+          effectiveSegmentIds,
+          'interviewer'
+        )
+      },
       onStart: emitStart,
       onDelta: emitDelta
     })
@@ -1178,15 +1492,45 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     }
 
-    const requestStartedAtMs = clock.now().getTime()
+    const requestStartedAtMs = nowMs
+    activeQaExecution = {
+      generation: myGeneration,
+      requestId,
+      sessionId: session.id,
+      triggerType: params.triggerType,
+      abortController,
+      segmentIds: effectiveSegmentIds,
+      questionText: effectiveQuestionText,
+      startedAtMs: requestStartedAtMs,
+      attributionOnly
+    }
+
     let firstDeltaAtMs: number | null = null
     const buildTiming = (): { ttftMs: number | null; totalMs: number } => ({
       ttftMs: firstDeltaAtMs !== null ? Math.max(0, firstDeltaAtMs - requestStartedAtMs) : null,
       totalMs: Math.max(0, clock.now().getTime() - requestStartedAtMs)
     })
 
+    const finalizeSkipped = (): null => {
+      if (streamController.skippedSpeaker !== null) {
+        applyAiSpeakerAttribution(
+          session.id,
+          session.captureMode,
+          settings.singleMicSpeakerMode,
+          effectiveSegmentIds,
+          streamController.skippedSpeaker
+        )
+      }
+      appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
+      emitQaEvent({
+        type: 'skipped',
+        requestId,
+        sessionId: session.id
+      })
+      return null
+    }
+
     let rawAnswer = ''
-    qaInFlightCount += 1
     try {
       const streamedResult = await llmClient.streamChat(
         {
@@ -1195,6 +1539,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           signal: abortController.signal
         },
         (delta) => {
+          if (myGeneration !== qaGeneration) return
           if (firstDeltaAtMs === null) {
             firstDeltaAtMs = clock.now().getTime()
           }
@@ -1202,15 +1547,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         }
       )
 
+      if (myGeneration !== qaGeneration) {
+        return null
+      }
+
       const finalized = streamController.finalize(streamedResult)
       if (finalized === null) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
-        emitQaEvent({
-          type: 'skipped',
-          requestId,
-          sessionId: session.id
-        })
-        return null
+        return finalizeSkipped()
       }
       rawAnswer = finalized
       appendLlmResponseLog(debugLogFilePath, {
@@ -1219,14 +1562,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         timing: buildTiming()
       })
     } catch (err) {
-      if (streamController.skipped) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
-        emitQaEvent({
-          type: 'skipped',
-          requestId,
-          sessionId: session.id
-        })
+      if (myGeneration !== qaGeneration) {
         return null
+      }
+      if (streamController.skipped) {
+        return finalizeSkipped()
       }
       const message = err instanceof Error ? err.message : '大模型请求失败'
       appendLlmResponseLog(debugLogFilePath, {
@@ -1242,7 +1582,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
       throw err
     } finally {
-      qaInFlightCount -= 1
+      if (activeQaExecution?.generation === myGeneration) {
+        activeQaExecution = null
+      }
+    }
+
+    if (myGeneration !== qaGeneration) {
+      return null
     }
 
     const finalSections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
@@ -1267,7 +1613,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       recordId,
       session.id,
       sequenceNo,
-      params.questionText,
+      effectiveQuestionText,
       params.triggerType,
       persistedImagePath,
       finalSections.briefAnswer,
@@ -1283,7 +1629,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       id: recordId,
       sessionId: session.id,
       sequenceNo,
-      questionText: params.questionText,
+      questionText: effectiveQuestionText,
       triggerType: params.triggerType,
       imagePath: persistedImagePath,
       briefAnswer: finalSections.briefAnswer,
@@ -1309,6 +1655,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return {
         keywordTriggerEnabled: s.keywordTriggerEnabled,
         silenceTriggerEnabled: s.silenceTriggerEnabled,
+        singleMicSpeakerMode: s.singleMicSpeakerMode,
         triggerPhrases: s.triggerPhrases,
         silenceTimeoutMs: s.silenceTimeoutMs,
         minTriggerCharCount: s.minTriggerCharCount
@@ -1317,15 +1664,28 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     getCaptureMode: () => asrSessionManager.getStatus().captureMode,
     getSessionSegments: listTranscriptSegments,
     onTrigger: async (request) => {
+      if (request.attributionOnly && !isLlmReadyForAutoTrigger()) {
+        return false
+      }
       const record = await executeQaRequest({
         sessionId: request.sessionId,
         questionText: request.questionText,
         triggerType: request.triggerType,
-        enableSkipGate: request.enableSkipGate
+        enableSkipGate: request.enableSkipGate,
+        segmentIds: request.segmentIds,
+        attributionOnly: request.attributionOnly
       })
       return record !== null
     },
-    isQaInFlight: () => qaInFlightCount > 0,
+    getInFlightQa: () =>
+      activeQaExecution
+        ? {
+            sessionId: activeQaExecution.sessionId,
+            triggerType: activeQaExecution.triggerType,
+            startedAtMs: activeQaExecution.startedAtMs,
+            attributionOnly: activeQaExecution.attributionOnly
+          }
+        : null,
     clock
   })
 
@@ -1355,7 +1715,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     windowMode = validatedMode
     desktopHost.setWindowMode?.(windowMode)
     desktopHost.setWindowHidden?.(false)
-    const state = buildDesktopWindowState()
+    const settings = readSettings()
+    desktopHost.setFloatingIgnoreMouseEvents?.(
+      windowMode === 'floating' ? settings.floatingClickThrough : false
+    )
+    const state = buildDesktopWindowState(settings)
+    emitDesktopEvent({ type: 'windowState', state })
+    return state
+  }
+
+  function applyFloatingClickThrough(enabled: boolean): DesktopWindowState {
+    const nextEnabled = Boolean(enabled)
+    const nextSettings: AppSettings = {
+      ...readSettings(),
+      floatingClickThrough: nextEnabled
+    }
+    writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
+    desktopHost.setFloatingIgnoreMouseEvents?.(nextEnabled)
+    const state = buildDesktopWindowState(nextSettings)
+    emitDesktopEvent({ type: 'settingsChanged', settings: nextSettings })
     emitDesktopEvent({ type: 'windowState', state })
     return state
   }
@@ -1389,7 +1767,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     sessionId?: string,
     options?: { fromShortcut?: boolean }
   ): Promise<QaRecord | null> {
-    if (screenshotCaptureInFlight || qaInFlightCount > 0) {
+    if (screenshotCaptureInFlight) {
       return null
     }
     const targetId = resolveTargetSessionId(sessionId)
@@ -1489,27 +1867,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         action: 'quickAnswer',
         sessionId: targetId
       })
-      if (qaInFlightCount === 0) {
-        void performQuickAnswer(targetId)
-          .then((record) => {
-            if (!record) {
-              emitDesktopEvent({
-                type: 'shortcutAction',
-                action: 'quickAnswer',
-                sessionId: targetId,
-                message: '当前没有未答的新转写片段'
-              })
-            }
-          })
-          .catch((err) => {
+      void performQuickAnswer(targetId)
+        .then((record) => {
+          if (!record) {
             emitDesktopEvent({
               type: 'shortcutAction',
               action: 'quickAnswer',
               sessionId: targetId,
-              message: err instanceof Error ? err.message : '快捷快答失败'
+              message: '当前没有未答的新转写片段'
             })
+          }
+        })
+        .catch((err) => {
+          emitDesktopEvent({
+            type: 'shortcutAction',
+            action: 'quickAnswer',
+            sessionId: targetId,
+            message: err instanceof Error ? err.message : '快捷快答失败'
           })
-      }
+        })
       return
     }
 
@@ -1529,7 +1905,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         action: 'screenshotQa',
         sessionId: targetId
       })
-      if (qaInFlightCount === 0 && !screenshotCaptureInFlight) {
+      if (!screenshotCaptureInFlight) {
         void performScreenshotQa(targetId, { fromShortcut: true }).catch((err) => {
           emitDesktopEvent({
             type: 'shortcutAction',
@@ -1539,6 +1915,26 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           })
         })
       }
+      return
+    }
+
+    if (action === 'prevQuestion' || action === 'nextQuestion') {
+      emitDesktopEvent({
+        type: 'shortcutAction',
+        action,
+        sessionId: activeSessionId
+      })
+      return
+    }
+
+    if (action === 'toggleClickThrough') {
+      const currentSettings = readSettings()
+      applyFloatingClickThrough(!currentSettings.floatingClickThrough)
+      emitDesktopEvent({
+        type: 'shortcutAction',
+        action: 'toggleClickThrough',
+        sessionId: activeSessionId
+      })
     }
   }
 
@@ -1573,27 +1969,30 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     updateSettings(patch: UpdateAppSettingsInput): AppSettings {
       const validatedPatch = UpdateAppSettingsInputSchema.parse(patch)
       const currentSettings = readSettings()
-      const normalizedPatch: UpdateAppSettingsInput = {
-        ...validatedPatch,
-        ...(validatedPatch.triggerPhrases !== undefined
-          ? { triggerPhrases: normalizeTriggerPhrases(validatedPatch.triggerPhrases) }
-          : {}),
-        ...(validatedPatch.shortcuts !== undefined
-          ? { shortcuts: normalizeAndValidateShortcuts(validatedPatch.shortcuts) }
-          : {})
-      }
+      const mergedShortcuts =
+        validatedPatch.shortcuts !== undefined
+          ? normalizeAndValidateShortcuts({
+              ...currentSettings.shortcuts,
+              ...validatedPatch.shortcuts
+            })
+          : currentSettings.shortcuts
       const nextSettings: AppSettings = {
         ...currentSettings,
-        ...normalizedPatch
+        ...validatedPatch,
+        shortcuts: mergedShortcuts,
+        triggerPhrases:
+          validatedPatch.triggerPhrases !== undefined
+            ? normalizeTriggerPhrases(validatedPatch.triggerPhrases)
+            : currentSettings.triggerPhrases
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
-      syncDesktopHost(nextSettings, normalizedPatch.floatingBounds !== undefined)
-      if (normalizedPatch.shortcuts !== undefined) {
+      syncDesktopHost(nextSettings, validatedPatch.floatingBounds !== undefined)
+      if (validatedPatch.shortcuts !== undefined) {
         registerShortcuts(nextSettings.shortcuts)
       }
       if (
-        normalizedPatch.transcribeMyVoice !== undefined ||
-        normalizedPatch.keywordTriggerEnabled !== undefined
+        validatedPatch.transcribeMyVoice !== undefined ||
+        validatedPatch.keywordTriggerEnabled !== undefined
       ) {
         reconcileActiveCaptureIfNeeded(isMicTranscriptionRequired(nextSettings))
       }
@@ -1618,6 +2017,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const state = buildDesktopWindowState()
       emitDesktopEvent({ type: 'windowState', state })
       return state
+    },
+
+    setFloatingClickThrough(enabled: boolean): DesktopWindowState {
+      return applyFloatingClickThrough(enabled)
     },
 
     async triggerScreenshotQa(sessionId?: string): Promise<QaRecord | null> {
@@ -1752,11 +2155,16 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     async startAudioCapture(sessionId: string): Promise<AudioCaptureStatus> {
       const session = requireSessionById(sessionId)
       const settings = readSettings()
-      return asrSessionManager.start(
-        session.id,
-        session.captureMode,
-        isMicTranscriptionRequired(settings)
-      )
+      captureTargetSessionId = session.id
+      try {
+        return await asrSessionManager.start(
+          session.id,
+          session.captureMode,
+          isMicTranscriptionRequired(settings)
+        )
+      } finally {
+        captureTargetSessionId = null
+      }
     },
 
     async stopAudioCapture(): Promise<AudioCaptureStatus> {
@@ -1812,14 +2220,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const jd = (parsed.jd ?? '').trim()
       const resumeId = parsed.resumeId && parsed.resumeId.trim() ? parsed.resumeId.trim() : null
       const mountedKbIds = normalizeIdList(parsed.mountedKbIds)
+      const hotwords = normalizeHotwords(parsed.hotwords)
       const captureMode: CaptureMode = parsed.captureMode ?? 'dual'
 
       db.prepare(
         `INSERT INTO interview_sessions (
            id, title, position, jd,
-           resume_id, mounted_kb_ids_json, status, capture_mode,
+           resume_id, mounted_kb_ids_json, hotwords_json, status, capture_mode,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
       ).run(
         id,
         title,
@@ -1827,6 +2236,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         jd,
         resumeId,
         JSON.stringify(mountedKbIds),
+        JSON.stringify(hotwords),
         captureMode,
         nowIso,
         nowIso
@@ -1857,12 +2267,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         parsed.mountedKbIds !== undefined
           ? normalizeIdList(parsed.mountedKbIds)
           : existing.mountedKbIds
+      const hotwords =
+        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : existing.hotwords
       const captureMode = parsed.captureMode ?? existing.captureMode
 
       db.prepare(
         `UPDATE interview_sessions
          SET title = ?, position = ?, jd = ?,
-             resume_id = ?, mounted_kb_ids_json = ?, capture_mode = ?, updated_at = ?
+             resume_id = ?, mounted_kb_ids_json = ?, hotwords_json = ?, capture_mode = ?, updated_at = ?
          WHERE id = ?`
       ).run(
         title,
@@ -1870,6 +2282,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         jd,
         resumeId,
         JSON.stringify(mountedKbIds),
+        JSON.stringify(hotwords),
         captureMode,
         nowIso,
         id
@@ -2044,7 +2457,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return insertResumeRecord({
         title: parsed.title ?? '',
         content: parsed.content,
-        sourceType: parsed.sourceType ?? 'manual'
+        sourceType: parsed.sourceType ?? 'manual',
+        hotwords: parsed.hotwords
       })
     },
 
@@ -2063,13 +2477,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const title =
         parsed.title !== undefined ? parsed.title.trim() || '未命名简历' : existing.title
       const content = parsed.content !== undefined ? parsed.content.trim() : existing.content
+      const hotwords =
+        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : existing.hotwords
 
-      db.prepare('UPDATE resumes SET title = ?, content = ?, updated_at = ? WHERE id = ?').run(
-        title,
-        content,
-        nowIso,
-        id
-      )
+      db.prepare(
+        'UPDATE resumes SET title = ?, content = ?, hotwords_json = ?, updated_at = ? WHERE id = ?'
+      ).run(title, content, JSON.stringify(hotwords), nowIso, id)
       return requireResumeById(id)
     },
 
@@ -2082,7 +2495,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     listKnowledgeBases(): KnowledgeBase[] {
       const rows = db
         .prepare(
-          `SELECT kb.id, kb.name, kb.description, kb.created_at, kb.updated_at,
+          `SELECT kb.id, kb.name, kb.description, kb.hotwords_json, kb.created_at, kb.updated_at,
                   COUNT(d.id) AS document_count,
                   COALESCE(SUM(d.char_count), 0) AS total_char_count
            FROM knowledge_bases kb
@@ -2099,11 +2512,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const id = generateId()
       const nowIso = clock.now().toISOString()
       const description = (parsed.description ?? '').trim()
+      const hotwords = normalizeHotwords(parsed.hotwords)
 
       db.prepare(
-        `INSERT INTO knowledge_bases (id, name, description, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?)`
-      ).run(id, parsed.name, description, nowIso, nowIso)
+        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).run(id, parsed.name, description, JSON.stringify(hotwords), nowIso, nowIso)
 
       return requireKnowledgeBaseById(id)
     },
@@ -2115,10 +2529,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const name = parsed.name !== undefined ? parsed.name : existing.name
       const description =
         parsed.description !== undefined ? parsed.description.trim() : existing.description
+      const hotwords =
+        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : existing.hotwords
 
       db.prepare(
-        'UPDATE knowledge_bases SET name = ?, description = ?, updated_at = ? WHERE id = ?'
-      ).run(name, description, nowIso, id)
+        'UPDATE knowledge_bases SET name = ?, description = ?, hotwords_json = ?, updated_at = ? WHERE id = ?'
+      ).run(name, description, JSON.stringify(hotwords), nowIso, id)
 
       return requireKnowledgeBaseById(id)
     },
@@ -2159,7 +2575,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         kbId: parsed.kbId,
         title: parsed.title ?? '',
         content: parsed.content,
-        sourceType: parsed.sourceType ?? 'manual'
+        sourceType: parsed.sourceType ?? 'manual',
+        isPinned: parsed.isPinned
       })
     },
 
@@ -2183,12 +2600,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         parsed.title !== undefined ? parsed.title.trim() || '未命名知识文档' : existing.title
       const content = parsed.content !== undefined ? parsed.content.trim() : existing.content
       const charCount = content.length
+      const isPinned = parsed.isPinned !== undefined ? (parsed.isPinned ? 1 : 0) : existing.isPinned ? 1 : 0
 
       db.prepare(
         `UPDATE knowledge_documents
-         SET title = ?, content = ?, char_count = ?, updated_at = ?
+         SET title = ?, content = ?, char_count = ?, is_pinned = ?, updated_at = ?
          WHERE id = ?`
-      ).run(title, content, charCount, nowIso, id)
+      ).run(title, content, charCount, isPinned, nowIso, id)
 
       replaceDocumentChunks({
         db,
@@ -2208,6 +2626,113 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       deleteDocumentChunks(db, id)
       db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(id)
       touchKnowledgeBase(existing.kbId, nowIso)
+    },
+
+    async extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult> {
+      const parsed = ExtractHotwordsInputSchema.parse(input)
+      if (!llmClient) {
+        throw new Error('未初始化大模型客户端，请检查应用配置')
+      }
+      const config = resolveLlmConfig()
+      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
+        throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
+      }
+
+      let sourceLabel = ''
+      let sourceContent = ''
+
+      if (parsed.targetType === 'resume') {
+        const resume = requireResumeById(parsed.targetId)
+        if (!resume.content.trim()) {
+          throw new Error('当前简历内容为空，请先填写或导入简历后再提取热词')
+        }
+        sourceLabel = `简历：${resume.title}`
+        sourceContent = `${resume.title}\n\n${resume.content}`.slice(0, MAX_HOTWORD_SOURCE_CHARS)
+      } else if (parsed.targetType === 'knowledgeBase') {
+        const kb = requireKnowledgeBaseById(parsed.targetId)
+        const docRows = db
+          .prepare(
+            'SELECT title, content FROM knowledge_documents WHERE kb_id = ? ORDER BY is_pinned DESC, updated_at DESC'
+          )
+          .all(kb.id) as unknown as Array<{ title: string; content: string }>
+        const docParts = docRows
+          .map((doc) => `## ${doc.title}\n${doc.content.trim()}`)
+          .filter((part) => part.trim().length > 0)
+        const combined = [
+          kb.name,
+          kb.description.trim(),
+          ...docParts
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+          .trim()
+        if (docParts.length === 0 && !kb.description.trim()) {
+          throw new Error('当前知识库暂无文档内容，请先添加文档后再提取热词')
+        }
+        sourceLabel = `知识库：${kb.name}`
+        sourceContent = combined.slice(0, MAX_HOTWORD_SOURCE_CHARS)
+      } else {
+        const session = requireSessionById(parsed.targetId)
+        if (!session.position.trim() && !session.jd.trim()) {
+          throw new Error('请先填写岗位上下文或目标职位后再提取热词')
+        }
+        sourceLabel = `面试会话：${session.title}`
+        sourceContent = [
+          session.title && `会话标题：${session.title}`,
+          session.position && `目标职位：${session.position}`,
+          session.jd && `职位描述（JD）：\n${session.jd}`
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+          .slice(0, MAX_HOTWORD_SOURCE_CHARS)
+      }
+
+      const rawOutput = await llmClient.streamChat(
+        {
+          ...config,
+          messages: [
+            {
+              role: 'system',
+              content:
+                '你是面试语音识别热词提取助手。请从给定资料中提取容易被语音转写识别错误的高价值专业热词，包括技术名词、框架、协议、中间件、英文缩写及中文项目/业务专有名词。严格只输出一个 JSON 字符串数组（例如 ["Kubernetes", "Redis", "布隆过滤器"]），最多 80 个词，不要输出任何解释或多余文字。'
+            },
+            {
+              role: 'user',
+              content: `请从以下${sourceLabel}内容中提取专业热词：\n\n${sourceContent}`
+            }
+          ]
+        },
+        () => {}
+      )
+
+      const hotwords = parseExtractedHotwords(rawOutput)
+      const nowIso = clock.now().toISOString()
+      const hotwordsJson = JSON.stringify(hotwords)
+
+      if (parsed.targetType === 'resume') {
+        db.prepare('UPDATE resumes SET hotwords_json = ?, updated_at = ? WHERE id = ?').run(
+          hotwordsJson,
+          nowIso,
+          parsed.targetId
+        )
+      } else if (parsed.targetType === 'knowledgeBase') {
+        db.prepare('UPDATE knowledge_bases SET hotwords_json = ?, updated_at = ? WHERE id = ?').run(
+          hotwordsJson,
+          nowIso,
+          parsed.targetId
+        )
+      } else {
+        db.prepare(
+          'UPDATE interview_sessions SET hotwords_json = ?, updated_at = ? WHERE id = ?'
+        ).run(hotwordsJson, nowIso, parsed.targetId)
+        emitDesktopEvent({ type: 'sessionChanged', sessionId: parsed.targetId })
+      }
+
+      return {
+        targetType: parsed.targetType,
+        targetId: parsed.targetId,
+        hotwords
+      }
     },
 
     getVoiceprintProfile(): VoiceprintProfileSummary {
@@ -2252,6 +2777,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     close(): void {
+      abortActiveQaExecution()
       unsubscribeFloatingBounds?.()
       desktopHost.unregisterAllShortcuts?.()
       unsubscribeTriggerEngine()

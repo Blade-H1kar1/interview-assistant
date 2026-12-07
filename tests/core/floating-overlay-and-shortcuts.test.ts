@@ -234,7 +234,10 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     expect(desktopHost.registeredShortcuts).toEqual({
       quickAnswer: 'Alt+Q',
       toggleFloating: 'Alt+F',
-      screenshotQa: 'Alt+S'
+      screenshotQa: 'Alt+S',
+      prevQuestion: 'Alt+Left',
+      nextQuestion: 'Alt+Right',
+      toggleClickThrough: 'Alt+T'
     })
     expect(desktopHost.simulateShortcutPress('Alt+H')).toBe(false)
 
@@ -310,5 +313,88 @@ describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () 
     expect(desktopHost.windowMode).toBe('floating')
 
     core.close()
+  })
+
+  it('handles prevQuestion, nextQuestion, and toggleClickThrough shortcuts, persists floatingClickThrough, and syncs ignoreMouseEvents across window modes', () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const clock = new FakeClock('2026-12-05T10:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, clock } })
+    const session = core.createSession({ title: '悬浮穿透与切题测试' })
+    core.setActiveSession(session.id)
+
+    const desktopEvents: DesktopEvent[] = []
+    core.onDesktopEvent((e) => desktopEvents.push(e))
+
+    // In main mode initially, ignoreMouseEvents must be false
+    expect(core.getSettings().floatingClickThrough).toBe(false)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(false)
+
+    // prevQuestion and nextQuestion shortcuts emit shortcutAction with activeSessionId
+    expect(desktopHost.simulateShortcutPress('Alt+Left')).toBe(true)
+    expect(desktopHost.simulateShortcutPress('Alt+Right')).toBe(true)
+    expect(
+      desktopEvents.some(
+        (e) => e.type === 'shortcutAction' && e.action === 'prevQuestion' && e.sessionId === session.id
+      )
+    ).toBe(true)
+    expect(
+      desktopEvents.some(
+        (e) => e.type === 'shortcutAction' && e.action === 'nextQuestion' && e.sessionId === session.id
+      )
+    ).toBe(true)
+
+    // Enter floating mode and toggle click-through via global shortcut
+    core.setWindowMode('floating', session.id)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(false)
+
+    expect(desktopHost.simulateShortcutPress('Alt+T')).toBe(true)
+    expect(core.getSettings().floatingClickThrough).toBe(true)
+    expect(core.getDesktopWindowState().floatingClickThrough).toBe(true)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(true)
+    expect(
+      desktopEvents.some(
+        (e) =>
+          e.type === 'shortcutAction' &&
+          e.action === 'toggleClickThrough' &&
+          e.sessionId === session.id
+      )
+    ).toBe(true)
+
+    // Switching back to main mode always disables ignoreMouseEvents while keeping setting persisted
+    core.setWindowMode('main')
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(false)
+    expect(core.getSettings().floatingClickThrough).toBe(true)
+
+    // Switching back into floating mode restores ignoreMouseEvents from persisted setting
+    core.setWindowMode('floating', session.id)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(true)
+
+    // Toggling click-through off via shortcut disables ignoreMouseEvents
+    expect(desktopHost.simulateShortcutPress('Alt+T')).toBe(true)
+    expect(core.getSettings().floatingClickThrough).toBe(false)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(false)
+
+    // Enable again via API and verify persistence across restart
+    core.setFloatingClickThrough(true)
+    expect(desktopHost.floatingIgnoreMouseEvents).toBe(true)
+    core.close()
+
+    const restartedHost = new FakeDesktopHost()
+    const restartedCore = createApplicationCore({
+      dbPath,
+      ports: { desktopHost: restartedHost, clock }
+    })
+    expect(restartedCore.getSettings().floatingClickThrough).toBe(true)
+    expect(restartedHost.floatingIgnoreMouseEvents).toBe(true)
+
+    restartedCore.setWindowMode('main')
+    expect(restartedHost.floatingIgnoreMouseEvents).toBe(false)
+
+    restartedCore.setWindowMode('floating', session.id)
+    expect(restartedHost.floatingIgnoreMouseEvents).toBe(true)
+
+    restartedCore.close()
   })
 })
