@@ -184,20 +184,21 @@ export function parseDashscopeAsrMessage(rawData: string): ParsedDashscopeMessag
   if (event === 'result-generated') {
     const sentence = payload.payload?.output?.sentence
     const text = sentence?.text?.trim() ?? ''
-    if (!text) return { kind: 'ignore' }
+    const isFinal = Boolean(sentence?.sentence_end)
+    if (!text && !isFinal) return { kind: 'ignore' }
     const startMs = typeof sentence?.begin_time === 'number' ? sentence.begin_time : 0
     const endMs =
       typeof sentence?.end_time === 'number' && sentence.end_time >= startMs
         ? sentence.end_time
         : startMs
-    const words = parseDashscopeWords(sentence?.words)
+    const words = text ? parseDashscopeWords(sentence?.words) : undefined
     return {
       kind: 'transcript',
       event: {
         text,
         startMs,
         endMs,
-        isFinal: Boolean(sentence?.sentence_end),
+        isFinal,
         ...(words ? { words } : {})
       }
     }

@@ -975,6 +975,7 @@ export function SessionWorkbenchView({
                     <MarkdownContent
                       content={displayQa.briefAnswer}
                       fontSize={settings.answerFontSize}
+                      isStreaming={showingStreaming}
                     />
                   </div>
                 ) : null}
@@ -990,6 +991,7 @@ export function SessionWorkbenchView({
                     <MarkdownContent
                       content={displayQa.detailedAnswer || displayQa.rawAnswer}
                       fontSize={settings.answerFontSize}
+                      isStreaming={showingStreaming}
                     />
                   </div>
                 )}

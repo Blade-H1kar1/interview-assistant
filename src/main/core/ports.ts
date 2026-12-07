@@ -97,6 +97,7 @@ export interface LlmCompleteRequest extends LlmResolvedConfig {
 export interface LlmClientPort {
   streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string>
   completeChat?(request: LlmCompleteRequest): Promise<string>
+  warmupConnection?(config: LlmResolvedConfig): Promise<void>
   testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult>
 }
 

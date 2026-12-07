@@ -629,7 +629,8 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     )
 
     // Case 2: ASR pauses interim updates for > silenceTimeoutMs mid-sentence (1500ms > 800ms)
-    // => must NOT fire prematurely on half-finished interim; triggers 200ms after full final arrives
+    // => must NOT fire prematurely on half-finished interim without local PCM silence;
+    //    triggers immediately (zero post-final buffer) once full final arrives
     clock.advanceMs(4000)
     asrProvider.emitTranscript('mic', {
       text: 'In诺oDB为什么推',
@@ -647,11 +648,6 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 13500,
       isFinal: true
     })
-    clock.advanceMs(150)
-    await flushMicrotasks()
-    expect(llmClient.streamRequests).toHaveLength(1)
-
-    clock.advanceMs(50) // 200ms post-final buffer elapsed
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(2)
     expect(core.getSessionDetail(session.id)?.qaRecords[1]?.questionText).toBe(
@@ -905,5 +901,196 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       triggerType: 'keyword',
       questionText: '请解释一下 TCP 拥塞控制的四个阶段？'
     })
+  })
+
+  it('marks pre-existing historical transcript segments as consumed when resuming capture after restart', async () => {
+    const { dbPath, core, desktopHost, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      silenceTimeoutMs: 400,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '续面历史隔离测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    asrProvider.emitTranscript('mic', {
+      text: 'Java的基本类型有哪些？',
+      startMs: 1000,
+      endMs: 3000,
+      isFinal: true
+    })
+    clock.advanceMs(450)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    await core.stopAudioCapture()
+    core.close()
+
+    // Simulate app restart and resuming capture in the same session
+    const restarted = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, llmClient, clock }
+    })
+    openCores.push(restarted)
+    await restarted.startAudioCapture(session.id)
+
+    clock.advanceMs(5000)
+    asrProvider.emitTranscript('mic', {
+      text: 'String为什么是不可变的？',
+      startMs: 1000,
+      endMs: 3200,
+      isFinal: true
+    })
+    clock.advanceMs(450)
+    await flushMicrotasks()
+
+    expect(llmClient.streamRequests).toHaveLength(2)
+    const detail = restarted.getSessionDetail(session.id)!
+    expect(detail.qaRecords).toHaveLength(2)
+    expect(detail.qaRecords[1].questionText).toBe('String为什么是不可变的？')
+  })
+
+  it('accelerates pending question when candidate starts speaking in dual mode and locks answer until interviewer speaks again', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      transcribeMyVoice: true,
+      silenceTimeoutMs: 900,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '双路我开口加速与锁定测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+
+    // Interviewer finishes question, silence timer is 900ms
+    asrProvider.emitTranscript('system', {
+      text: '请介绍一下 Kafka 如何保证消息不丢失？',
+      startMs: 0,
+      endMs: 2500,
+      isFinal: true
+    })
+    clock.advanceMs(100)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // Candidate starts speaking on mic only 100ms later -> immediately accelerates pending question
+    asrProvider.emitTranscript('mic', {
+      text: '嗯，这个问题我从生产端、Broker 和消费端三层来说',
+      startMs: 2600,
+      endMs: 4200,
+      isFinal: false
+    })
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.qaRecords[0]?.questionText).toBe(
+      '请介绍一下 Kafka 如何保证消息不丢失？'
+    )
+
+    // Candidate finishes speaking -> no duplicate trigger
+    clock.advanceMs(2000)
+    asrProvider.emitTranscript('mic', {
+      text: '嗯，这个问题我从生产端、Broker 和消费端三层来说。',
+      startMs: 2600,
+      endMs: 4600,
+      isFinal: true
+    })
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    // Interviewer asks a follow-up -> unlocks turn state and triggers normally
+    clock.advanceMs(3000)
+    asrProvider.emitTranscript('system', {
+      text: '那消费端幂等性一般怎么做？',
+      startMs: 8000,
+      endMs: 9600,
+      isFinal: true
+    })
+    clock.advanceMs(950)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(2)
+  })
+
+  it('excludes candidate (me) speech from single-mic keyword extraction and blocks short unknown fragments from interrupting in-flight QA', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const llmClient = new FakeLlmClient()
+    const voiceprintMatcher = new FakeVoiceprintMatcher()
+    const clock = new FakeClock('2026-12-07T12:50:00.000Z')
+
+    const makePcmMs = (durationMs: number, sampleValue: number): Buffer => {
+      const samples = Math.floor(durationMs * 16)
+      const buf = Buffer.allocUnsafe(samples * 2)
+      for (let i = 0; i < samples; i += 1) {
+        buf.writeInt16LE(sampleValue, i * 2)
+      }
+      return buf
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, asrProvider, llmClient, voiceprintMatcher, clock }
+    })
+    openCores.push(core)
+    core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+    core.updateSettings({
+      keywordTriggerEnabled: true,
+      silenceTriggerEnabled: true,
+      triggerPhrases: ['我想想', '嗯'],
+      silenceTimeoutMs: 500,
+      minTriggerCharCount: 6
+    })
+    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+
+    const session = core.createSession({ title: '单麦过滤我发言与短句防打断', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Interviewer asks a question -> starts streaming QA
+    const firstStreamReady = llmClient.enqueueControlledStream()
+    core.pushAudioPcm('mic', makePcmMs(2000, -2000))
+    asrProvider.emitTranscript('mic', {
+      text: '自动化用例频繁失败可以从哪些方面优化？',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+    clock.advanceMs(550)
+    const firstStream = await firstStreamReady
+    firstStream.emitChunk('1. 先分类失败原因。')
+
+    // 2. Short unknown opening fragment ("自动化的话，") arrives mid-stream -> must NOT abort or merge
+    clock.advanceMs(1000)
+    asrProvider.emitTranscript('mic', {
+      text: '自动化的话，',
+      startMs: 3000,
+      endMs: 3400,
+      isFinal: true
+    })
+    clock.advanceMs(550)
+    await flushMicrotasks()
+    expect(firstStream.aborted).toBe(false)
+    expect(llmClient.streamRequests).toHaveLength(1)
+
+    firstStream.finish()
+    await flushMicrotasks()
+
+    // 3. Candidate speaks ("me") containing trigger phrase ("嗯") with no pending interviewer question -> must NOT trigger
+    clock.advanceMs(3000)
+    core.pushAudioPcm('mic', makePcmMs(2000, 2000))
+    asrProvider.emitTranscript('mic', {
+      text: '从哪些方面可以进行优化？嗯，首先从分类失败原因入手。',
+      startMs: 2000,
+      endMs: 4000,
+      isFinal: true
+    })
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(1)
   })
 })

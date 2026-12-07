@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_APP_SETTINGS, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { flushLlmDebugLogs } from '../../src/main/core/llm-debug-logger'
 import { buildQaMessages } from '../../src/main/core/prompt-builder'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
@@ -261,11 +262,26 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(standardSystem).toContain('要点A → 要点B → 要点C')
     expect(standardSystem).toContain('口语要点')
     expect(standardSystem).not.toContain('这段不应在默认风格下注入')
-    expect(standardUserTurn).toContain('本轮作答要求')
+    // First turn omits redundant per-turn directive to minimize tokens
+    expect(standardUserTurn).not.toContain('本轮格式')
 
     const fastMessages = buildQaMessages({
       session: baseSession,
-      recentQaRecords: [],
+      recentQaRecords: [
+        {
+          id: 'qa-prev',
+          sessionId: baseSession.id,
+          sequenceNo: 1,
+          questionText: '上一题',
+          triggerType: 'manual',
+          imagePath: null,
+          briefAnswer: '要点',
+          detailedAnswer: '展开',
+          rawAnswer: '### 核心要点\n要点\n### 展开详述\n展开',
+          sourceBadges: [],
+          createdAt: '2026-12-05T12:00:00.000Z'
+        }
+      ],
       settings: {
         ...DEFAULT_APP_SETTINGS,
         answerMode: 'fast',
@@ -277,10 +293,11 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const fastUserTurn = fastMessages[fastMessages.length - 1].content as string
 
     expect(fastSystem).toContain('极快极简')
+    expect(fastSystem).toContain('首句直接给可脱口而出的核心结论')
     expect(fastSystem).toContain('`1.`')
     expect(fastSystem).not.toContain('### 核心要点')
-    expect(fastUserTurn).toContain('本轮作答要求')
-    expect(fastUserTurn).toContain('1. 2. 3.')
+    expect(fastUserTurn).toContain('本轮格式')
+    expect(fastUserTurn).toContain('极快极简')
   })
 
   it('persists answerStyle across restarts', async () => {
@@ -329,6 +346,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       sessionId: session.id,
       questionText: '说说浏览器的渲染流程'
     })
+    await flushLlmDebugLogs()
 
     const files = readdirSync(logDir)
     expect(files).toHaveLength(1)
@@ -344,6 +362,20 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(logContent).toContain('## Response (done)')
     expect(logContent).toMatch(/- timing: ttft=\d+ms, total=\d+ms/)
     expect(logContent).not.toContain('sk-super-secret-do-not-log')
+
+    // Writing more than 10 logs keeps only the latest 10 files
+    for (let i = 2; i <= 12; i += 1) {
+      clock.advanceMs(1000)
+      await core.askQuestion({
+        sessionId: session.id,
+        questionText: `第 ${i} 个测试问题`
+      })
+    }
+    await flushLlmDebugLogs()
+    const prunedFiles = readdirSync(logDir).sort()
+    expect(prunedFiles).toHaveLength(10)
+    expect(prunedFiles[0]).toMatch(/_q03_/)
+    expect(prunedFiles[9]).toMatch(/_q12_/)
 
     core.close()
   })

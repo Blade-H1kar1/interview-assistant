@@ -497,4 +497,63 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     await core.stopAudioCapture()
     core.close()
   })
+
+  it('clears phantom interim transcripts on empty final and after stale timeout', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-05T16:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, asrProvider, clock } })
+    core.updateAsrConfig({
+      provider: 'dashscope',
+      dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
+    })
+
+    const session = core.createSession({ title: '残留识别中清理测试', captureMode: 'dual' })
+    const events: TranscriptStreamEvent[] = []
+    const unsubscribe = core.onTranscriptStreamEvent((e) => events.push(e))
+
+    await core.startAudioCapture(session.id)
+
+    // 1. Short noise interim ("L") followed by empty final -> clears interim without persisting empty segment
+    asrProvider.emitTranscript('system', {
+      text: 'L',
+      startMs: 31000,
+      endMs: 31200,
+      isFinal: false
+    })
+    asrProvider.emitTranscript('system', {
+      text: '',
+      startMs: 31000,
+      endMs: 31500,
+      isFinal: true
+    })
+
+    expect(
+      events.filter((e) => e.type === 'interimCleared' && e.channel === 'system')
+    ).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.transcriptSegments).toHaveLength(0)
+
+    // 2. Orphaned interim with no follow-up final -> auto-cleared after 6000ms stale timeout
+    asrProvider.emitTranscript('system', {
+      text: 'L',
+      startMs: 35000,
+      endMs: 35100,
+      isFinal: false
+    })
+    clock.advanceMs(5999)
+    expect(
+      events.filter((e) => e.type === 'interimCleared' && e.channel === 'system')
+    ).toHaveLength(1)
+
+    clock.advanceMs(1)
+    expect(
+      events.filter((e) => e.type === 'interimCleared' && e.channel === 'system')
+    ).toHaveLength(2)
+
+    unsubscribe()
+    await core.stopAudioCapture()
+    core.close()
+  })
 })

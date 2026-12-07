@@ -1,6 +1,5 @@
 import type {
   AnswerMode,
-  AnswerStyle,
   AppSettings,
   InterviewSession,
   QaRecord,
@@ -68,16 +67,11 @@ function buildJobContextBlock(session: InterviewSession): string {
   return `【当前面试岗位上下文】\n${lines.join('\n')}`
 }
 
-const ANSWER_STYLE_LABEL: Record<AnswerStyle, string> = {
-  default: '口语要点',
-  custom: '自定义'
-}
-
 function buildFormatInstruction(settings: AppSettings): string {
   if (settings.answerMode === 'fast') {
     const lines = [
       '【输出模式：极快极简】',
-      '直接按 `1.`、`2.`、`3.` 编号分点输出 2–3 条高密度大白话（总字数严格控制在 60–100 字以内），每条一句话讲清因果，扫一眼就能直接开口。',
+      '首句直接给可脱口而出的核心结论，随后按 `1.`、`2.`、`3.` 分点输出 2–3 条高密度大白话（总字数严格控制在 60–100 字以内），每条一句话讲清因果，扫一眼就能直接开口。',
       '要求：不分小节、不寒暄铺垫、不用生硬书面术语、不举扩展例子、不补充题目未问的延伸知识点。'
     ]
     if (settings.answerStyle !== 'custom') {
@@ -131,22 +125,13 @@ function buildStyleInstruction(settings: AppSettings): string {
   ].join('\n')
 }
 
-function buildPerTurnDirective(settings: AppSettings): string {
-  const modeLabel =
+function buildPerTurnDirective(settings: AppSettings, hasHistory: boolean): string {
+  if (!hasHistory) return ''
+  const modeShort =
     settings.answerMode === 'fast'
-      ? '极快极简（按 1. 2. 3. 输出 2–3 条大白话，总字数 60–100 字，不写关键词标题、不分小节、不举例不延伸）'
-      : '标准（### 核心要点 放「要点A → 要点B → 要点C」 + ### 展开详述 按 1. 2. 3. 精炼口语要点展开，约 150–220 字）'
-
-  const styleLine =
-    settings.answerStyle === 'custom'
-      ? `- 回答风格：${ANSWER_STYLE_LABEL.custom}（严格遵循 system 中的自定义风格提示词）`
-      : `- 回答风格：${ANSWER_STYLE_LABEL.default}（大白话 + 硬核因果，去书面腔）`
-
-  return [
-    '【本轮作答要求（若与前序历史回答的风格或篇幅不同，务必以本轮为准，禁止沿用历史排版）】',
-    `- 输出模式：${modeLabel}`,
-    styleLine
-  ].join('\n')
+      ? '极快极简（2–3 条大白话，60–100 字，不分小节）'
+      : '标准（### 核心要点 + ### 展开详述，150–220 字）'
+  return `【本轮格式】${modeShort}`
 }
 
 export const SKIP_GATE_TOKEN = '[SKIP]'
@@ -217,6 +202,7 @@ export interface BuildQaMessagesParams {
   recentTranscripts?: TranscriptSegment[]
   enableSkipGate?: boolean
   gatingInstruction?: string
+  voiceprintHint?: string
 }
 
 export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[] {
@@ -232,7 +218,8 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     retrievedKnowledgeBlocks = [],
     recentTranscripts = [],
     enableSkipGate = false,
-    gatingInstruction
+    gatingInstruction,
+    voiceprintHint
   } = params
 
   const hasResume = Boolean(resume && resume.content.trim())
@@ -280,8 +267,9 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     buildRetrievedKnowledgeBlock(retrievedKnowledgeBlocks),
     buildRecentTranscriptBlock(recentTranscripts),
     trimmedQuestion,
-    buildPerTurnDirective(settings),
-    resolvedGatingBlock
+    buildPerTurnDirective(settings, historySlice.length > 0),
+    resolvedGatingBlock,
+    voiceprintHint?.trim() || ''
   ].filter(Boolean)
 
   const userTextWithContext = ephemeralUserParts.join('\n\n')

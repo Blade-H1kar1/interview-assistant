@@ -166,7 +166,11 @@ function FloatingQaBody({
               <div className="mb-1 text-[11px] font-semibold tracking-wide text-[var(--accent)]">
                 精简要点
               </div>
-              <MarkdownContent content={displayQa.briefAnswer} fontSize={fontSize} />
+              <MarkdownContent
+                content={displayQa.briefAnswer}
+                fontSize={fontSize}
+                isStreaming={showingStreaming}
+              />
             </div>
           )}
 
@@ -177,7 +181,11 @@ function FloatingQaBody({
                   详细展开
                 </div>
               )}
-              <MarkdownContent content={detailedContent} fontSize={fontSize} />
+              <MarkdownContent
+                content={detailedContent}
+                fontSize={fontSize}
+                isStreaming={showingStreaming}
+              />
             </div>
           )}
 
@@ -299,17 +307,22 @@ export function FloatingOverlayView({
     container.scrollTop = container.scrollHeight
   }, [activeStreaming?.rawAnswer])
 
-  // Dynamically fit floating window height to rendered content
+  // Dynamically fit floating window height to rendered content (throttled during streaming)
   React.useEffect(() => {
     if (!window.interviewAssist?.resizeFloatingHeight) return
 
     let rafId: number | null = null
-    const measureAndResize = (): void => {
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null
+    let lastResizeAt = 0
+    const RESIZE_THROTTLE_MS = 80
+
+    const runResize = (): void => {
       if (rafId !== null) {
         cancelAnimationFrame(rafId)
       }
       rafId = requestAnimationFrame(() => {
         rafId = null
+        lastResizeAt = performance.now()
         const headerHeight = headerRef.current?.offsetHeight ?? 36
         const bannersHeight = bannersRef.current?.offsetHeight ?? 0
         // Outer hairline border (2px) + 4px buffer
@@ -329,6 +342,22 @@ export function FloatingOverlayView({
       })
     }
 
+    const measureAndResize = (): void => {
+      const elapsed = performance.now() - lastResizeAt
+      if (elapsed >= RESIZE_THROTTLE_MS) {
+        if (throttleTimer !== null) {
+          clearTimeout(throttleTimer)
+          throttleTimer = null
+        }
+        runResize()
+      } else if (throttleTimer === null) {
+        throttleTimer = setTimeout(() => {
+          throttleTimer = null
+          runResize()
+        }, RESIZE_THROTTLE_MS - elapsed)
+      }
+    }
+
     measureAndResize()
 
     const observer = new ResizeObserver(measureAndResize)
@@ -344,6 +373,7 @@ export function FloatingOverlayView({
 
     return () => {
       observer.disconnect()
+      if (throttleTimer !== null) clearTimeout(throttleTimer)
       if (rafId !== null) cancelAnimationFrame(rafId)
     }
   }, [

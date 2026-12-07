@@ -9,7 +9,7 @@ import {
   type TranscriptStreamEvent
 } from '@shared/domain'
 import { EchoDeduplicator } from './echo-dedup'
-import { AdaptiveEchoGate } from './echo-gate'
+import { AdaptiveEchoGate, computePcmRms } from './echo-gate'
 import { PcmRingBuffer } from './pcm-ring-buffer'
 import type {
   AsrProviderPort,
@@ -25,6 +25,9 @@ import {
 } from './voiceprint-service'
 
 const TAIL_ROUNDING_TOLERANCE_MS = 250
+const SYSTEM_SPEECH_ACTIVE_RMS = 0.008
+const MIC_SPEECH_ACTIVE_RMS = 0.012
+const STALE_INTERIM_CLEAR_MS = 6_000
 const RECONNECT_BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const
 const RECONNECT_EXHAUSTED_MESSAGE = '语音识别连接已断开，自动重连失败，请重新开始监听'
 
@@ -53,6 +56,7 @@ export interface AsrSessionManagerDeps {
   scoreMicSegment?: (pcmSlice: Buffer) => VoiceprintScoreResult
   isVoiceprintReady?: () => boolean
   canUseAiSpeakerAttribution?: () => boolean
+  onChannelSpeechActivity?: (channel: AudioChannel, isActive: boolean, nowMs: number) => void
   clock: Clock
 }
 
@@ -77,6 +81,7 @@ export class AsrSessionManager {
   private readonly channelTokens = new Map<AudioChannel, number>()
   private readonly reconnectingChannels = new Set<AudioChannel>()
   private readonly reconnectTimers = new Map<AudioChannel, TimerHandle>()
+  private readonly interimStaleTimers = new Map<AudioChannel, TimerHandle>()
 
   private activeSessionId: string | null = null
   private captureMode: CaptureMode = 'dual'
@@ -206,6 +211,7 @@ export class AsrSessionManager {
 
   async stop(): Promise<AudioCaptureStatus> {
     this.cancelAllReconnects()
+    this.clearAllInterimStaleTimers()
     this.channelTokens.clear()
     const streams = Array.from(this.activeStreams.values())
     this.activeStreams.clear()
@@ -240,10 +246,25 @@ export class AsrSessionManager {
 
     if (this.captureMode === 'dual') {
       if (channel === 'system') {
-        this.echoGate.onSystemPcm(chunk, nowMs)
-      } else if (channel === 'mic' && this.activeStreams.has('system')) {
-        outgoingChunk = this.echoGate.processMicPcm(chunk, nowMs).pcm
+        const sysRms = this.echoGate.onSystemPcm(chunk, nowMs)
+        this.deps.onChannelSpeechActivity?.('system', sysRms >= SYSTEM_SPEECH_ACTIVE_RMS, nowMs)
+      } else if (channel === 'mic') {
+        if (this.activeStreams.has('system')) {
+          const gateResult = this.echoGate.processMicPcm(chunk, nowMs)
+          outgoingChunk = gateResult.pcm
+          this.deps.onChannelSpeechActivity?.(
+            'mic',
+            !gateResult.muted && gateResult.micRms >= MIC_SPEECH_ACTIVE_RMS,
+            nowMs
+          )
+        } else {
+          const micRms = computePcmRms(chunk)
+          this.deps.onChannelSpeechActivity?.('mic', micRms >= MIC_SPEECH_ACTIVE_RMS, nowMs)
+        }
       }
+    } else if (channel === 'mic') {
+      const micRms = computePcmRms(chunk)
+      this.deps.onChannelSpeechActivity?.('mic', micRms >= MIC_SPEECH_ACTIVE_RMS, nowMs)
     }
 
     const stream = this.activeStreams.get(channel)
@@ -254,6 +275,18 @@ export class AsrSessionManager {
 
   sliceMicPcmBuffer(startMs: number, endMs: number): Buffer {
     return this.micRingBuffer.sliceByMs(startMs, endMs)
+  }
+
+  scoreRecentMicVoiceprint(windowMs = 1600): VoiceprintScoreResult | null {
+    if (!this.deps.isVoiceprintReady?.() || !this.deps.scoreMicSegment) {
+      return null
+    }
+    const range = this.micRingBuffer.getAvailableRangeMs()
+    if (range.endMs <= range.startMs) return null
+    const sliceStart = Math.max(range.startMs, range.endMs - windowMs)
+    const pcmSlice = this.micRingBuffer.sliceByMs(sliceStart, range.endMs)
+    if (pcmSlice.length === 0) return null
+    return this.deps.scoreMicSegment(pcmSlice)
   }
 
   getActiveSessionId(): string | null {
@@ -308,6 +341,38 @@ export class AsrSessionManager {
     }
     this.reconnectTimers.clear()
     this.reconnectingChannels.clear()
+  }
+
+  private clearInterimStaleTimer(channel: AudioChannel): void {
+    const timer = this.interimStaleTimers.get(channel)
+    if (timer) {
+      timer.cancel()
+      this.interimStaleTimers.delete(channel)
+    }
+  }
+
+  private clearAllInterimStaleTimers(): void {
+    for (const timer of this.interimStaleTimers.values()) {
+      timer.cancel()
+    }
+    this.interimStaleTimers.clear()
+  }
+
+  private armInterimStaleTimer(sessionId: string, channel: AudioChannel): void {
+    this.clearInterimStaleTimer(channel)
+    const timer = this.scheduleTimer(() => {
+      this.interimStaleTimers.delete(channel)
+      if (!this.active || this.activeSessionId !== sessionId) return
+      if (channel === 'system') {
+        this.echoDedup.clearSystemInterim()
+      }
+      this.emit({
+        type: 'interimCleared',
+        sessionId,
+        channel
+      })
+    }, STALE_INTERIM_CLEAR_MS)
+    this.interimStaleTimers.set(channel, timer)
   }
 
   private async openChannel(
@@ -507,6 +572,7 @@ export class AsrSessionManager {
     if (!this.activeSessionId) return
 
     if (!event.isFinal) {
+      this.armInterimStaleTimer(this.activeSessionId, 'mic')
       this.emit({
         type: 'interim',
         sessionId: this.activeSessionId,
@@ -518,6 +584,7 @@ export class AsrSessionManager {
       })
       return
     }
+    this.clearInterimStaleTimer('mic')
 
     const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
     const score: VoiceprintScoreResult = this.deps.scoreMicSegment
@@ -556,7 +623,20 @@ export class AsrSessionManager {
   private handleTranscript(channel: AudioChannel, event: AsrTranscriptCallbackEvent): void {
     if (!this.active || !this.activeSessionId) return
     const text = event.text.trim()
-    if (!text) return
+    if (!text) {
+      if (event.isFinal) {
+        this.clearInterimStaleTimer(channel)
+        if (channel === 'system') {
+          this.echoDedup.clearSystemInterim()
+        }
+        this.emit({
+          type: 'interimCleared',
+          sessionId: this.activeSessionId,
+          channel
+        })
+      }
+      return
+    }
 
     if (this.captureMode === 'mic' && channel === 'mic') {
       this.handleSingleMicTranscript(event, text)
@@ -575,6 +655,7 @@ export class AsrSessionManager {
           (this.echoGate.isSuppressingSpeakerEcho(nowMs) ||
             this.echoDedup.shouldSuppressMicInterim(text, nowMs))
         ) {
+          this.clearInterimStaleTimer('mic')
           this.emit({
             type: 'interimCleared',
             sessionId: this.activeSessionId,
@@ -583,6 +664,7 @@ export class AsrSessionManager {
           return
         }
       }
+      this.armInterimStaleTimer(this.activeSessionId, channel)
       this.emit({
         type: 'interim',
         sessionId: this.activeSessionId,
@@ -594,6 +676,8 @@ export class AsrSessionManager {
       })
       return
     }
+
+    this.clearInterimStaleTimer(channel)
 
     if (this.captureMode === 'dual') {
       if (channel === 'mic') {

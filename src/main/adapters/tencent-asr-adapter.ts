@@ -124,7 +124,8 @@ export function parseTencentAsrMessage(rawData: string): ParsedTencentMessage {
 
   if (payload.result && typeof payload.result.voice_text_str === 'string') {
     const text = payload.result.voice_text_str.trim()
-    if (!text) {
+    const isFinal = payload.result.slice_type === 2
+    if (!text && !isFinal) {
       return payload.final === 1 ? { kind: 'final' } : { kind: 'ignore' }
     }
     return {
@@ -133,7 +134,7 @@ export function parseTencentAsrMessage(rawData: string): ParsedTencentMessage {
         text,
         startMs: typeof payload.result.start_time === 'number' ? payload.result.start_time : 0,
         endMs: typeof payload.result.end_time === 'number' ? payload.result.end_time : 0,
-        isFinal: payload.result.slice_type === 2
+        isFinal
       }
     }
   }

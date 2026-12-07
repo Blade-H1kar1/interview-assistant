@@ -162,6 +162,20 @@ export class OpenAiLlmClient implements LlmClientPort {
     }
   }
 
+  async warmupConnection(config: LlmResolvedConfig): Promise<void> {
+    if (!config.baseUrl.trim()) return
+    const client = this.getClient(config)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2_500)
+    try {
+      await client.models.list({ signal: controller.signal })
+    } catch {
+      // Best-effort TCP/TLS keep-alive warmup; ignore auth/endpoint differences
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   async testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult> {
     const client = this.getClient(config)
     const startedAt = Date.now()

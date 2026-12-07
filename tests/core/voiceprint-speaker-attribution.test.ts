@@ -347,11 +347,13 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     const session = core.createSession({ title: '停顿协调与手动纠偏测试', captureMode: 'mic' })
     await core.startAudioCapture(session.id)
 
-    // 1. Short/unenrolled segment resolved by AI as 'me' -> silence trigger MUST NOT fire Q&A
+    // 1. Short/unenrolled segment triggers immediately without blocking on AI attribution;
+    //    unified [SKIP] gate lets the main LLM skip candidate self-speech while background AI still updates speaker label
     let resolveFirstAi!: (val: string) => void
     llmClient.nextCompleteHandlers.push(
       () => new Promise<string>((resolve) => { resolveFirstAi = resolve })
     )
+    llmClient.nextChunks = ['[SKIP]']
     asrProvider.emitTranscript('mic', {
       text: '你是说怎么排查内存泄漏吗，我先说一下思路。',
       startMs: 0,
@@ -359,15 +361,15 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       isFinal: true
     })
 
-    // Advance past silence timeout while AI attribution is still in flight
+    // Advance past silence timeout while AI attribution is still in flight -> main QA does NOT block
     clock.advanceMs(700)
     await flushAsync()
-    expect(llmClient.streamRequests).toHaveLength(0)
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)!.qaRecords).toHaveLength(0)
 
-    // Now AI resolves it as ME
+    // Background AI attribution still resolves speaker to 'me' asynchronously
     resolveFirstAi('ME')
     await flushAsync()
-    expect(llmClient.streamRequests).toHaveLength(0)
     expect(core.getSessionDetail(session.id)!.transcriptSegments[0].speaker).toBe('me')
 
     // 2. Manual speaker override: switch seg[0] from 'me' to 'interviewer' -> persists and feeds next AI context
@@ -393,9 +395,10 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     expect(secondPrompt).toContain('面试官：你是说怎么排查内存泄漏吗')
 
     // Silence trigger fired Q&A with unified [SKIP] (no [SKIP:ME] or [SKIP:INTERVIEWER])
-    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(llmClient.streamRequests).toHaveLength(2)
+    expect(core.getSessionDetail(session.id)!.qaRecords).toHaveLength(1)
     const qaUserMsg = String(
-      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+      llmClient.streamRequests[1].messages[llmClient.streamRequests[1].messages.length - 1].content
     )
     expect(qaUserMsg).toContain('[SKIP]')
     expect(qaUserMsg).not.toContain('[SKIP:ME]')

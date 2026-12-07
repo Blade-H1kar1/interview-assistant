@@ -1,5 +1,7 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFile, mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+
+const MAX_LLM_DEBUG_LOG_FILES = 10
 import type { AnswerMode, AnswerStyle, QaTriggerType } from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
@@ -45,9 +47,40 @@ function formatMessageContent(content: LlmChatMessage['content']): string {
     .join('\n\n')
 }
 
+const pendingWriteChains = new Map<string, Promise<void>>()
+
+export async function flushLlmDebugLogs(): Promise<void> {
+  await Promise.all(Array.from(pendingWriteChains.values()))
+}
+
+function enqueueAsyncDirOp(dirKey: string, task: () => Promise<void>): void {
+  const prev = pendingWriteChains.get(dirKey) ?? Promise.resolve()
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .catch(() => {})
+    .finally(() => {
+      if (pendingWriteChains.get(dirKey) === next) {
+        pendingWriteChains.delete(dirKey)
+      }
+    })
+  pendingWriteChains.set(dirKey, next)
+}
+
+async function pruneOldLogs(logDir: string, maxFiles = MAX_LLM_DEBUG_LOG_FILES): Promise<void> {
+  try {
+    const entries = await readdir(logDir)
+    const mdFiles = entries.filter((name) => name.endsWith('.md')).sort()
+    if (mdFiles.length <= maxFiles) return
+    const toDelete = mdFiles.slice(0, mdFiles.length - maxFiles)
+    await Promise.all(toDelete.map((name) => unlink(join(logDir, name)).catch(() => {})))
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
   try {
-    mkdirSync(params.logDir, { recursive: true })
     const shortId = params.requestId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'req'
     const seq = String(params.sequenceNo).padStart(2, '0')
     const fileName = `${formatFileTimestamp(params.timestamp)}_q${seq}_${shortId}.md`
@@ -82,7 +115,12 @@ export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
       ].join('\n')
     })
 
-    writeFileSync(filePath, `${metaLines.join('\n')}\n\n${messageBlocks.join('\n')}`, 'utf-8')
+    const content = `${metaLines.join('\n')}\n\n${messageBlocks.join('\n')}`
+    enqueueAsyncDirOp(params.logDir, async () => {
+      await mkdir(params.logDir, { recursive: true })
+      await writeFile(filePath, content, 'utf-8')
+      await pruneOldLogs(params.logDir)
+    })
     return filePath
   } catch {
     return null
@@ -118,7 +156,10 @@ export function appendLlmResponseLog(
       lines.push(`Error: ${result.message}`)
     }
     lines.push('')
-    appendFileSync(filePath, `\n${lines.join('\n')}`, 'utf-8')
+    const payload = `\n${lines.join('\n')}`
+    enqueueAsyncDirOp(dirname(filePath), async () => {
+      await appendFile(filePath, payload, 'utf-8')
+    })
   } catch {
     // Never break Q&A flow on debug log failure
   }

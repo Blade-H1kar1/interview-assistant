@@ -39,7 +39,7 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
     this.targetRate = 16000
-    this.chunkSamples = 1600 // 100ms @ 16kHz
+    this.chunkSamples = 640 // 40ms @ 16kHz for lower streaming latency
     this.ratio = sampleRate / this.targetRate
     this.phase = 0
     this.outBuffer = new Int16Array(this.chunkSamples)
@@ -275,7 +275,7 @@ export class RendererAudioCaptureController {
     }
 
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
-    const disableMicProcessing = captureMode === 'mic'
+    const disableMicProcessing = false
 
     const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array): void => {
       this.levels[channel] = computePcm16RmsLevel(pcmBytes)
@@ -384,7 +384,7 @@ export async function runAudioSelfCheck(
               emitLevels(false)
             },
             options.micDeviceId,
-            options.captureMode === 'mic'
+            false
           )
           if (options.signal?.aborted) {
             stopChannelPipeline(pipeline)
@@ -471,7 +471,7 @@ export async function startMicPcmCapture(
     'mic',
     (_channel, pcmBytes) => onPcm(pcmBytes),
     micDeviceId,
-    true
+    false
   )
   let stopped = false
   return () => {

@@ -1076,6 +1076,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     isVoiceprintReady: () => voiceprintService.hasReadyProfile(),
     canUseAiSpeakerAttribution: () =>
       readSettings().singleMicAiSpeakerEnabled && isLlmReadyForAutoTrigger(),
+    onChannelSpeechActivity: (channel, isActive, nowMs) => {
+      triggerEngine.notifyChannelSpeechActivity(channel, isActive, nowMs)
+    },
     clock
   })
 
@@ -1322,6 +1325,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     triggerType: QaTriggerType
     enableSkipGate: boolean
     segmentIds?: string[]
+    contextSegments?: string[]
+    voiceprintHint?: string
   }): Promise<QaRecord | null> {
     const session = requireSessionById(params.sessionId)
     if (!llmClient) {
@@ -1375,6 +1380,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     const recentTranscripts = listRecentTranscriptSegments(session.id)
     const recentContextTexts = [
+      ...(params.contextSegments ?? []),
       ...existingRecords.slice(-2).flatMap((record) => [
         record.questionText,
         record.briefAnswer || record.detailedAnswer.slice(0, 200)
@@ -1402,7 +1408,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       directKnowledgeBlocks: retrievedKnowledge.directBlocks,
       retrievedKnowledgeBlocks: retrievedKnowledge.retrievedBlocks,
       recentTranscripts,
-      enableSkipGate: params.enableSkipGate
+      enableSkipGate: params.enableSkipGate,
+      voiceprintHint: params.voiceprintHint
     })
 
     const debugLogFilePath = llmDebugLogDir
@@ -1437,18 +1444,54 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     }
 
-    const emitDelta = (delta: string, fullText: string): void => {
-      if (myGeneration !== qaGeneration) return
-      const sections = splitTwoSectionAnswer(fullText, settings.answerMode)
+    const DELTA_FLUSH_INTERVAL_MS = 40
+    let lastDeltaEmitRealMs = 0
+    let pendingDeltaBuf = ''
+    let pendingFullText = ''
+    let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearDeltaFlushTimer = (): void => {
+      if (deltaFlushTimer !== null) {
+        clearTimeout(deltaFlushTimer)
+        deltaFlushTimer = null
+      }
+    }
+
+    const flushPendingDelta = (): void => {
+      clearDeltaFlushTimer()
+      if (!pendingDeltaBuf || myGeneration !== qaGeneration) {
+        pendingDeltaBuf = ''
+        return
+      }
+      const deltaToSend = pendingDeltaBuf
+      const fullToSend = pendingFullText
+      pendingDeltaBuf = ''
+      lastDeltaEmitRealMs = Date.now()
+      const sections = splitTwoSectionAnswer(fullToSend, settings.answerMode)
       emitQaEvent({
         type: 'delta',
         requestId,
         sessionId: session.id,
-        delta,
-        rawAnswer: fullText,
+        delta: deltaToSend,
+        rawAnswer: fullToSend,
         briefAnswer: sections.briefAnswer,
         detailedAnswer: sections.detailedAnswer
       })
+    }
+
+    const emitDelta = (delta: string, fullText: string): void => {
+      if (myGeneration !== qaGeneration) return
+      pendingDeltaBuf += delta
+      pendingFullText = fullText
+      const nowRealMs = Date.now()
+      if (lastDeltaEmitRealMs === 0 || nowRealMs - lastDeltaEmitRealMs >= DELTA_FLUSH_INTERVAL_MS) {
+        flushPendingDelta()
+      } else if (deltaFlushTimer === null) {
+        deltaFlushTimer = setTimeout(
+          flushPendingDelta,
+          Math.max(1, DELTA_FLUSH_INTERVAL_MS - (nowRealMs - lastDeltaEmitRealMs))
+        )
+      }
     }
 
     const streamController = createSkipGateStreamController({
@@ -1516,6 +1559,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
 
       const finalized = streamController.finalize(streamedResult)
+      flushPendingDelta()
       if (finalized === null) {
         return finalizeSkipped()
       }
@@ -1546,6 +1590,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
       throw err
     } finally {
+      clearDeltaFlushTimer()
       if (activeQaExecution?.generation === myGeneration) {
         activeQaExecution = null
       }
@@ -1632,7 +1677,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         questionText: request.questionText,
         triggerType: request.triggerType,
         enableSkipGate: request.enableSkipGate,
-        segmentIds: request.segmentIds
+        segmentIds: request.segmentIds,
+        contextSegments: request.contextSegments,
+        voiceprintHint: request.voiceprintHint
       })
       return record !== null
     },
@@ -1644,8 +1691,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
             startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
-    waitForPendingSpeakerAttribution: (segmentIds) =>
-      transcriptPostProcessor.waitForSpeakerResolution(segmentIds),
+    scoreRecentMicSpeech: () => asrSessionManager.scoreRecentMicVoiceprint(),
     clock
   })
 
@@ -2117,11 +2163,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const settings = readSettings()
       captureTargetSessionId = session.id
       try {
-        return await asrSessionManager.start(
+        const status = await asrSessionManager.start(
           session.id,
           session.captureMode,
           isMicTranscriptionRequired(settings)
         )
+        if (isLlmReadyForAutoTrigger()) {
+          void llmClient?.warmupConnection?.(resolveLlmConfig())
+        }
+        return status
       } finally {
         captureTargetSessionId = null
       }
