@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { TranscriptStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { openDatabase } from '../../src/main/core/db'
+import { computePcmRms } from '../../src/main/core/echo-gate'
 import { extractActiveSpeechPcm, hasActiveSpeech } from '../../src/main/core/pcm-vad'
+import { SKIP_GATE_TOKEN } from '../../src/main/core/prompt-builder'
 import { conditionRealAudioSamples } from '../../src/main/adapters/sherpa-voiceprint-matcher'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
@@ -400,7 +402,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     const qaUserMsg = String(
       llmClient.streamRequests[1].messages[llmClient.streamRequests[1].messages.length - 1].content
     )
-    expect(qaUserMsg).toContain('[SKIP]')
+    expect(qaUserMsg).toContain(`单个字符 ${SKIP_GATE_TOKEN}`)
     expect(qaUserMsg).not.toContain('[SKIP:ME]')
     expect(qaUserMsg).not.toContain('[SKIP:INTERVIEWER]')
 
@@ -456,11 +458,11 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     core.onTranscriptStreamEvent((e) => events.push(e))
     await core.startAudioCapture(session.id)
 
-    // 1. Audio gate mutes speaker echo on mic channel while system audio is active
+    // 1. Audio gate softly attenuates speaker echo on mic channel while system audio is active
     core.pushAudioPcm('system', makeSinePcmMs(40, 12_000))
     core.pushAudioPcm('mic', makeSinePcmMs(40, 3_000))
     const micStream = asrProvider.getActiveStream('mic')!
-    expect(micStream.receivedChunks[0].every((b) => b === 0)).toBe(true)
+    expect(computePcmRms(micStream.receivedChunks[0])).toBeLessThan(0.002)
 
     // 2. Interim suppression: mic interim matching system interim is NOT emitted
     asrProvider.emitTranscript('system', {

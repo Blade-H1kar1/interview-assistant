@@ -33,14 +33,14 @@ describe('AdaptiveEchoGate — dual-mode acoustic echo gating', () => {
     gate.onSystemPcm(sysSpeech, 1000)
     const duringActive = gate.processMicPcm(speakerEcho, 1000)
     expect(duringActive.muted).toBe(true)
-    expect(computePcmRms(duringActive.pcm)).toBe(0)
+    expect(computePcmRms(duringActive.pcm)).toBeLessThan(0.002)
     expect(duringActive.pcm.length).toBe(speakerEcho.length)
 
     // System stops, still within 300ms hangover window (t = 1200ms)
     gate.onSystemPcm(makeSinePcm(40, 0), 1200)
     const duringHangover = gate.processMicPcm(makeSinePcm(40, 1_500), 1200)
     expect(duringHangover.muted).toBe(true)
-    expect(computePcmRms(duringHangover.pcm)).toBe(0)
+    expect(computePcmRms(duringHangover.pcm)).toBeLessThan(0.002)
 
     // Hangover expires (t = 1350ms > 1000 + 300)
     gate.onSystemPcm(makeSinePcm(40, 0), 1350)
@@ -97,12 +97,35 @@ describe('AdaptiveEchoGate — dual-mode acoustic echo gating', () => {
     gate.onSystemPcm(sysSpeech, 1000)
     const first = gate.processMicPcm(agcBoostedEcho, 1050)
     expect(first.muted).toBe(true)
-    expect(computePcmRms(first.pcm)).toBe(0)
+    expect(computePcmRms(first.pcm)).toBeLessThan(0.002)
     expect(gate.isSuppressingSpeakerEcho(1050)).toBe(true)
 
     gate.onSystemPcm(sysSpeech, 1100)
     const second = gate.processMicPcm(agcBoostedEcho, 1180)
     expect(second.muted).toBe(true)
-    expect(computePcmRms(second.pcm)).toBe(0)
+    expect(computePcmRms(second.pcm)).toBeLessThan(0.002)
+  })
+
+  it('does not prematurely drop to headphone mode during initial 180ms speaker propagation delay', () => {
+    const gate = new AdaptiveEchoGate({ acousticDelayWindowMs: 180 })
+    const sysSpeech = makeSinePcm(40, 12_000)
+    const micSilence = makeSinePcm(40, 20)
+    const delayedSpeakerEcho = makeSinePcm(40, 3_600)
+
+    // First 120ms: speaker sound has not yet reached the mic (acoustic + driver delay)
+    for (let i = 0; i < 4; i += 1) {
+      const t = 1000 + i * 40
+      gate.onSystemPcm(sysSpeech, t)
+      const res = gate.processMicPcm(micSilence, t)
+      expect(res.muted).toBe(true)
+    }
+    // Coupling must remain in speaker range, not prematurely dropped to headphone mode
+    expect(gate.getCouplingGain()).toBeGreaterThan(0.5)
+
+    // At t=1160ms, delayed speaker echo arrives at mic -> still cleanly suppressed
+    gate.onSystemPcm(makeSinePcm(40, 0), 1160)
+    const delayed = gate.processMicPcm(delayedSpeakerEcho, 1160)
+    expect(delayed.muted).toBe(true)
+    expect(computePcmRms(delayed.pcm)).toBeLessThan(0.002)
   })
 })

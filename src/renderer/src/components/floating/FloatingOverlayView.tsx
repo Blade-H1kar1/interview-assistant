@@ -28,7 +28,8 @@ import {
   type InterviewSessionDetail,
   type LlmConfigSummary,
   type QaRecord,
-  type Speaker
+  type Speaker,
+  type TurnPhase
 } from '@shared/domain'
 import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
@@ -45,6 +46,7 @@ interface FloatingOverlayViewProps {
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary
   audioCaptureStatus: AudioCaptureStatus
+  turnPhase: TurnPhase
   interimTranscripts: Partial<Record<AudioChannel, InterimTranscriptState>>
   streamingQa: StreamingQaState | null
   qaCheckingSessionId: string | null
@@ -205,6 +207,7 @@ export function FloatingOverlayView({
   llmConfig,
   asrConfig,
   audioCaptureStatus,
+  turnPhase,
   interimTranscripts,
   streamingQa,
   qaCheckingSessionId,
@@ -379,13 +382,12 @@ export function FloatingOverlayView({
   }, [
     session?.id,
     displayQa?.questionText,
-    displayQa?.rawAnswer,
+    showingStreaming,
     selectedIndex,
     error,
     shortcutNotice,
     clickThroughEnabled,
     showLiveTranscript,
-    latestLiveTranscript?.text,
     settings.answerFontSize
   ])
 
@@ -483,6 +485,11 @@ export function FloatingOverlayView({
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
                 <Loader2 className="h-2.5 w-2.5 animate-spin" />
                 <span>识别中</span>
+              </span>
+            )}
+            {isCapturingThisSession && turnPhase === 'user_speaking' && !isCheckingQa && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <span>作答中·已锁定</span>
               </span>
             )}
           </div>

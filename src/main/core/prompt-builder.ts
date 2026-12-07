@@ -54,6 +54,24 @@ export function splitTwoSectionAnswer(
     return { briefAnswer: afterBrief, detailedAnswer: '' }
   }
 
+  // Zero-prefix-tax separator: first line(s) are core takeaway, separated by `---` from details
+  const separatorMatch = /\n\s*---+\s*(?:\n|$)/.exec(trimmed)
+  if (separatorMatch) {
+    const beforeSep = trimmed.slice(0, separatorMatch.index).trim()
+    const afterSep = trimmed.slice(separatorMatch.index + separatorMatch[0].length).trim()
+    if (beforeSep) {
+      return {
+        briefAnswer: beforeSep,
+        detailedAnswer: afterSep
+      }
+    }
+  }
+
+  // While streaming the opening core-takeaway line before `---` arrives, render it directly in briefAnswer
+  if (!trimmed.includes('\n') && !/^\s*(?:1\.|[-*•]|#)/.test(trimmed)) {
+    return { briefAnswer: trimmed, detailedAnswer: '' }
+  }
+
   return { briefAnswer: '', detailedAnswer: trimmed }
 }
 
@@ -92,18 +110,16 @@ function buildFormatInstruction(settings: AppSettings): string {
 
   const lines = [
     `【输出模式：标准（核心要点 + 展开详述）】${customOverrideHint}`,
-    '请严格按以下两段 Markdown 结构输出：',
-    '### 核心要点',
-    '给出一行逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住主干。',
-    '### 展开详述',
-    '按 `1.`、`2.`、`3.` 编号分点用精炼大白话展开原理、关键对比或工程实践（2–4 条，总字数约 150–220 字，绝不写成冗长百科全书）；涉及代码或对比时可按需使用代码块或表格。'
+    '为保证首字零延迟，不要输出任何标题前缀，严格按以下两段结构直接输出：',
+    '第一行直接给出一行核心要点逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住主干。',
+    '第二行单独输出分隔符 `---`。',
+    '分隔符下方直接展开详述：按 `1.`、`2.`、`3.` 编号分点用精炼大白话讲清原理、关键对比或工程实践（2–4 条，总字数约 150–220 字，绝不写成冗长百科全书）；涉及代码或对比时可按需使用代码块或表格。'
   ]
   if (settings.answerStyle !== 'custom') {
     lines.push(
       '【输出示范（仅模仿排版、长度与大白话口吻，切勿照搬示例内容）】',
-      '### 核心要点',
       'Hash 不能范围查 → 红黑树太高磁盘 IO 多 → B+ 树矮胖 + 叶子链表扫范围快',
-      '### 展开详述',
+      '---',
       '1. Hash 虽然等值查很快，但不支持范围查询和排序。',
       '2. 红黑树是二叉树，千万级数据下树高有二十多层，查一次要几十次磁盘 IO，太慢了。',
       '3. B+ 树的非叶子节点只存索引不存数据，单个节点能存上千个指针，所以树特别“矮胖”，千万级数据也只要 3 到 4 层，最多三四次 IO 就能查到；而且所有数据都在叶子节点并连成双向链表，范围查询和排序直接顺着链表扫就行。'
@@ -130,16 +146,17 @@ function buildPerTurnDirective(settings: AppSettings, hasHistory: boolean): stri
   const modeShort =
     settings.answerMode === 'fast'
       ? '极快极简（2–3 条大白话，60–100 字，不分小节）'
-      : '标准（### 核心要点 + ### 展开详述，150–220 字）'
+      : '标准（首行核心要点抓手 + --- + 展开详述，150–220 字）'
   return `【本轮格式】${modeShort}`
 }
 
-export const SKIP_GATE_TOKEN = '[SKIP]'
+export const SKIP_GATE_TOKEN = '~'
+export const LEGACY_SKIP_GATE_TOKEN = '[SKIP]'
 
 export function buildSkipGateInstruction(): string {
   return [
     '【静默停顿门控】',
-    `当前内容来自停顿自动触发，可能是寒暄、过渡语、设备确认或背景陈述，而非需要回答的面试题。如果这段内容不是面试官提出的新问题或追问，请严格只输出 ${SKIP_GATE_TOKEN}，不要附加任何解释或标点。若是面试官的新提问或追问，请直接按上述格式作答，不要输出任何标记前缀。`
+    `当前内容来自停顿自动触发，可能是寒暄、过渡语、设备确认或背景陈述，而非需要回答的面试题。如果这段内容不是面试官提出的新问题或追问，请严格只输出单个字符 ${SKIP_GATE_TOKEN}，不要附加任何解释或标点。若是面试官的新提问或追问，请直接按上述格式作答，不要输出任何标记前缀。`
   ].join('\n')
 }
 
@@ -248,13 +265,18 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
   const messages: LlmChatMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }]
 
   const historySlice = recentQaRecords.slice(-MAX_HISTORY_TURNS)
-  for (const record of historySlice) {
+  const fullHistoryStartIndex = Math.max(0, historySlice.length - 2)
+  historySlice.forEach((record, index) => {
     messages.push({ role: 'user', content: record.questionText })
+    const isRecentTurn = index >= fullHistoryStartIndex
+    const assistantContent = isRecentTurn
+      ? record.rawAnswer || record.detailedAnswer || record.briefAnswer
+      : record.briefAnswer || record.detailedAnswer.slice(0, 180) || record.rawAnswer.slice(0, 180)
     messages.push({
       role: 'assistant',
-      content: record.rawAnswer || record.detailedAnswer || record.briefAnswer
+      content: assistantContent
     })
-  }
+  })
 
   const trimmedQuestion = questionText.trim()
   const resolvedGatingBlock = gatingInstruction?.trim()

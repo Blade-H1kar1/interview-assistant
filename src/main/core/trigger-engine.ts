@@ -4,9 +4,13 @@ import type {
   QaTriggerType,
   Speaker,
   TranscriptSegment,
-  TranscriptStreamEvent
+  TranscriptStreamEvent,
+  TurnPhase
 } from '@shared/domain'
+import { SKIP_GATE_TOKEN } from './prompt-builder'
 import type { Clock, TimerHandle } from './ports'
+
+export type { TurnPhase }
 
 export interface TriggerPolicyConfig {
   keywordTriggerEnabled: boolean
@@ -26,14 +30,14 @@ export interface TriggerQaRequest {
   voiceprintHint?: string
 }
 
-export type TurnPhase = 'listening' | 'answering' | 'user_speaking'
-
 export interface TriggerEngineDeps {
   getPolicy: () => TriggerPolicyConfig
   getCaptureMode: () => CaptureMode
   getSessionSegments: (sessionId: string) => TranscriptSegment[]
   onTrigger: (request: TriggerQaRequest) => Promise<boolean>
   getInFlightQa: () => InFlightQaInfo | null
+  onBargeIn?: (sessionId: string) => void
+  onTurnPhaseChanged?: (sessionId: string | null, phase: TurnPhase) => void
   waitForPendingSpeakerAttribution?: (segmentIds: string[]) => Promise<void>
   scoreRecentMicSpeech?: () => {
     decision: 'me' | 'interviewer' | 'uncertain'
@@ -73,6 +77,9 @@ const CONTINUATION_MERGE_WINDOW_MS = 10_000
 const MIN_CONTINUATION_EFFECTIVE_CHARS = 2
 const CONTEXT_PREFIX_WINDOW_MS = 15_000
 const USER_SPEAKING_IDLE_UNLOCK_MS = 2_500
+const MIC_BARGE_IN_ACTIVE_FRAMES = 3
+const SYSTEM_UNLOCK_ACTIVE_FRAMES = 7
+const MIN_INTERIM_UNLOCK_EFFECTIVE_CHARS = 3
 
 const SMALL_TALK_PHRASES = new Set([
   '嗯',
@@ -300,6 +307,9 @@ export class TriggerEngine {
   private lastManualConsumedInterim: ConsumedInterimRef | null = null
   private turnPhase: TurnPhase = 'listening'
   private userSpeakingLastAtMs: number | null = null
+  private userSpeakingTriggerSegmentId: string | null = null
+  private micActiveStreak = 0
+  private systemUnlockStreak = 0
 
   constructor(deps: TriggerEngineDeps) {
     this.deps = deps
@@ -310,21 +320,48 @@ export class TriggerEngine {
     return this.turnPhase
   }
 
+  private setTurnPhase(next: TurnPhase): void {
+    if (this.turnPhase === next) return
+    this.turnPhase = next
+    if (next !== 'user_speaking') {
+      this.userSpeakingTriggerSegmentId = null
+    }
+    this.deps.onTurnPhaseChanged?.(this.activeSessionId, next)
+  }
+
   notifyChannelSpeechActivity(channel: AudioChannel, isActive: boolean, nowMs?: number): void {
     const ts = nowMs ?? this.deps.clock.now().getTime()
-    if (!this.activeSessionId || !isActive) return
+    if (!this.activeSessionId) return
     const captureMode = this.deps.getCaptureMode()
+    if (captureMode !== 'dual') return
+
     const policy = this.deps.getPolicy()
 
-    // Dual-mode: candidate starts speaking on mic -> accelerate pending question & lock answer
-    if (captureMode === 'dual' && channel === 'mic') {
-      this.handleUserStartedSpeaking(this.activeSessionId, captureMode, policy, ts)
+    if (channel === 'mic') {
+      if (!isActive) {
+        this.micActiveStreak = 0
+        return
+      }
+      this.micActiveStreak += 1
+      if (this.micActiveStreak >= MIC_BARGE_IN_ACTIVE_FRAMES) {
+        this.systemUnlockStreak = 0
+        this.handleUserStartedSpeaking(this.activeSessionId, captureMode, policy, ts, null)
+      }
       return
     }
 
-    // Dual-mode: interviewer starts speaking on system -> unlock user_speaking phase
-    if (captureMode === 'dual' && channel === 'system' && this.turnPhase === 'user_speaking') {
-      this.turnPhase = 'listening'
+    if (channel === 'system') {
+      if (!isActive) {
+        this.systemUnlockStreak = 0
+        return
+      }
+      if (this.turnPhase === 'user_speaking') {
+        this.systemUnlockStreak += 1
+        if (this.systemUnlockStreak >= SYSTEM_UNLOCK_ACTIVE_FRAMES) {
+          this.systemUnlockStreak = 0
+          this.setTurnPhase('listening')
+        }
+      }
     }
   }
 
@@ -354,9 +391,25 @@ export class TriggerEngine {
       return
     }
 
+    if (event.type === 'segmentUpdated') {
+      if (
+        this.activeSessionId === event.sessionId &&
+        this.deps.getCaptureMode() === 'mic' &&
+        event.speaker === 'me'
+      ) {
+        this.consumedSegmentIds.add(event.segmentId)
+        this.deferredContextSegmentIds.delete(event.segmentId)
+        const nowMs = this.deps.clock.now().getTime()
+        this.userSpeakingLastAtMs = nowMs
+        this.userSpeakingTriggerSegmentId = event.segmentId
+        this.setTurnPhase('user_speaking')
+        this.cancelSilenceTimer()
+      }
+      return
+    }
+
     if (
       event.type === 'error' ||
-      event.type === 'segmentUpdated' ||
       event.type === 'reconnecting' ||
       event.type === 'reconnected'
     ) {
@@ -383,7 +436,7 @@ export class TriggerEngine {
     this.cancelSilenceTimer()
     this.lastTriggerAtMs = this.deps.clock.now().getTime()
     this.lastManualConsumedInterim = consumedInterim ?? null
-    this.turnPhase = 'answering'
+    this.setTurnPhase('answering')
 
     const segments = this.deps.getSessionSegments(sessionId)
     if (consumedUpToSegmentId) {
@@ -405,6 +458,10 @@ export class TriggerEngine {
     this.consumedSegmentIds.delete(segmentId)
     this.silenceSkippedSegmentIds.delete(segmentId)
     this.deferredContextSegmentIds.delete(segmentId)
+    if (this.userSpeakingTriggerSegmentId === segmentId && this.turnPhase === 'user_speaking') {
+      this.userSpeakingTriggerSegmentId = null
+      this.setTurnPhase('listening')
+    }
   }
 
   extractManualQuickAnswerQuestion(
@@ -470,8 +527,11 @@ export class TriggerEngine {
     this.suppressMicKeywordFinalUntilMs = null
     this.consumedSystemInterimStartMs = null
     this.lastManualConsumedInterim = null
-    this.turnPhase = 'listening'
     this.userSpeakingLastAtMs = null
+    this.userSpeakingTriggerSegmentId = null
+    this.micActiveStreak = 0
+    this.systemUnlockStreak = 0
+    this.setTurnPhase('listening')
   }
 
   private cancelSilenceTimer(): void {
@@ -524,14 +584,21 @@ export class TriggerEngine {
       policy.silenceTriggerEnabled &&
       this.isSilenceEligibleChannel(captureMode, event.channel)
     ) {
-      // Unlock user_speaking when interviewer resumes speaking in dual mode
-      if (captureMode === 'dual' && event.channel === 'system' && this.turnPhase === 'user_speaking') {
-        this.turnPhase = 'listening'
+      // Unlock user_speaking when interviewer resumes with real non-small-talk speech in dual mode
+      if (
+        captureMode === 'dual' &&
+        event.channel === 'system' &&
+        this.turnPhase === 'user_speaking' &&
+        countEffectiveChars(event.text) >= MIN_INTERIM_UNLOCK_EFFECTIVE_CHARS &&
+        !isPureSmallTalk(event.text)
+      ) {
+        this.systemUnlockStreak = 0
+        this.setTurnPhase('listening')
       }
       // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
       this.cancelSilenceTimer()
     } else if (captureMode === 'dual' && event.channel === 'mic') {
-      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs)
+      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, null)
     }
   }
 
@@ -594,7 +661,7 @@ export class TriggerEngine {
     }
 
     if (captureMode === 'dual' && event.channel === 'mic') {
-      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs)
+      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, event.segment.id)
       return
     }
 
@@ -603,21 +670,34 @@ export class TriggerEngine {
       this.isSilenceEligibleChannel(captureMode, event.channel)
     ) {
       if (captureMode === 'mic' && event.segment.speaker === 'me') {
-        this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs)
+        this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, event.segment.id)
         this.cancelSilenceTimer()
         return
       }
       if (this.turnPhase === 'user_speaking') {
+        const isDualRealSystemFinal =
+          captureMode === 'dual' && !isPureSmallTalk(event.segment.text)
+        const isSingleMicInterviewerFinal =
+          captureMode === 'mic' && event.segment.speaker === 'interviewer'
+        const isSingleMicQuestionPenetration =
+          captureMode === 'mic' &&
+          hasQuestionFeature(event.segment.text) &&
+          !isPureSmallTalk(event.segment.text) &&
+          countEffectiveChars(event.segment.text) >= policy.minTriggerCharCount
         if (
-          captureMode === 'dual' ||
-          event.segment.speaker === 'interviewer' ||
-          this.userSpeakingLastAtMs === null ||
-          nowMs - this.userSpeakingLastAtMs >= USER_SPEAKING_IDLE_UNLOCK_MS
+          isDualRealSystemFinal ||
+          isSingleMicInterviewerFinal ||
+          isSingleMicQuestionPenetration ||
+          (captureMode === 'mic' &&
+            (this.userSpeakingLastAtMs === null ||
+              nowMs - this.userSpeakingLastAtMs >= USER_SPEAKING_IDLE_UNLOCK_MS))
         ) {
-          this.turnPhase = 'listening'
+          this.setTurnPhase('listening')
         } else {
-          // Candidate is still speaking in single-mic mode; lock current answer card
-          this.deferredContextSegmentIds.add(event.segment.id)
+          // Candidate is still speaking in single-mic mode (or interviewer only gave a brief backchannel in dual mode)
+          if (captureMode === 'mic') {
+            this.deferredContextSegmentIds.add(event.segment.id)
+          }
           return
         }
       }
@@ -671,7 +751,7 @@ export class TriggerEngine {
     if (!extracted) return false
 
     this.cancelSilenceTimer()
-    this.turnPhase = 'answering'
+    this.setTurnPhase('answering')
     for (const id of extracted.consumedIds) {
       this.consumedSegmentIds.add(id)
       this.deferredContextSegmentIds.delete(id)
@@ -778,9 +858,13 @@ export class TriggerEngine {
     sessionId: string,
     captureMode: CaptureMode,
     policy: TriggerPolicyConfig,
-    nowMs: number
+    nowMs: number,
+    triggerSegmentId: string | null
   ): void {
     this.userSpeakingLastAtMs = nowMs
+
+    // Silently abort any unshown checking-state QA so it does not pop up while candidate is speaking
+    this.deps.onBargeIn?.(sessionId)
 
     // Accelerate pending finalized interviewer question if candidate starts responding before silence timeout expires
     if (policy.silenceTriggerEnabled && this.turnPhase !== 'user_speaking') {
@@ -788,7 +872,10 @@ export class TriggerEngine {
     }
 
     // Lock current answer card while candidate is speaking
-    this.turnPhase = 'user_speaking'
+    if (triggerSegmentId !== null) {
+      this.userSpeakingTriggerSegmentId = triggerSegmentId
+    }
+    this.setTurnPhase('user_speaking')
     this.cancelSilenceTimer()
   }
 
@@ -920,12 +1007,12 @@ export class TriggerEngine {
     ) {
       const vp = this.deps.scoreRecentMicSpeech()
       if (vp && vp.similarity !== null && vp.threshold !== null && vp.decision === 'uncertain') {
-        voiceprintHint = `本地声纹参考：与求职者（「我」）余弦相似度 ${vp.similarity.toFixed(2)}（参考阈值 ${vp.threshold.toFixed(2)}，处于不确定灰区；若判断为求职者本人发言请输出 [SKIP]）`
+        voiceprintHint = `本地声纹参考：与求职者（「我」）余弦相似度 ${vp.similarity.toFixed(2)}（参考阈值 ${vp.threshold.toFixed(2)}，处于不确定灰区；若判断为求职者本人发言请只输出 ${SKIP_GATE_TOKEN}）`
       }
     }
 
     this.cancelSilenceTimer()
-    this.turnPhase = 'answering'
+    this.setTurnPhase('answering')
     for (const seg of candidates) {
       this.consumedSegmentIds.add(seg.id)
       this.deferredContextSegmentIds.delete(seg.id)

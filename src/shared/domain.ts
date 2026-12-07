@@ -372,6 +372,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT
 }
 
+export type TurnPhase = 'listening' | 'answering' | 'user_speaking'
+
 export type DesktopEvent =
   | {
       type: 'windowState'
@@ -390,6 +392,11 @@ export type DesktopEvent =
       action: ShortcutAction
       sessionId: string | null
       message?: string
+    }
+  | {
+      type: 'turnPhase'
+      sessionId: string | null
+      phase: TurnPhase
     }
 
 export function isMicTranscriptionRequired(

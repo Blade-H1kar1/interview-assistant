@@ -274,7 +274,10 @@ export class RendererAudioCaptureController {
       return
     }
 
-    const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
+    const requiredChannels = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
+    // In dual mode, always monitor local mic PCM for millisecond Barge-in detection (no extra cloud ASR cost)
+    const desired =
+      captureMode === 'dual' ? new Set<AudioChannel>(['system', 'mic']) : requiredChannels
     const disableMicProcessing = false
 
     const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array): void => {
@@ -312,16 +315,23 @@ export class RendererAudioCaptureController {
 
     for (const channel of desired) {
       if (!this.pipelines.has(channel)) {
-        const pipeline = await startChannelPipeline(
-          channel,
-          handlePcm,
-          micDeviceId,
-          channel === 'mic' ? disableMicProcessing : false
-        )
-        this.pipelines.set(channel, pipeline)
-        if (channel === 'mic') {
-          this.activeMicDeviceId = micDeviceId
-          this.activeMicProcessingDisabled = disableMicProcessing
+        try {
+          const pipeline = await startChannelPipeline(
+            channel,
+            handlePcm,
+            micDeviceId,
+            channel === 'mic' ? disableMicProcessing : false
+          )
+          this.pipelines.set(channel, pipeline)
+          if (channel === 'mic') {
+            this.activeMicDeviceId = micDeviceId
+            this.activeMicProcessingDisabled = disableMicProcessing
+          }
+        } catch (err) {
+          if (requiredChannels.has(channel)) {
+            throw err
+          }
+          // Best-effort local mic monitor for dual-mode Barge-in; do not fail system capture if mic is unavailable
         }
       }
     }

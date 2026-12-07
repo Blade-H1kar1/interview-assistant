@@ -31,6 +31,7 @@ export function App(): React.JSX.Element {
     voiceprintProfile,
     voiceprintDownloadProgress,
     audioCaptureStatus,
+    turnPhase,
     audioLevels,
     asrReconnectNotice,
     asrError,
@@ -171,6 +172,7 @@ export function App(): React.JSX.Element {
           llmConfig={llmConfig}
           asrConfig={asrConfig}
           audioCaptureStatus={audioCaptureStatus}
+          turnPhase={turnPhase}
           interimTranscripts={interimTranscripts}
           streamingQa={streamingQa}
           qaCheckingSessionId={qaCheckingSessionId}

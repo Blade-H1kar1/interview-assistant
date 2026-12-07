@@ -1,6 +1,7 @@
 export interface AdaptiveEchoGateOptions {
   systemActiveThreshold?: number
   hangoverMs?: number
+  acousticDelayWindowMs?: number
   bargeInMultiplier?: number
   noiseFloorRms?: number
   initialCouplingGain?: number
@@ -19,6 +20,7 @@ export interface MicGateResult {
 
 const DEFAULT_SYSTEM_ACTIVE_THRESHOLD = 0.0025
 const DEFAULT_HANGOVER_MS = 200
+const DEFAULT_ACOUSTIC_DELAY_WINDOW_MS = 180
 const DEFAULT_BARGE_IN_MULTIPLIER = 2.5
 const DEFAULT_SPEAKER_BARGE_IN_MIN_RMS = 0.22
 const DEFAULT_NOISE_FLOOR_RMS = 0.005
@@ -28,6 +30,12 @@ const DEFAULT_COUPLING_EMA_ALPHA = 0.3
 const HEADPHONE_FAST_DROP_ALPHA = 0.65
 const DEFAULT_ENVELOPE_DECAY_ALPHA = 0.88
 const HEADPHONE_COUPLING_CUTOFF = 0.08
+const SOFT_ATTENUATION_GAIN = 0.004
+
+interface SystemEnvelopeSample {
+  timestampMs: number
+  rms: number
+}
 
 export function computePcmRms(pcm: Buffer): number {
   const sampleCount = Math.floor(pcm.length / 2)
@@ -40,9 +48,23 @@ export function computePcmRms(pcm: Buffer): number {
   return Math.sqrt(sumSq / sampleCount) / 32768
 }
 
+function attenuatePcm(pcm: Buffer, gain: number): Buffer {
+  const out = Buffer.allocUnsafe(pcm.length)
+  const sampleCount = Math.floor(pcm.length / 2)
+  for (let i = 0; i < sampleCount; i += 1) {
+    const sample = pcm.readInt16LE(i * 2)
+    out.writeInt16LE(Math.trunc(sample * gain), i * 2)
+  }
+  if (pcm.length % 2 === 1) {
+    out[pcm.length - 1] = 0
+  }
+  return out
+}
+
 export class AdaptiveEchoGate {
   private readonly systemActiveThreshold: number
   private readonly hangoverMs: number
+  private readonly acousticDelayWindowMs: number
   private readonly bargeInMultiplier: number
   private readonly noiseFloorRms: number
   private readonly initialCouplingGain: number
@@ -52,12 +74,15 @@ export class AdaptiveEchoGate {
 
   private systemEnvelopeRms = 0
   private lastSystemActiveAtMs: number | null = null
+  private systemActiveSinceMs: number | null = null
+  private systemHistory: SystemEnvelopeSample[] = []
   private couplingGain: number
   private lastMicMuted = false
 
   constructor(options?: AdaptiveEchoGateOptions) {
     this.systemActiveThreshold = options?.systemActiveThreshold ?? DEFAULT_SYSTEM_ACTIVE_THRESHOLD
     this.hangoverMs = options?.hangoverMs ?? DEFAULT_HANGOVER_MS
+    this.acousticDelayWindowMs = options?.acousticDelayWindowMs ?? DEFAULT_ACOUSTIC_DELAY_WINDOW_MS
     this.bargeInMultiplier = options?.bargeInMultiplier ?? DEFAULT_BARGE_IN_MULTIPLIER
     this.noiseFloorRms = options?.noiseFloorRms ?? DEFAULT_NOISE_FLOOR_RMS
     this.initialCouplingGain = options?.initialCouplingGain ?? DEFAULT_INITIAL_COUPLING_GAIN
@@ -69,9 +94,14 @@ export class AdaptiveEchoGate {
 
   onSystemPcm(chunk: Buffer, nowMs: number): number {
     const rms = computePcmRms(chunk)
+    this.pruneHistory(nowMs)
     if (rms >= this.systemActiveThreshold) {
+      if (this.systemActiveSinceMs === null) {
+        this.systemActiveSinceMs = nowMs
+      }
       this.systemEnvelopeRms = Math.max(rms, this.systemEnvelopeRms * this.envelopeDecayAlpha)
       this.lastSystemActiveAtMs = nowMs
+      this.systemHistory.push({ timestampMs: nowMs, rms })
     } else if (
       this.lastSystemActiveAtMs !== null &&
       nowMs - this.lastSystemActiveAtMs <= this.hangoverMs
@@ -80,6 +110,7 @@ export class AdaptiveEchoGate {
     } else {
       this.systemEnvelopeRms = 0
       this.lastSystemActiveAtMs = null
+      this.systemActiveSinceMs = null
     }
     return rms
   }
@@ -131,19 +162,25 @@ export class AdaptiveEchoGate {
     }
 
     // Update acoustic coupling estimate while system audio is actively speaking
+    // Guard against premature headphone convergence before acoustic propagation delay has elapsed
+    const systemSustainedMs =
+      this.systemActiveSinceMs !== null ? nowMs - this.systemActiveSinceMs : 0
     if (
       this.lastSystemActiveAtMs !== null &&
       nowMs - this.lastSystemActiveAtMs <= Math.min(250, this.hangoverMs)
     ) {
       const observedRatio = Math.min(this.maxCouplingGain, micRms / activeSystemRef)
-      const alpha =
-        micRms <= this.noiseFloorRms ? HEADPHONE_FAST_DROP_ALPHA : this.couplingEmaAlpha
-      this.couplingGain = (1 - alpha) * this.couplingGain + alpha * observedRatio
+      const canFastDropToHeadphone =
+        micRms <= this.noiseFloorRms && systemSustainedMs >= this.acousticDelayWindowMs
+      if (micRms > this.noiseFloorRms || canFastDropToHeadphone) {
+        const alpha = canFastDropToHeadphone ? HEADPHONE_FAST_DROP_ALPHA : this.couplingEmaAlpha
+        this.couplingGain = (1 - alpha) * this.couplingGain + alpha * observedRatio
+      }
     }
 
     this.lastMicMuted = true
     return {
-      pcm: Buffer.alloc(chunk.length),
+      pcm: attenuatePcm(chunk, SOFT_ATTENUATION_GAIN),
       muted: true,
       micRms,
       systemEnvelopeRms: activeSystemRef,
@@ -166,11 +203,21 @@ export class AdaptiveEchoGate {
   reset(): void {
     this.systemEnvelopeRms = 0
     this.lastSystemActiveAtMs = null
+    this.systemActiveSinceMs = null
+    this.systemHistory = []
     this.couplingGain = this.initialCouplingGain
     this.lastMicMuted = false
   }
 
+  private pruneHistory(nowMs: number): void {
+    const cutoff = nowMs - Math.max(this.acousticDelayWindowMs, this.hangoverMs)
+    while (this.systemHistory.length > 0 && this.systemHistory[0].timestampMs < cutoff) {
+      this.systemHistory.shift()
+    }
+  }
+
   private getEffectiveSystemEnvelope(nowMs: number): number {
+    this.pruneHistory(nowMs)
     if (this.lastSystemActiveAtMs === null || this.systemEnvelopeRms <= 0) {
       return 0
     }
@@ -178,13 +225,24 @@ export class AdaptiveEchoGate {
     if (elapsed > this.hangoverMs) {
       this.systemEnvelopeRms = 0
       this.lastSystemActiveAtMs = null
+      this.systemActiveSinceMs = null
       return 0
     }
+
+    let delayedPeakRms = 0
+    const delayCutoff = nowMs - this.acousticDelayWindowMs
+    for (const sample of this.systemHistory) {
+      if (sample.timestampMs >= delayCutoff && sample.rms > delayedPeakRms) {
+        delayedPeakRms = sample.rms
+      }
+    }
+
+    const baseEnvelope = Math.max(this.systemEnvelopeRms, delayedPeakRms)
     if (elapsed <= 0) {
-      return this.systemEnvelopeRms
+      return baseEnvelope
     }
     // Linearly taper envelope across reverberation hangover window
     const decayFactor = Math.max(0.25, 1 - (elapsed / this.hangoverMs) * 0.75)
-    return this.systemEnvelopeRms * decayFactor
+    return baseEnvelope * decayFactor
   }
 }

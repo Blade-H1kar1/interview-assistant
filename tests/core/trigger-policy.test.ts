@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_TRIGGER_PHRASES, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore, type ApplicationCore } from '../../src/main/core/app-core'
+import { SKIP_GATE_TOKEN } from '../../src/main/core/prompt-builder'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -452,7 +453,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     expect(llmClient.streamRequests).toHaveLength(2)
     const gatedMessages = llmClient.streamRequests[1].messages
-    expect(gatedMessages[gatedMessages.length - 1].content).toContain('[SKIP]')
+    expect(gatedMessages[gatedMessages.length - 1].content).toContain(`单个字符 ${SKIP_GATE_TOKEN}`)
     expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
     expect(core.getActiveQaStream()).toBeNull()
     expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(1)
@@ -734,7 +735,9 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
 
     expect(llmClient.streamRequests).toHaveLength(1)
     const firstTurnMessages = llmClient.streamRequests[0].messages
-    expect(String(firstTurnMessages[firstTurnMessages.length - 1].content)).toContain('[SKIP]')
+    expect(String(firstTurnMessages[firstTurnMessages.length - 1].content)).toContain(
+      `单个字符 ${SKIP_GATE_TOKEN}`
+    )
     const detail = core.getSessionDetail(session.id)!
     expect(detail.qaRecords).toHaveLength(1)
     expect(detail.qaRecords[0]).toMatchObject({
@@ -849,7 +852,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     const prompt = String(
       llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
     )
-    expect(prompt).toContain('[SKIP]')
+    expect(prompt).toContain(`单个字符 ${SKIP_GATE_TOKEN}`)
     expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
 
     const detail = core.getSessionDetail(session.id)!
@@ -1092,5 +1095,142 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     })
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(1)
+  })
+
+  it('aborts unshown checking QA on dual-mode 120ms mic barge-in, resists brief system noise unlock, and rolls back on echo retraction', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      transcribeMyVoice: false,
+      silenceTimeoutMs: 400,
+      minTriggerCharCount: 6
+    })
+
+    const makePcm40Ms = (amplitude: number): Buffer => {
+      const buf = Buffer.allocUnsafe(640 * 2)
+      for (let i = 0; i < 640; i += 1) {
+        buf.writeInt16LE(amplitude, i * 2)
+      }
+      return buf
+    }
+
+    const session = core.createSession({ title: '双路静默让路与防抖测试', captureMode: 'dual' })
+    await core.startAudioCapture(session.id)
+    expect(asrProvider.getActiveStream('mic')).toBeUndefined()
+
+    const qaEvents: QaStreamEvent[] = []
+    const phases: string[] = []
+    const unsubQa = core.onQaStreamEvent((ev) => qaEvents.push(ev))
+    const unsubDesktop = core.onDesktopEvent((ev) => {
+      if (ev.type === 'turnPhase') phases.push(ev.phase)
+    })
+
+    // 1. Interviewer speaks a borderline question -> enters `checking` state (unshown)
+    const checkingStreamReady = llmClient.enqueueControlledStream()
+    asrProvider.emitTranscript('system', {
+      text: '你平时用什么编辑器写代码呀？',
+      startMs: 0,
+      endMs: 2000,
+      isFinal: true
+    })
+    clock.advanceMs(450)
+    const checkingStream = await checkingStreamReady
+    expect(qaEvents.some((e) => e.type === 'checking')).toBe(true)
+    expect(core.getActiveQaStream()).toBeNull()
+
+    // 2. Candidate speaks 3 consecutive active mic PCM frames (120ms) even with transcribeMyVoice=false
+    // -> silently aborts unshown checking stream and locks user_speaking
+    for (let i = 0; i < 3; i += 1) {
+      clock.advanceMs(40)
+      core.pushAudioPcm('mic', makePcm40Ms(4000))
+    }
+    await flushMicrotasks()
+    expect(checkingStream.aborted).toBe(true)
+    expect(phases[phases.length - 1]).toBe('user_speaking')
+
+    // 3. Single-frame system noise spike (40ms) and brief "嗯" backchannel must NOT unlock user_speaking
+    clock.advanceMs(100)
+    core.pushAudioPcm('system', makePcm40Ms(1000))
+    clock.advanceMs(40)
+    core.pushAudioPcm('system', makePcm40Ms(0))
+    asrProvider.emitTranscript('system', {
+      text: '嗯',
+      startMs: 3000,
+      endMs: 3200,
+      isFinal: true
+    })
+    expect(phases[phases.length - 1]).toBe('user_speaking')
+
+    // 4. Sustained interviewer speech (7 consecutive 40ms frames = 280ms) unlocks back to listening
+    for (let i = 0; i < 7; i += 1) {
+      clock.advanceMs(40)
+      core.pushAudioPcm('system', makePcm40Ms(3000))
+    }
+    expect(phases[phases.length - 1]).toBe('listening')
+
+    // 5. Single-char `~` skip token aborts on char 1, while normal single-char first delta passes with 0 buffering
+    qaEvents.length = 0
+    clock.advanceMs(3000)
+    llmClient.nextChunks = ['~']
+    asrProvider.emitTranscript('system', {
+      text: '好的听得见吗声音可以吗？',
+      startMs: 6000,
+      endMs: 7500,
+      isFinal: true
+    })
+    clock.advanceMs(450)
+    await flushMicrotasks()
+    expect(qaEvents.map((e) => e.type)).toEqual(['checking', 'skipped'])
+
+    unsubQa()
+    unsubDesktop()
+  })
+
+  it('handles single-mic AI speaker correction to me and lets clear follow-up questions penetrate user_speaking lock', async () => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({
+      keywordTriggerEnabled: false,
+      silenceTriggerEnabled: true,
+      singleMicAiSpeakerEnabled: true,
+      silenceTimeoutMs: 600,
+      minTriggerCharCount: 6
+    })
+
+    const session = core.createSession({ title: '单麦AI纠偏与追问穿透测试', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+
+    // 1. Candidate speaks a question-like self-talk; AI post-processor resolves speaker to `me` before silence timeout
+    llmClient.nextCompleteResponses.push('ME')
+    asrProvider.emitTranscript('mic', {
+      text: '那我先讲一下为什么当时选了消息队列解耦',
+      startMs: 0,
+      endMs: 2500,
+      isFinal: true
+    })
+    await flushMicrotasks()
+    // AI updated speaker to `me` -> TriggerEngine must cancel silence timer and enter user_speaking
+    clock.advanceMs(700)
+    await flushMicrotasks()
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // 2. Only 500ms later (well inside 2500ms user_speaking lock), interviewer asks a clear follow-up question
+    // -> must penetrate user_speaking lock instead of being swallowed
+    llmClient.nextCompleteResponses.push('INTERVIEWER')
+    llmClient.nextChunks = ['削峰填谷 → 异步解耦 → 最终一致性\n---\n1. 防止突发流量打垮下游。']
+    clock.advanceMs(500)
+    asrProvider.emitTranscript('mic', {
+      text: '消息队列怎么保证消息不丢失和顺序消费？',
+      startMs: 3200,
+      endMs: 5600,
+      isFinal: true
+    })
+    clock.advanceMs(650)
+    await flushMicrotasks()
+
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(core.getSessionDetail(session.id)?.qaRecords[0]?.questionText).toBe(
+      '消息队列怎么保证消息不丢失和顺序消费？'
+    )
   })
 })

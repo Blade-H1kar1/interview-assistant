@@ -110,6 +110,7 @@ import { appendLlmResponseLog, writeLlmRequestLog } from './llm-debug-logger'
 import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
 import {
   buildQaMessages,
+  LEGACY_SKIP_GATE_TOKEN,
   maskApiKey,
   SKIP_GATE_TOKEN,
   splitTwoSectionAnswer
@@ -429,16 +430,21 @@ interface SkipGateStreamController {
   finalize(streamedResult: string): string | null
 }
 
-const MAX_SKIP_PREFIX_BUFFER_CHARS = SKIP_GATE_TOKEN.length
+const MAX_LEGACY_SKIP_PREFIX_CHARS = LEGACY_SKIP_GATE_TOKEN.length
+
+function isSkipTokenMatch(upperText: string): boolean {
+  return upperText.startsWith(SKIP_GATE_TOKEN) || upperText.startsWith(LEGACY_SKIP_GATE_TOKEN)
+}
 
 function isPotentialSkipTokenPrefix(upperText: string, rawLength: number): boolean {
   if (upperText.length === 0) {
-    return rawLength < MAX_SKIP_PREFIX_BUFFER_CHARS
+    return rawLength < MAX_LEGACY_SKIP_PREFIX_CHARS
   }
-  if (upperText.length >= MAX_SKIP_PREFIX_BUFFER_CHARS) {
-    return false
+  // Single-char sentinel `~` matches immediately above; only buffer when starting with `[` for legacy `[SKIP]`
+  if (upperText.startsWith('[') && upperText.length < MAX_LEGACY_SKIP_PREFIX_CHARS) {
+    return LEGACY_SKIP_GATE_TOKEN.startsWith(upperText)
   }
-  return SKIP_GATE_TOKEN.startsWith(upperText)
+  return false
 }
 
 function createSkipGateStreamController(params: {
@@ -466,7 +472,7 @@ function createSkipGateStreamController(params: {
       if (state === 'buffering') {
         buffer += delta
         const upper = buffer.trimStart().toUpperCase()
-        if (upper.startsWith(SKIP_GATE_TOKEN)) {
+        if (isSkipTokenMatch(upper)) {
           state = 'skipped'
           params.abortController.abort()
           return
@@ -490,7 +496,7 @@ function createSkipGateStreamController(params: {
 
       if (state === 'buffering') {
         const candidate = (buffer || streamedResult).trim()
-        if (!candidate || candidate.toUpperCase().startsWith(SKIP_GATE_TOKEN)) {
+        if (!candidate || isSkipTokenMatch(candidate.toUpperCase())) {
           state = 'skipped'
           return null
         }
@@ -1691,6 +1697,20 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
             startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
+    onBargeIn: (sessionId) => {
+      // Only abort an unshown silence-gate checking request; keep already-shown answers visible for reading
+      if (
+        activeQaExecution &&
+        activeQaExecution.sessionId === sessionId &&
+        activeQaExecution.triggerType === 'silence' &&
+        activeQaStream === null
+      ) {
+        abortActiveQaExecution()
+      }
+    },
+    onTurnPhaseChanged: (sessionId, phase) => {
+      emitDesktopEvent({ type: 'turnPhase', sessionId, phase })
+    },
     scoreRecentMicSpeech: () => asrSessionManager.scoreRecentMicVoiceprint(),
     clock
   })

@@ -249,18 +249,13 @@ export class AsrSessionManager {
         const sysRms = this.echoGate.onSystemPcm(chunk, nowMs)
         this.deps.onChannelSpeechActivity?.('system', sysRms >= SYSTEM_SPEECH_ACTIVE_RMS, nowMs)
       } else if (channel === 'mic') {
-        if (this.activeStreams.has('system')) {
-          const gateResult = this.echoGate.processMicPcm(chunk, nowMs)
-          outgoingChunk = gateResult.pcm
-          this.deps.onChannelSpeechActivity?.(
-            'mic',
-            !gateResult.muted && gateResult.micRms >= MIC_SPEECH_ACTIVE_RMS,
-            nowMs
-          )
-        } else {
-          const micRms = computePcmRms(chunk)
-          this.deps.onChannelSpeechActivity?.('mic', micRms >= MIC_SPEECH_ACTIVE_RMS, nowMs)
-        }
+        const gateResult = this.echoGate.processMicPcm(chunk, nowMs)
+        outgoingChunk = gateResult.pcm
+        this.deps.onChannelSpeechActivity?.(
+          'mic',
+          !gateResult.muted && gateResult.micRms >= MIC_SPEECH_ACTIVE_RMS,
+          nowMs
+        )
       }
     } else if (channel === 'mic') {
       const micRms = computePcmRms(chunk)

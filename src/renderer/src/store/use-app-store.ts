@@ -34,6 +34,7 @@ import {
   type Speaker,
   type StreamingQaSnapshot,
   type TranscriptStreamEvent,
+  type TurnPhase,
   type UpdateAppSettingsInput,
   type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
@@ -114,6 +115,7 @@ interface AppState {
   voiceprintProfile: VoiceprintProfileSummary
   voiceprintDownloadProgress: VoiceprintDownloadProgress | null
   audioCaptureStatus: AudioCaptureStatus
+  turnPhase: TurnPhase
   audioLevels: AudioLevels
   asrReconnectNotice: AsrReconnectNotice | null
   asrError: AsrErrorState | null
@@ -249,6 +251,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   voiceprintProfile: DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   voiceprintDownloadProgress: null,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
+  turnPhase: 'listening',
   audioLevels: ZERO_AUDIO_LEVELS,
   asrReconnectNotice: null,
   asrError: null,
@@ -425,6 +428,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (event.type === 'shortcutAction' && event.message) {
       set({ shortcutNotice: event.message })
+      return
+    }
+
+    if (event.type === 'turnPhase') {
+      set({ turnPhase: event.phase })
     }
   },
 
@@ -512,6 +520,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...(event.status.active
           ? {}
           : {
+              turnPhase: 'listening' as TurnPhase,
               interimTranscripts: {},
               audioLevels: ZERO_AUDIO_LEVELS,
               asrReconnectNotice: null

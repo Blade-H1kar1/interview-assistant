@@ -667,4 +667,62 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     await core.stopAudioCapture()
     core.close()
   })
+
+  it('parses zero-prefix-tax separator format and compacts older turns while keeping recent 2 turns full', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-07T10:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-zero-prefix-test'
+    })
+
+    const session = core.createSession({ title: '零前缀与历史分层测试' })
+    const qaEvents: QaStreamEvent[] = []
+    const unsubscribe = core.onQaStreamEvent((ev) => qaEvents.push(ev))
+
+    llmClient.nextChunks = [
+      'Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表',
+      '\n---\n1. Hash 不支持范围查询。\n2. B+ 树 3-4 层 IO 少。'
+    ]
+    const first = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '为什么 MySQL 索引不用 Hash 和红黑树？'
+    })
+
+    expect(first.briefAnswer).toBe('Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表')
+    expect(first.detailedAnswer).toBe('1. Hash 不支持范围查询。\n2. B+ 树 3-4 层 IO 少。')
+    const firstDelta = qaEvents.find((e) => e.type === 'delta')
+    expect(firstDelta?.type === 'delta' && firstDelta.briefAnswer).toBe(
+      'Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表'
+    )
+
+    // Add 3 more turns so turn 1 falls outside the recent-2 full window
+    for (let i = 2; i <= 4; i += 1) {
+      clock.advanceMs(5000)
+      llmClient.nextChunks = [`要点${i}\n---\n详述正文第${i}轮唯一标记`]
+      await core.askQuestion({ sessionId: session.id, questionText: `问题 ${i}` })
+    }
+
+    const fourthMessages = llmClient.streamRequests[3].messages
+    const assistantHistory = fourthMessages
+      .filter((m) => m.role === 'assistant')
+      .map((m) => String(m.content))
+    expect(assistantHistory).toHaveLength(3)
+    // Turn 1 (older than recent 2) compacted to briefAnswer only
+    expect(assistantHistory[0]).toBe('Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表')
+    // Turn 2 and Turn 3 (recent 2) retain full rawAnswer
+    expect(assistantHistory[1]).toContain('详述正文第2轮唯一标记')
+    expect(assistantHistory[2]).toContain('详述正文第3轮唯一标记')
+
+    unsubscribe()
+    core.close()
+  })
 })
