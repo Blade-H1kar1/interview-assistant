@@ -36,7 +36,7 @@ export interface TriggerEngineDeps {
   getSessionSegments: (sessionId: string) => TranscriptSegment[]
   onTrigger: (request: TriggerQaRequest) => Promise<boolean>
   getInFlightQa: () => InFlightQaInfo | null
-  onBargeIn?: (sessionId: string) => void
+  onCandidateSegmentCorrectedToMe?: (sessionId: string, segmentId: string) => void
   onTurnPhaseChanged?: (sessionId: string | null, phase: TurnPhase) => void
   waitForPendingSpeakerAttribution?: (segmentIds: string[]) => Promise<void>
   scoreRecentMicSpeech?: () => {
@@ -404,6 +404,7 @@ export class TriggerEngine {
         this.userSpeakingTriggerSegmentId = event.segmentId
         this.setTurnPhase('user_speaking')
         this.cancelSilenceTimer()
+        this.deps.onCandidateSegmentCorrectedToMe?.(event.sessionId, event.segmentId)
       }
       return
     }
@@ -863,15 +864,12 @@ export class TriggerEngine {
   ): void {
     this.userSpeakingLastAtMs = nowMs
 
-    // Silently abort any unshown checking-state QA so it does not pop up while candidate is speaking
-    this.deps.onBargeIn?.(sessionId)
-
     // Accelerate pending finalized interviewer question if candidate starts responding before silence timeout expires
     if (policy.silenceTriggerEnabled && this.turnPhase !== 'user_speaking') {
       this.tryDispatchSilenceCandidates(sessionId, captureMode, policy)
     }
 
-    // Lock current answer card while candidate is speaking
+    // Lock current answer card while candidate is speaking (never abort an in-flight interviewer question)
     if (triggerSegmentId !== null) {
       this.userSpeakingTriggerSegmentId = triggerSegmentId
     }

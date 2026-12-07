@@ -6,6 +6,7 @@ import { DEFAULT_APP_SETTINGS, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { flushLlmDebugLogs } from '../../src/main/core/llm-debug-logger'
 import { buildQaMessages } from '../../src/main/core/prompt-builder'
+import { parseCombinedPostProcessResponse } from '../../src/main/core/transcript-post-processor'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -724,5 +725,63 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     unsubscribe()
     core.close()
+  })
+
+  it('adds explicit question boundary, anti-hallucination guard, tail format placement, screenshot override, and quote-safe post-process parsing', () => {
+    const baseSession = {
+      id: 's-prompt-audit',
+      title: '提示词健壮性测试',
+      position: '后端工程师',
+      jd: '高并发交易系统',
+      resumeId: null,
+      mountedKbIds: [],
+      hotwords: ['Redis'],
+      status: 'active' as const,
+      captureMode: 'dual' as const,
+      qaCount: 0,
+      createdAt: '2026-12-07T14:00:00.000Z',
+      updatedAt: '2026-12-07T14:00:00.000Z'
+    }
+
+    const messages = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [],
+      settings: { ...DEFAULT_APP_SETTINGS, answerMode: 'standard', answerStyle: 'default' },
+      questionText: '说说你做的订单缓存方案',
+      resume: { title: '简历', content: '负责订单服务研发。' },
+      directKnowledgeBlocks: ['【知识库：架构 / 缓存】\n本地缓存 + Redis 二级缓存。']
+    })
+    const sys = String(messages[0].content)
+    const user = String(messages[messages.length - 1].content)
+
+    expect(sys).toContain('严禁编造')
+    expect(sys.indexOf('【输出模式：标准')).toBeGreaterThan(sys.indexOf('【常驻知识库文档】'))
+    expect(user).toContain(
+      '【当前核心提问（请结合上方近期对话中的前序铺垫作答，勿重复回答已答过的历史旧题）】\n说说你做的订单缓存方案'
+    )
+    expect(user).toContain('【本轮格式】')
+
+    const screenshotMessages = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [],
+      settings: { ...DEFAULT_APP_SETTINGS, answerMode: 'standard', answerStyle: 'default' },
+      questionText: '请结合截图内容解答这道面试题',
+      imageDataUrl: 'data:image/png;base64,iVBORw0KGgo='
+    })
+    const screenshotUserParts = screenshotMessages[screenshotMessages.length - 1].content
+    const screenshotText = Array.isArray(screenshotUserParts)
+      ? screenshotUserParts.map((p) => (p.type === 'text' ? p.text : '')).join('\n')
+      : String(screenshotUserParts)
+    expect(screenshotText).toContain('【截屏/图片题专项指令】')
+    expect(screenshotText).toContain('放开 150–220 字口语字数限制')
+
+    // Quote-safe two-line combined post-process parsing
+    const parsed = parseCombinedPostProcessResponse(
+      'speaker: ME\ntext: 当时接口返回了 "undefined" 报错，我们排查后加上了空值兜底。'
+    )
+    expect(parsed).toEqual({
+      speaker: 'me',
+      text: '当时接口返回了 "undefined" 报错，我们排查后加上了空值兜底。'
+    })
   })
 })

@@ -1561,6 +1561,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       )
 
       if (myGeneration !== qaGeneration) {
+        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming() })
         return null
       }
 
@@ -1577,6 +1578,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     } catch (err) {
       if (myGeneration !== qaGeneration) {
+        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming() })
         return null
       }
       if (streamController.skipped) {
@@ -1697,13 +1699,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
             startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
-    onBargeIn: (sessionId) => {
-      // Only abort an unshown silence-gate checking request; keep already-shown answers visible for reading
+    onCandidateSegmentCorrectedToMe: (sessionId, segmentId) => {
+      // Only abort an unshown silence-gate checking request when its own source segment is proven to be spoken by "me"
       if (
         activeQaExecution &&
         activeQaExecution.sessionId === sessionId &&
         activeQaExecution.triggerType === 'silence' &&
-        activeQaStream === null
+        activeQaStream === null &&
+        activeQaExecution.segmentIds.includes(segmentId)
       ) {
         abortActiveQaExecution()
       }

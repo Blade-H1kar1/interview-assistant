@@ -137,6 +137,7 @@ export function appendLlmResponseLog(
   result:
     | { status: 'done'; rawAnswer: string; timing?: LlmResponseTiming }
     | { status: 'skipped'; timing?: LlmResponseTiming }
+    | { status: 'aborted'; reason?: string; timing?: LlmResponseTiming }
     | { status: 'error'; message: string; timing?: LlmResponseTiming }
 ): void {
   if (!filePath) return
@@ -151,7 +152,9 @@ export function appendLlmResponseLog(
     if (result.status === 'done') {
       lines.push(result.rawAnswer)
     } else if (result.status === 'skipped') {
-      lines.push('[SKIP] 单麦门控判定无新提问，已静默跳过。')
+      lines.push('[SKIP] 停顿门控判定无新提问，已静默跳过。')
+    } else if (result.status === 'aborted') {
+      lines.push(`Aborted: ${result.reason || '请求已被新操作或纠偏取消'}`)
     } else {
       lines.push(`Error: ${result.message}`)
     }

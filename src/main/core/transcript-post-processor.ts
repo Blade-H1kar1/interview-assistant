@@ -119,18 +119,28 @@ export function parseCombinedPostProcessResponse(raw: string): {
   }
 
   let speaker: ManualSpeaker | null = null
-  let text: string | null = null
+  const textLines: string[] = []
+  let readingText = false
   for (const line of trimmed.split(/\r?\n/)) {
     const speakerMatch = line.match(/^(?:speaker|说话人)\s*[:：]\s*(.+)$/i)
     if (speakerMatch) {
       speaker = parseSpeakerToken(speakerMatch[1])
+      readingText = false
       continue
     }
-    const textMatch = line.match(/^(?:text|精修文本|文本)\s*[:：]\s*(.+)$/i)
+    const textMatch = line.match(/^(?:text|精修文本|文本)\s*[:：]\s*(.*)$/i)
     if (textMatch) {
-      text = cleanPolishedText(textMatch[1])
+      readingText = true
+      if (textMatch[1].trim()) {
+        textLines.push(textMatch[1])
+      }
+      continue
+    }
+    if (readingText) {
+      textLines.push(line)
     }
   }
+  const text = textLines.length > 0 ? cleanPolishedText(textLines.join('\n')) : null
   return { speaker, text }
 }
 
@@ -142,8 +152,11 @@ function buildSpeakerOnlyMessages(
   return [
     {
       role: 'system',
-      content:
-        '你是面试转写说话人判别助手。请根据近期对话上下文和本地声纹参考分，判断当前转写片段是面试官还是求职者（「我」）说的。严格只输出单个英文标记：INTERVIEWER 或 ME，不要输出任何解释、标点或其他字符。'
+      content: [
+        '你是面试转写说话人判别助手。请根据近期对话上下文和本地声纹参考分，判断当前转写片段是面试官还是求职者（「我」）说的。',
+        '注意：同一说话人经常连续说多条片段（例如求职者连续作答多句，或面试官连续铺垫再提问），切勿机械按交替顺序猜测，务必结合语义连贯性、人称与声纹参考综合判断。',
+        '严格只输出单个英文标记：INTERVIEWER 或 ME，不要输出任何解释、标点或其他字符。'
+      ].join('\n')
     },
     {
       role: 'user',
@@ -198,9 +211,9 @@ function buildCombinedMessages(params: {
       role: 'system',
       content: [
         '你是面试实时转写后处理助手，需要同时完成两项轻量任务：',
-        '1. 结合近期对话上下文和声纹参考分，判断当前片段的说话人是面试官（INTERVIEWER）还是求职者本人（ME）。',
+        '1. 结合近期对话上下文和声纹参考分，判断当前片段的说话人是面试官（INTERVIEWER）还是求职者本人（ME）。注意：同一说话人经常连续说多条片段，切勿机械按交替顺序猜测。',
         `2. ${buildPolishRuleLines(params.level)}`,
-        '请严格只输出一个 JSON 对象，不要包含 Markdown 代码块或任何额外文字：{"speaker":"INTERVIEWER"或"ME","text":"精修后的文本"}'
+        '请严格按以下两行纯文本格式输出，不要包含 Markdown 代码块、JSON 或任何额外解释：\nspeaker: INTERVIEWER或ME\ntext: 精修后的文本'
       ].join('\n\n')
     },
     {

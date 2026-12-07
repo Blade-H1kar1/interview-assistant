@@ -1140,14 +1140,20 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     expect(core.getActiveQaStream()).toBeNull()
 
     // 2. Candidate speaks 3 consecutive active mic PCM frames (120ms) even with transcribeMyVoice=false
-    // -> silently aborts unshown checking stream and locks user_speaking
+    // -> locks user_speaking WITHOUT aborting the in-flight interviewer question
     for (let i = 0; i < 3; i += 1) {
       clock.advanceMs(40)
       core.pushAudioPcm('mic', makePcm40Ms(4000))
     }
     await flushMicrotasks()
-    expect(checkingStream.aborted).toBe(true)
+    expect(checkingStream.aborted).toBe(false)
     expect(phases[phases.length - 1]).toBe('user_speaking')
+
+    // Let the interviewer's in-flight question finish normally so candidate can read it while speaking
+    checkingStream.emitChunk('我平时主要用 VS Code\n---\n1. 插件生态好，调试方便。')
+    checkingStream.finish()
+    await flushMicrotasks()
+    expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(1)
 
     // 3. Single-frame system noise spike (40ms) and brief "嗯" backchannel must NOT unlock user_speaking
     clock.advanceMs(100)
