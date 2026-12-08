@@ -17,7 +17,11 @@ files:
   - "!*.tsbuildinfo"
   - "!interview-assist.db*"
   - "!share-secrets*.json"
-  - "!release-share/*"
+  - "!release/**"
+  - "!release-share/**"
+  - "!scripts/**"
+  - "!logs/**"
+  - "!.stitch/**"
   - "!{AGENTS.md,CONTEXT.md,.gitignore}"
 asarUnpack:
   - "**/*.node"
