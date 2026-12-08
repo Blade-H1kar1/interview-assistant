@@ -5,6 +5,7 @@ node_modules/
 out/
 dist/
 release/
+release-share/
 *.tsbuildinfo
 
 # Local runtime data & secrets
@@ -18,6 +19,7 @@ release/
 .env
 .env.*
 !.env.example
+share-secrets.local.json
 
 # Local downloaded ML/voiceprint models & test artifacts
 models/

@@ -141,6 +141,7 @@ import {
   SKIP_GATE_TOKEN,
   splitTwoSectionAnswer
 } from './prompt-builder'
+import { BUNDLED_SECRET_PLACEHOLDER, type BundledShareConfig } from './share-config'
 import { TranscriptPostProcessor } from './transcript-post-processor'
 import { TriggerEngine } from './trigger-engine'
 import { VoiceprintService } from './voiceprint-service'
@@ -149,6 +150,7 @@ export interface CreateApplicationCoreOptions {
   dbPath: string
   attachmentsDir?: string
   llmDebugLogDir?: string
+  bundledShareConfig?: BundledShareConfig
   ports: ExternalPorts
 }
 
@@ -679,6 +681,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     (options.dbPath !== ':memory:' ? join(dirname(options.dbPath), 'attachments') : null)
   const llmDebugLogDir = options.llmDebugLogDir ?? null
   const offlineDebugLogDir = llmDebugLogDir ? join(dirname(llmDebugLogDir), 'offline') : null
+  const bundledLlm = options.bundledShareConfig?.llm
+  const bundledAsr = options.bundledShareConfig?.asr
   const {
     desktopHost,
     llmClient,
@@ -902,19 +906,24 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   }
 
   function readLlmMeta(): StoredLlmMeta {
+    const defaultBaseUrl = bundledLlm?.baseUrl?.trim() || DEFAULT_LLM_BASE_URL
+    const defaultModel = bundledLlm?.model?.trim() || ''
     const raw = readSettingRaw(LLM_META_KEY)
     if (!raw) {
-      return { baseUrl: DEFAULT_LLM_BASE_URL, model: '', apiKeyMask: '' }
+      return { baseUrl: defaultBaseUrl, model: defaultModel, apiKeyMask: '' }
     }
     try {
       const parsed = JSON.parse(raw) as Partial<StoredLlmMeta>
       return {
-        baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim() ? parsed.baseUrl : DEFAULT_LLM_BASE_URL,
-        model: typeof parsed.model === 'string' ? parsed.model : '',
+        baseUrl:
+          typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
+            ? parsed.baseUrl
+            : defaultBaseUrl,
+        model: typeof parsed.model === 'string' ? parsed.model : defaultModel,
         apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : ''
       }
     } catch {
-      return { baseUrl: DEFAULT_LLM_BASE_URL, model: '', apiKeyMask: '' }
+      return { baseUrl: defaultBaseUrl, model: defaultModel, apiKeyMask: '' }
     }
   }
 
@@ -949,21 +958,32 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return normalizeHotwordList(list)
   }
 
+  function resolveBundledTextField(
+    overrideValue: string | undefined,
+    storedValue: string,
+    bundledValue: string | undefined
+  ): string {
+    const fallback = storedValue.trim() || bundledValue?.trim() || ''
+    if (overrideValue === undefined) return fallback
+    const trimmed = overrideValue.trim()
+    return trimmed === BUNDLED_SECRET_PLACEHOLDER ? fallback : trimmed
+  }
+
   function readAsrMeta(): StoredAsrMeta {
     const fallback: StoredAsrMeta = {
-      provider: 'tencent',
+      provider: bundledAsr?.provider === 'dashscope' ? 'dashscope' : 'tencent',
       tencent: {
         appId: '',
         secretId: '',
         secretKeyMask: '',
-        engineModelType: DEFAULT_TENCENT_ENGINE_MODEL
+        engineModelType: bundledAsr?.tencent?.engineModelType?.trim() || DEFAULT_TENCENT_ENGINE_MODEL
       },
       dashscope: {
-        model: DEFAULT_DASHSCOPE_ASR_MODEL,
+        model: bundledAsr?.dashscope?.model?.trim() || DEFAULT_DASHSCOPE_ASR_MODEL,
         apiKeyMask: '',
-        vocabularyId: ''
+        vocabularyId: bundledAsr?.dashscope?.vocabularyId?.trim() || ''
       },
-      hotwords: []
+      hotwords: normalizeHotwords(bundledAsr?.hotwords)
     }
     const raw = readSettingRaw(ASR_META_KEY)
     if (!raw) return fallback
@@ -1001,21 +1021,36 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   function getAsrSummary(): AsrConfigSummary {
     const meta = readAsrMeta()
-    const hasTencentSecret = Boolean(readSettingRaw(ASR_TENCENT_SECRET_KEY))
-    const hasDashscopeKey = Boolean(readSettingRaw(ASR_DASHSCOPE_SECRET_KEY))
+    const hasStoredTencentSecret = Boolean(readSettingRaw(ASR_TENCENT_SECRET_KEY))
+    const hasBundledTencentSecret = Boolean(bundledAsr?.tencent?.secretKey?.trim())
+    const hasTencentSecret = hasStoredTencentSecret || hasBundledTencentSecret
+    const hasStoredDashscopeKey = Boolean(readSettingRaw(ASR_DASHSCOPE_SECRET_KEY))
+    const hasBundledDashscopeKey = Boolean(bundledAsr?.dashscope?.apiKey?.trim())
+    const hasDashscopeKey = hasStoredDashscopeKey || hasBundledDashscopeKey
     return {
       provider: meta.provider,
       tencent: {
-        appId: meta.tencent.appId,
-        secretId: meta.tencent.secretId,
+        appId:
+          meta.tencent.appId || (bundledAsr?.tencent?.appId?.trim() ? BUNDLED_SECRET_PLACEHOLDER : ''),
+        secretId:
+          meta.tencent.secretId ||
+          (bundledAsr?.tencent?.secretId?.trim() ? BUNDLED_SECRET_PLACEHOLDER : ''),
         hasSecretKey: hasTencentSecret,
-        secretKeyMask: hasTencentSecret ? meta.tencent.secretKeyMask : '',
+        secretKeyMask: hasStoredTencentSecret
+          ? meta.tencent.secretKeyMask
+          : hasBundledTencentSecret
+            ? BUNDLED_SECRET_PLACEHOLDER
+            : '',
         engineModelType: meta.tencent.engineModelType
       },
       dashscope: {
         model: meta.dashscope.model,
         hasApiKey: hasDashscopeKey,
-        apiKeyMask: hasDashscopeKey ? meta.dashscope.apiKeyMask : '',
+        apiKeyMask: hasStoredDashscopeKey
+          ? meta.dashscope.apiKeyMask
+          : hasBundledDashscopeKey
+            ? BUNDLED_SECRET_PLACEHOLDER
+            : '',
         vocabularyId: meta.dashscope.vocabularyId
       },
       hotwords: meta.hotwords
@@ -1029,18 +1064,28 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const tencentSecretKey =
       parsed.tencent?.secretKey !== undefined && parsed.tencent.secretKey.trim() !== ''
         ? parsed.tencent.secretKey.trim()
-        : readEncryptedSecret(ASR_TENCENT_SECRET_KEY)
+        : readEncryptedSecret(ASR_TENCENT_SECRET_KEY) || bundledAsr?.tencent?.secretKey?.trim() || ''
 
     const dashscopeApiKey =
       parsed.dashscope?.apiKey !== undefined && parsed.dashscope.apiKey.trim() !== ''
         ? parsed.dashscope.apiKey.trim()
-        : readEncryptedSecret(ASR_DASHSCOPE_SECRET_KEY)
+        : readEncryptedSecret(ASR_DASHSCOPE_SECRET_KEY) ||
+          bundledAsr?.dashscope?.apiKey?.trim() ||
+          ''
 
     return {
       provider: parsed.provider ?? meta.provider,
       tencent: {
-        appId: (parsed.tencent?.appId ?? meta.tencent.appId).trim(),
-        secretId: (parsed.tencent?.secretId ?? meta.tencent.secretId).trim(),
+        appId: resolveBundledTextField(
+          parsed.tencent?.appId,
+          meta.tencent.appId,
+          bundledAsr?.tencent?.appId
+        ),
+        secretId: resolveBundledTextField(
+          parsed.tencent?.secretId,
+          meta.tencent.secretId,
+          bundledAsr?.tencent?.secretId
+        ),
         secretKey: tencentSecretKey,
         engineModelType:
           (parsed.tencent?.engineModelType ?? meta.tencent.engineModelType).trim() ||
@@ -1173,12 +1218,18 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   function getLlmSummary(): LlmConfigSummary {
     const meta = readLlmMeta()
-    const hasApiKey = Boolean(readSettingRaw(LLM_SECRET_KEY))
+    const hasStoredApiKey = Boolean(readSettingRaw(LLM_SECRET_KEY))
+    const hasBundledApiKey = Boolean(bundledLlm?.apiKey?.trim())
+    const hasApiKey = hasStoredApiKey || hasBundledApiKey
     return {
       baseUrl: meta.baseUrl,
       model: meta.model,
       hasApiKey,
-      apiKeyMask: hasApiKey ? meta.apiKeyMask : ''
+      apiKeyMask: hasStoredApiKey
+        ? meta.apiKeyMask
+        : hasBundledApiKey
+          ? BUNDLED_SECRET_PLACEHOLDER
+          : ''
     }
   }
 
@@ -1190,7 +1241,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const apiKey =
       parsedOverride.apiKey !== undefined && parsedOverride.apiKey.trim() !== ''
         ? parsedOverride.apiKey.trim()
-        : readEncryptedApiKey()
+        : readEncryptedApiKey() || bundledLlm?.apiKey?.trim() || ''
 
     return { baseUrl, model, apiKey }
   }
@@ -2493,11 +2544,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         provider: parsed.provider ?? current.provider,
         tencent: {
           appId:
-            parsed.tencent?.appId !== undefined
+            parsed.tencent?.appId !== undefined &&
+            parsed.tencent.appId.trim() !== BUNDLED_SECRET_PLACEHOLDER
               ? parsed.tencent.appId.trim()
               : current.tencent.appId,
           secretId:
-            parsed.tencent?.secretId !== undefined
+            parsed.tencent?.secretId !== undefined &&
+            parsed.tencent.secretId.trim() !== BUNDLED_SECRET_PLACEHOLDER
               ? parsed.tencent.secretId.trim()
               : current.tencent.secretId,
           secretKeyMask: nextTencentMask,

@@ -35,6 +35,9 @@ import { OpenAiLlmClient } from './adapters/openai-llm-client'
 import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
 import { SherpaOnnxVoiceprintMatcher } from './adapters/sherpa-voiceprint-matcher'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
+import { decodeBundledSharePayload } from './core/share-config'
+
+declare const __BUNDLED_SHARE_PAYLOAD__: string | undefined
 
 let core: ApplicationCore | null = null
 let isQuitting = false
@@ -409,9 +412,13 @@ app.whenReady().then(() => {
     modelsDir: join(app.getPath('userData'), 'models', 'voiceprint')
   })
   const isDevMode = Boolean(process.env['ELECTRON_RENDERER_URL'])
+  const bundledShareConfig = decodeBundledSharePayload(
+    typeof __BUNDLED_SHARE_PAYLOAD__ === 'string' ? __BUNDLED_SHARE_PAYLOAD__ : undefined
+  )
   core = createApplicationCore({
     dbPath,
     llmDebugLogDir: isDevMode ? join(process.cwd(), 'logs', 'llm') : undefined,
+    bundledShareConfig,
     ports: { desktopHost, llmClient, offlineLlmRunner, asrProvider, documentParser, voiceprintMatcher }
   })
 

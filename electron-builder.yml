@@ -16,6 +16,8 @@ files:
   - "!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}"
   - "!*.tsbuildinfo"
   - "!interview-assist.db*"
+  - "!share-secrets*.json"
+  - "!release-share/*"
   - "!{AGENTS.md,CONTEXT.md,.gitignore}"
 asarUnpack:
   - "**/*.node"

@@ -9,6 +9,7 @@
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
     "package:win": "npm run build && electron-builder --win --dir",
+    "package:share": "node scripts/package-share.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "check:ui": "node scripts/check-ui-tokens.mjs",
