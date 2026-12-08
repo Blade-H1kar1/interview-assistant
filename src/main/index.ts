@@ -14,6 +14,7 @@ import type {
   FloatingWindowBounds,
   ManualSpeaker,
   QaStreamEvent,
+  TestOfflineCliInput,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
@@ -29,6 +30,7 @@ import type {
 import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
 import { LocalDocumentParser } from './adapters/local-document-parser'
+import { OfflineCliRunner } from './adapters/offline-cli-runner'
 import { OpenAiLlmClient } from './adapters/openai-llm-client'
 import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
 import { SherpaOnnxVoiceprintMatcher } from './adapters/sherpa-voiceprint-matcher'
@@ -41,6 +43,7 @@ let unsubscribeTranscriptStream: (() => void) | null = null
 let unsubscribeDesktopEvent: (() => void) | null = null
 const desktopHost = new ElectronDesktopHost()
 const llmClient = new OpenAiLlmClient()
+const offlineLlmRunner = new OfflineCliRunner()
 const asrProvider = new RealtimeAsrProvider()
 const documentParser = new LocalDocumentParser()
 
@@ -147,6 +150,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.LLM_TEST_CONNECTION, (_event, override?: UpdateLlmConfigInput) =>
     appCore.testLlmConnection(override)
   )
+  ipcMain.handle(IPC_CHANNELS.LLM_TEST_OFFLINE_CLI, (_event, input: TestOfflineCliInput) =>
+    appCore.testOfflineCli(input)
+  )
   ipcMain.handle(IPC_CHANNELS.ASR_CONFIG_GET, () => appCore.getAsrConfig())
   ipcMain.handle(IPC_CHANNELS.ASR_CONFIG_UPDATE, (_event, input: UpdateAsrConfigInput) =>
     appCore.updateAsrConfig(input)
@@ -247,6 +253,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   )
   ipcMain.handle(IPC_CHANNELS.KB_DOCS_DELETE, (_event, id: string) =>
     appCore.deleteKnowledgeDocument(id)
+  )
+  ipcMain.handle(IPC_CHANNELS.KB_DOCS_ENRICH, (_event, id: string) =>
+    appCore.enrichKnowledgeDocument(id)
   )
   ipcMain.handle(IPC_CHANNELS.HOTWORDS_EXTRACT, (_event, input: ExtractHotwordsInput) =>
     appCore.extractHotwords(input)
@@ -403,7 +412,7 @@ app.whenReady().then(() => {
   core = createApplicationCore({
     dbPath,
     llmDebugLogDir: isDevMode ? join(process.cwd(), 'logs', 'llm') : undefined,
-    ports: { desktopHost, llmClient, asrProvider, documentParser, voiceprintMatcher }
+    ports: { desktopHost, llmClient, offlineLlmRunner, asrProvider, documentParser, voiceprintMatcher }
   })
 
   registerIpcHandlers(core)

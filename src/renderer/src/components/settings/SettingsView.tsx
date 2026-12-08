@@ -1,5 +1,21 @@
 import * as React from 'react'
-import { CheckCircle2, KeyRound, Loader2, Moon, Plug, Sun, XCircle } from 'lucide-react'
+import {
+  AudioLines,
+  CheckCircle2,
+  Fingerprint,
+  KeyRound,
+  Keyboard,
+  Loader2,
+  Mic,
+  Moon,
+  Palette,
+  Plug,
+  Sparkles,
+  Sun,
+  Terminal,
+  XCircle,
+  Zap
+} from 'lucide-react'
 import {
   DEFAULT_UI_FONT_SCALE,
   MAX_FLOATING_OPACITY,
@@ -12,6 +28,9 @@ import {
   type DesktopWindowState,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
+  type OfflineCliTestResult,
+  type OfflineLlmEngine,
+  type TestOfflineCliInput,
   type ThemeMode,
   type UpdateAsrConfigInput,
   type UpdateLlmConfigInput,
@@ -22,6 +41,7 @@ import {
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
+import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 import { ShortcutsSettingsCard } from './ShortcutsSettingsCard'
 import { TriggerPolicySettingsCard } from './TriggerPolicySettingsCard'
 import { VoiceprintSettingsCard } from './VoiceprintSettingsCard'
@@ -43,6 +63,7 @@ interface SettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   onTestLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  onTestOfflineCli: (input: TestOfflineCliInput) => Promise<OfflineCliTestResult>
   onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
   onEnrollVoiceprint: (
@@ -63,14 +84,69 @@ interface SettingsViewProps {
 
 type SettingsSectionId = 'llm' | 'asr' | 'mic' | 'voiceprint' | 'trigger' | 'shortcuts' | 'appearance'
 
-const SETTINGS_NAV_ITEMS: Array<{ id: SettingsSectionId; label: string }> = [
-  { id: 'llm', label: '大模型' },
-  { id: 'asr', label: '语音识别' },
-  { id: 'mic', label: '麦克风' },
-  { id: 'voiceprint', label: '声纹模板' },
-  { id: 'trigger', label: '触发策略' },
-  { id: 'shortcuts', label: '快捷键' },
-  { id: 'appearance', label: '外观' }
+const SETTINGS_NAV_GROUPS: Array<{
+  title: string
+  items: Array<{
+    id: SettingsSectionId
+    label: string
+    icon: React.ComponentType<{ className?: string }>
+  }>
+}> = [
+  {
+    title: '模型与识别',
+    items: [
+      { id: 'llm', label: '大模型', icon: Sparkles },
+      { id: 'asr', label: '语音识别', icon: AudioLines }
+    ]
+  },
+  {
+    title: '音频设备',
+    items: [
+      { id: 'mic', label: '麦克风', icon: Mic },
+      { id: 'voiceprint', label: '声纹模板', icon: Fingerprint }
+    ]
+  },
+  {
+    title: '交互与外观',
+    items: [
+      { id: 'trigger', label: '触发策略', icon: Zap },
+      { id: 'shortcuts', label: '快捷键', icon: Keyboard },
+      { id: 'appearance', label: '外观', icon: Palette }
+    ]
+  }
+]
+
+const SHOW_OFFLINE_ENHANCE_ENGINE = false
+
+const OFFLINE_LLM_ENGINE_OPTIONS: Array<{
+  value: OfflineLlmEngine
+  label: string
+  description: string
+  cliPlaceholder?: string
+}> = [
+  {
+    value: 'api',
+    label: '大模型 API',
+    description: '复用上方配置'
+  },
+  {
+    value: 'codex',
+    label: 'Codex CLI',
+    description: '本机 codex exec',
+    cliPlaceholder: '留空默认：codex exec --sandbox read-only -'
+  },
+  {
+    value: 'agy',
+    label: 'AGY CLI',
+    description: '本机 agy -p',
+    cliPlaceholder: '留空默认：agy -p'
+  },
+  {
+    value: 'custom',
+    label: '自定义 CLI',
+    description: '指定本机命令',
+    cliPlaceholder: '例如：claude -p（正文自动通过 stdin 传入）'
+  }
 ]
 
 export function SettingsView({
@@ -83,6 +159,7 @@ export function SettingsView({
   onUpdateSettings,
   onUpdateLlmConfig,
   onTestLlmConnection,
+  onTestOfflineCli,
   onUpdateAsrConfig,
   onTestAsrConnection,
   onEnrollVoiceprint,
@@ -98,49 +175,32 @@ export function SettingsView({
   const [baseUrl, setBaseUrl] = React.useState(llmConfig.baseUrl)
   const [model, setModel] = React.useState(llmConfig.model)
   const [apiKeyInput, setApiKeyInput] = React.useState('')
+  const [offlineCliCommand, setOfflineCliCommand] = React.useState(settings.offlineCliCommand)
   const [savingLlm, setSavingLlm] = React.useState(false)
   const [savedNotice, setSavedNotice] = React.useState(false)
   const [testingLlm, setTestingLlm] = React.useState(false)
   const [testResult, setTestResult] = React.useState<LlmConnectionTestResult | null>(null)
+  const [testingOfflineCli, setTestingOfflineCli] = React.useState(false)
+  const [offlineCliTestResult, setOfflineCliTestResult] =
+    React.useState<OfflineCliTestResult | null>(null)
 
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null)
-  const sectionRefs = React.useRef<Partial<Record<SettingsSectionId, HTMLDivElement | null>>>({})
-  const manualScrollUntilRef = React.useRef(0)
 
   React.useEffect(() => {
     setBaseUrl(llmConfig.baseUrl)
     setModel(llmConfig.model)
   }, [llmConfig.baseUrl, llmConfig.model])
 
-  function scrollToSection(id: SettingsSectionId): void {
-    setActiveSection(id)
-    manualScrollUntilRef.current = Date.now() + 450
-    const target = sectionRefs.current[id]
-    if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }
-  }
+  React.useEffect(() => {
+    setOfflineCliCommand(settings.offlineCliCommand)
+    setOfflineCliTestResult(null)
+  }, [settings.offlineLlmEngine, settings.offlineCliCommand])
 
-  function handleContentScroll(): void {
-    if (Date.now() < manualScrollUntilRef.current) return
-    const container = scrollContainerRef.current
-    if (!container) return
-    const atBottom =
-      container.scrollTop + container.clientHeight >= container.scrollHeight - 8
-    if (atBottom) {
-      setActiveSection(SETTINGS_NAV_ITEMS[SETTINGS_NAV_ITEMS.length - 1].id)
-      return
+  function handleSelectSection(id: SettingsSectionId): void {
+    setActiveSection(id)
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0
     }
-    const containerTop = container.getBoundingClientRect().top + 36
-    let current: SettingsSectionId = 'llm'
-    for (const item of SETTINGS_NAV_ITEMS) {
-      const el = sectionRefs.current[item.id]
-      if (!el) continue
-      if (el.getBoundingClientRect().top <= containerTop) {
-        current = item.id
-      }
-    }
-    setActiveSection(current)
   }
 
   function handleThemeChange(theme: ThemeMode): void {
@@ -148,6 +208,42 @@ export function SettingsView({
       void onUpdateSettings({ theme })
     }
   }
+
+  function handleOfflineEngineChange(offlineLlmEngine: OfflineLlmEngine): void {
+    if (settings.offlineLlmEngine !== offlineLlmEngine) {
+      setOfflineCliTestResult(null)
+      void onUpdateSettings({ offlineLlmEngine })
+    }
+  }
+
+  function handleOfflineCliCommandCommit(): void {
+    const trimmed = offlineCliCommand.trim()
+    if (trimmed !== offlineCliCommand) {
+      setOfflineCliCommand(trimmed)
+    }
+    if (trimmed !== settings.offlineCliCommand) {
+      void onUpdateSettings({ offlineCliCommand: trimmed })
+    }
+  }
+
+  async function handleTestOfflineCli(): Promise<void> {
+    if (settings.offlineLlmEngine === 'api') return
+    setTestingOfflineCli(true)
+    setOfflineCliTestResult(null)
+    try {
+      const result = await onTestOfflineCli({
+        engine: settings.offlineLlmEngine,
+        customCommand: offlineCliCommand.trim() || undefined
+      })
+      setOfflineCliTestResult(result)
+    } finally {
+      setTestingOfflineCli(false)
+    }
+  }
+
+  const selectedOfflineEngineOption = OFFLINE_LLM_ENGINE_OPTIONS.find(
+    (option) => option.value === settings.offlineLlmEngine
+  )
 
   async function handleSaveLlm(event: React.FormEvent): Promise<void> {
     event.preventDefault()
@@ -206,66 +302,70 @@ export function SettingsView({
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Secondary Navigation */}
+        {/* Left Grouped Tab Navigation */}
         <nav
           aria-label="设置分类"
-          className="w-44 shrink-0 space-y-0.5 border-r border-[var(--border-subtle)] p-2.5"
+          className="w-48 shrink-0 space-y-4 overflow-y-auto border-r border-[var(--border-subtle)] px-2.5 py-3"
         >
-          {SETTINGS_NAV_ITEMS.map((item) => {
-            const active = activeSection === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => scrollToSection(item.id)}
-                className={cn(
-                  'flex h-8 w-full items-center rounded-md px-2.5 text-[13px] font-medium transition-colors duration-[120ms] cursor-pointer',
-                  active
-                    ? 'bg-[var(--bg-surface-hover)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]/70 hover:text-[var(--text-primary)]'
-                )}
-              >
-                {item.label}
-              </button>
-            )
-          })}
+          {SETTINGS_NAV_GROUPS.map((group) => (
+            <div key={group.title} className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                {group.title}
+              </div>
+              {group.items.map((item) => {
+                const active = activeSection === item.id
+                const Icon = item.icon
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => handleSelectSection(item.id)}
+                    className={cn(
+                      'flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-[120ms] cursor-pointer',
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        'h-3.5 w-3.5 shrink-0',
+                        active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                      )}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ))}
         </nav>
 
-        {/* Right Single-Column Flat Settings Content */}
-        <main
-          ref={scrollContainerRef}
-          onScroll={handleContentScroll}
-          className="flex-1 overflow-y-auto px-8 py-6"
-        >
-          <div className="max-w-[640px] divide-y divide-[var(--border-subtle)]">
-            {/* 1. 大模型 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.llm = el
-              }}
-              className="pb-8"
-            >
-              <section>
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">大模型</h2>
-                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                      兼容 OpenAI 接口，支持 DeepSeek、通义千问、豆包、Ollama
-                    </p>
-                  </div>
-                  {llmConfig.hasApiKey ? (
-                    <Badge tone="active" className="shrink-0 whitespace-nowrap font-mono">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
-                      <span>已保存 {formatSecretMask(llmConfig.apiKeyMask)}</span>
-                    </Badge>
-                  ) : (
-                    <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
-                      未保存
-                    </Badge>
-                  )}
-                </div>
+        {/* Right Active Tab Content */}
+        <main ref={scrollContainerRef} className="flex-1 overflow-y-auto px-8 py-6">
+          <div className="max-w-[640px] pb-8">
+            {activeSection === 'llm' && (
+              <section className="space-y-5">
+                <SettingsPageHeader
+                  title="大模型"
+                  description="兼容 OpenAI 接口，支持 DeepSeek、通义千问、豆包、Ollama"
+                  action={
+                    llmConfig.hasApiKey ? (
+                      <Badge tone="active" className="shrink-0 whitespace-nowrap font-mono">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
+                        <span>已保存 {formatSecretMask(llmConfig.apiKeyMask)}</span>
+                      </Badge>
+                    ) : (
+                      <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+                        未保存
+                      </Badge>
+                    )
+                  }
+                />
 
-                <form onSubmit={handleSaveLlm} className="mt-5 space-y-4">
+                <SettingsGroup title="主模型接口">
+                  <form onSubmit={handleSaveLlm} className="space-y-4">
                   <div>
                     <label className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]">
                       Base URL
@@ -368,17 +468,142 @@ export function SettingsView({
                       <span>{testResult.message}</span>
                     </div>
                   )}
-                </form>
-              </section>
-            </div>
+                  </form>
+                </SettingsGroup>
 
-            {/* 2. 语音识别 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.asr = el
-              }}
-              className="py-8"
-            >
+                {/* 离线增强引擎（暂隐藏） */}
+                {SHOW_OFFLINE_ENHANCE_ENGINE && (
+                  <SettingsGroup
+                    title="离线增强引擎"
+                    description="用于热词提取与知识库语义标签生成，本地 CLI 失败时自动回退上方 API"
+                  >
+                    <div
+                      role="radiogroup"
+                      aria-label="离线增强引擎"
+                      className="grid grid-cols-2 gap-2.5"
+                    >
+                      {OFFLINE_LLM_ENGINE_OPTIONS.map((option) => {
+                        const active = settings.offlineLlmEngine === option.value
+                        const Icon = option.value === 'api' ? Sparkles : Terminal
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => handleOfflineEngineChange(option.value)}
+                            className={cn(
+                              'flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition-colors duration-[120ms] cursor-pointer',
+                              active
+                                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1.5 text-xs font-medium',
+                                active ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'
+                              )}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <span>{option.label}</span>
+                            </span>
+                            <span className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                              {option.description}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    {settings.offlineLlmEngine !== 'api' && (
+                      <div className="mt-4">
+                        <label
+                          htmlFor="offline-cli-command"
+                          className="mb-1.5 block text-xs font-medium text-[var(--text-primary)]"
+                        >
+                          CLI 命令
+                        </label>
+                        <div className="relative">
+                          <Terminal className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-[var(--text-muted)]" />
+                          <Input
+                            id="offline-cli-command"
+                            className="pl-8 font-mono text-xs"
+                            value={offlineCliCommand}
+                            onChange={(e) => {
+                              setOfflineCliCommand(e.target.value)
+                              setOfflineCliTestResult(null)
+                            }}
+                            onBlur={handleOfflineCliCommandCommit}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur()
+                              }
+                            }}
+                            placeholder={selectedOfflineEngineOption?.cliPlaceholder ?? ''}
+                          />
+                        </div>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={testingOfflineCli}
+                            onClick={() => void handleTestOfflineCli()}
+                          >
+                            {testingOfflineCli ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Plug className="h-3.5 w-3.5" />
+                            )}
+                            <span>{testingOfflineCli ? '测试中…' : '测试 CLI'}</span>
+                          </Button>
+                          {offlineCliTestResult && (
+                            <div
+                              className={cn(
+                                'flex min-w-0 items-center gap-1.5 text-xs',
+                                offlineCliTestResult.ok
+                                  ? 'text-[var(--status-active-text)]'
+                                  : 'text-[var(--danger)]'
+                              )}
+                            >
+                              {offlineCliTestResult.ok ? (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                              ) : (
+                                <XCircle className="h-3.5 w-3.5 shrink-0" />
+                              )}
+                              <span className="break-all">{offlineCliTestResult.message}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </SettingsGroup>
+                )}
+
+                <SettingsGroup title="知识库增强">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        知识库自动生成语义标签
+                      </div>
+                      <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                        导入或编辑文档后在后台生成口语问法与同义词，跨行业提升召回
+                      </div>
+                    </div>
+                    <Switch
+                      aria-label="知识库自动生成语义标签"
+                      checked={settings.autoEnrichKnowledgeIndex}
+                      onCheckedChange={(checked) =>
+                        void onUpdateSettings({ autoEnrichKnowledgeIndex: checked })
+                      }
+                    />
+                  </div>
+                </SettingsGroup>
+              </section>
+            )}
+
+            {activeSection === 'asr' && (
               <AsrSettingsCard
                 asrConfig={asrConfig}
                 llmConfig={llmConfig}
@@ -389,28 +614,16 @@ export function SettingsView({
                 onUpdateAsrConfig={onUpdateAsrConfig}
                 onTestAsrConnection={onTestAsrConnection}
               />
-            </div>
+            )}
 
-            {/* 3. 麦克风 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.mic = el
-              }}
-              className="py-8"
-            >
+            {activeSection === 'mic' && (
               <MicDeviceSelectorCard
                 selectedDeviceId={settings.micDeviceId}
                 onSelectDevice={(micDeviceId) => onUpdateSettings({ micDeviceId })}
               />
-            </div>
+            )}
 
-            {/* 4. 声纹模板 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.voiceprint = el
-              }}
-              className="py-8"
-            >
+            {activeSection === 'voiceprint' && (
               <VoiceprintSettingsCard
                 profile={voiceprintProfile}
                 downloadProgress={voiceprintDownloadProgress}
@@ -428,49 +641,31 @@ export function SettingsView({
                 onDownloadModel={onDownloadVoiceprintModel}
                 onDeleteModel={onDeleteVoiceprintModel}
               />
-            </div>
+            )}
 
-            {/* 5. 触发策略 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.trigger = el
-              }}
-              className="py-8"
-            >
+            {activeSection === 'trigger' && (
               <TriggerPolicySettingsCard
                 settings={settings}
                 onUpdateSettings={onUpdateSettings}
               />
-            </div>
+            )}
 
-            {/* 5. 快捷键 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.shortcuts = el
-              }}
-              className="py-8"
-            >
+            {activeSection === 'shortcuts' && (
               <ShortcutsSettingsCard
                 settings={settings}
                 desktopWindowState={desktopWindowState}
                 onUpdateSettings={onUpdateSettings}
               />
-            </div>
+            )}
 
-            {/* 6. 外观 */}
-            <div
-              ref={(el) => {
-                sectionRefs.current.appearance = el
-              }}
-              className="pt-8 pb-12"
-            >
-              <section>
-                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">外观</h2>
-                <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                  界面主题、窗口隐私与悬浮模式透明度
-                </p>
+            {activeSection === 'appearance' && (
+              <section className="space-y-5">
+                <SettingsPageHeader title="外观" description="界面主题、窗口隐私与悬浮模式透明度" />
 
-                <div className="mt-5 divide-y divide-[var(--border-subtle)]">
+                <SettingsGroup
+                  title="主题与缩放"
+                  bodyClassName="divide-y divide-[var(--border-subtle)]"
+                >
                   <div className="flex items-center justify-between gap-4 py-3.5 first:pt-0">
                     <div>
                       <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -510,7 +705,7 @@ export function SettingsView({
                     </div>
                   </div>
 
-                  <div className="py-3.5">
+                  <div className="py-3.5 last:pb-0">
                     <div className="flex items-center justify-between gap-4">
                       <div>
                         <div className="text-[13px] font-medium text-[var(--text-primary)]">
@@ -559,8 +754,13 @@ export function SettingsView({
                       </div>
                     </div>
                   </div>
+                </SettingsGroup>
 
-                  <div className="flex items-center justify-between gap-4 py-3.5">
+                <SettingsGroup
+                  title="窗口与悬浮"
+                  bodyClassName="divide-y divide-[var(--border-subtle)]"
+                >
+                  <div className="flex items-center justify-between gap-4 py-3.5 first:pt-0">
                     <div>
                       <div className="text-[13px] font-medium text-[var(--text-primary)]">
                         共享屏幕隐身
@@ -626,9 +826,9 @@ export function SettingsView({
                       />
                     </div>
                   </div>
-                </div>
+                </SettingsGroup>
               </section>
-            </div>
+            )}
           </div>
         </main>
       </div>

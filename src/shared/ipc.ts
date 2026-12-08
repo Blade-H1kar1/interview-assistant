@@ -22,10 +22,12 @@ import type {
   LlmConfigSummary,
   LlmConnectionTestResult,
   ManualSpeaker,
+  OfflineCliTestResult,
   QaRecord,
   QaStreamEvent,
   Resume,
   StreamingQaSnapshot,
+  TestOfflineCliInput,
   TranscriptSegment,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
@@ -55,6 +57,7 @@ export const IPC_CHANNELS = {
   LLM_CONFIG_GET: 'llm:getConfig',
   LLM_CONFIG_UPDATE: 'llm:updateConfig',
   LLM_TEST_CONNECTION: 'llm:testConnection',
+  LLM_TEST_OFFLINE_CLI: 'llm:testOfflineCli',
   ASR_CONFIG_GET: 'asr:getConfig',
   ASR_CONFIG_UPDATE: 'asr:updateConfig',
   ASR_TEST_CONNECTION: 'asr:testConnection',
@@ -94,6 +97,7 @@ export const IPC_CHANNELS = {
   KB_DOCS_IMPORT_FILE: 'kbDocs:importFile',
   KB_DOCS_UPDATE: 'kbDocs:update',
   KB_DOCS_DELETE: 'kbDocs:delete',
+  KB_DOCS_ENRICH: 'kbDocs:enrich',
   HOTWORDS_EXTRACT: 'hotwords:extract',
   DIALOG_PICK_VOICEPRINT_MODEL_FILE: 'dialog:pickVoiceprintModelFile',
   VOICEPRINT_GET_PROFILE: 'voiceprint:getProfile',
@@ -121,6 +125,7 @@ export interface InterviewAssistApi {
   getLlmConfig(): Promise<LlmConfigSummary>
   updateLlmConfig(input: UpdateLlmConfigInput): Promise<LlmConfigSummary>
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  testOfflineCli(input: TestOfflineCliInput): Promise<OfflineCliTestResult>
   getAsrConfig(): Promise<AsrConfigSummary>
   updateAsrConfig(input: UpdateAsrConfigInput): Promise<AsrConfigSummary>
   testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult>
@@ -164,6 +169,7 @@ export interface InterviewAssistApi {
   importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): Promise<KnowledgeDocument>
   deleteKnowledgeDocument(id: string): Promise<void>
+  enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument>
   extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult>
   pickVoiceprintModelFile(): Promise<string | null>
   getVoiceprintProfile(): Promise<VoiceprintProfileSummary>

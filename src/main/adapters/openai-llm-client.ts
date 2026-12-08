@@ -1,6 +1,10 @@
 import OpenAI from 'openai'
-import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions'
-import type { LlmConnectionTestResult } from '@shared/domain'
+import type {
+  ChatCompletionCreateParamsNonStreaming,
+  ChatCompletionCreateParamsStreaming,
+  ChatCompletionMessageParam
+} from 'openai/resources/chat/completions'
+import type { LlmConnectionTestResult, ReasoningEffort } from '@shared/domain'
 import type {
   LlmChatMessage,
   LlmClientPort,
@@ -8,6 +12,51 @@ import type {
   LlmResolvedConfig,
   LlmStreamRequest
 } from '../core/ports'
+
+const DEEPSEEK_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> = {
+  none: { reasoning_effort: 'none', thinking: { type: 'disabled' } },
+  low: { reasoning_effort: 'low', thinking: { type: 'enabled' } },
+  high: { reasoning_effort: 'high', thinking: { type: 'enabled' } }
+}
+
+const OPENAI_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> = {
+  none: { reasoning_effort: 'none' },
+  low: { reasoning_effort: 'low' },
+  high: { reasoning_effort: 'high' }
+}
+
+const REASONING_UNSUPPORTED_PATTERN =
+  /reasoning_effort|thinking|unknown parameter|unrecognized|unsupported/i
+
+function isDeepSeekTarget(baseUrl?: string, model?: string): boolean {
+  const lowerBaseUrl = (baseUrl ?? '').toLowerCase()
+  const lowerModel = (model ?? '').trim().toLowerCase()
+  return lowerBaseUrl.includes('deepseek') || lowerModel.startsWith('deepseek')
+}
+
+export function buildReasoningParams(
+  reasoningEffort?: ReasoningEffort,
+  baseUrl?: string,
+  model?: string
+): Record<string, unknown> {
+  if (reasoningEffort === undefined) {
+    return {}
+  }
+  const table = isDeepSeekTarget(baseUrl, model)
+    ? DEEPSEEK_REASONING_PARAMS
+    : OPENAI_REASONING_PARAMS
+  return { ...table[reasoningEffort] }
+}
+
+function isReasoningParamUnsupportedError(err: unknown): boolean {
+  if (!(err instanceof OpenAI.APIError)) {
+    return false
+  }
+  if (err.status !== 400 && err.status !== 422) {
+    return false
+  }
+  return REASONING_UNSUPPORTED_PATTERN.test(err.message)
+}
 
 const VISION_UNSUPPORTED_ERROR_MESSAGE =
   '当前配置的模型不支持图片输入，请更换支持视觉的多模态模型（如 GPT-4o、Qwen-VL 等），或继续使用语音与文字提问'
@@ -116,48 +165,110 @@ export class OpenAiLlmClient implements LlmClientPort {
     return client
   }
 
+  private async runStreamAttempt(
+    client: OpenAI,
+    request: LlmStreamRequest,
+    reasoningParams: Record<string, unknown>,
+    onDelta: (chunk: string) => void,
+    onOutputEmitted: () => void
+  ): Promise<string> {
+    const stream = await client.chat.completions.create(
+      {
+        model: request.model,
+        messages: toOpenAiMessages(request.messages),
+        stream: true,
+        ...reasoningParams
+      } as ChatCompletionCreateParamsStreaming,
+      { signal: request.signal }
+    )
+
+    let fullText = ''
+    for await (const chunk of stream) {
+      const deltaObj = chunk.choices[0]?.delta as
+        | { content?: string | null; reasoning_content?: string | null; reasoning?: string | null }
+        | undefined
+      const reasoningDelta = deltaObj?.reasoning_content ?? deltaObj?.reasoning
+      if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+        request.onReasoningDelta?.(reasoningDelta)
+      }
+      const contentDelta = deltaObj?.content
+      if (contentDelta) {
+        onOutputEmitted()
+        fullText += contentDelta
+        onDelta(contentDelta)
+      }
+    }
+    return fullText
+  }
+
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
     const client = this.getClient(request)
     const hasImage = requestContainsImage(request.messages)
-    try {
-      const stream = await client.chat.completions.create(
-        {
-          model: request.model,
-          messages: toOpenAiMessages(request.messages),
-          stream: true
-        },
-        { signal: request.signal }
-      )
+    const reasoningParams = buildReasoningParams(
+      request.reasoningEffort,
+      request.baseUrl,
+      request.model
+    )
+    let emittedOutput = false
 
-      let fullText = ''
-      for await (const chunk of stream) {
-        const delta = chunk.choices[0]?.delta?.content
-        if (delta) {
-          fullText += delta
-          onDelta(delta)
+    try {
+      return await this.runStreamAttempt(client, request, reasoningParams, onDelta, () => {
+        emittedOutput = true
+      })
+    } catch (err) {
+      if (
+        request.reasoningEffort !== undefined &&
+        !emittedOutput &&
+        isReasoningParamUnsupportedError(err)
+      ) {
+        try {
+          return await this.runStreamAttempt(client, request, {}, onDelta, () => {
+            emittedOutput = true
+          })
+        } catch (retryErr) {
+          throw new Error(formatLlmError(retryErr, hasImage))
         }
       }
-      return fullText
-    } catch (err) {
       throw new Error(formatLlmError(err, hasImage))
     }
   }
 
+  private async runCompleteAttempt(
+    client: OpenAI,
+    request: LlmCompleteRequest,
+    reasoningParams: Record<string, unknown>
+  ): Promise<string> {
+    const response = await client.chat.completions.create(
+      {
+        model: request.model,
+        messages: toOpenAiMessages(request.messages),
+        stream: false,
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+        ...reasoningParams
+      } as ChatCompletionCreateParamsNonStreaming,
+      { signal: request.signal }
+    )
+    return response.choices[0]?.message?.content?.trim() ?? ''
+  }
+
   async completeChat(request: LlmCompleteRequest): Promise<string> {
     const client = this.getClient(request)
+    const reasoningParams = buildReasoningParams(
+      request.reasoningEffort,
+      request.baseUrl,
+      request.model
+    )
     try {
-      const response = await client.chat.completions.create(
-        {
-          model: request.model,
-          messages: toOpenAiMessages(request.messages),
-          stream: false,
-          ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
-          ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {})
-        },
-        { signal: request.signal }
-      )
-      return response.choices[0]?.message?.content?.trim() ?? ''
+      return await this.runCompleteAttempt(client, request, reasoningParams)
     } catch (err) {
+      if (request.reasoningEffort !== undefined && isReasoningParamUnsupportedError(err)) {
+        try {
+          return await this.runCompleteAttempt(client, request, {})
+        } catch (retryErr) {
+          throw new Error(formatLlmError(retryErr))
+        }
+      }
       throw new Error(formatLlmError(err))
     }
   }

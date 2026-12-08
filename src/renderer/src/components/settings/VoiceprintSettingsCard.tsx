@@ -33,6 +33,7 @@ import { Input } from '@renderer/components/ui/input'
 import { Slider } from '@renderer/components/ui/slider'
 import { Switch } from '@renderer/components/ui/switch'
 import { cn } from '@renderer/lib/cn'
+import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 
 const CALIBRATION_WINDOW_BYTES = Math.floor(1600 * VOICEPRINT_PCM_BYTES_PER_MS)
 const CALIBRATION_MIN_BYTES = Math.floor(VOICEPRINT_MIN_SEGMENT_MS * VOICEPRINT_PCM_BYTES_PER_MS)
@@ -841,43 +842,11 @@ export function VoiceprintSettingsCard({
     calibrationSamples.meScores.length > 0 || calibrationSamples.otherScores.length > 0
 
   return (
-    <section>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">声纹模板</h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            单麦模式下基于本机声纹比对区分「我」与「面试官」，特征数据仅保存在本机
-          </p>
-        </div>
-        {renderStatusBadge(profile)}
-      </div>
-
-      {/* Single-Mic AI Speaker Assist Switch */}
-      <div className="mt-4 flex items-center justify-between gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
-        <div className="min-w-0">
-          <div className="text-[13px] font-medium text-[var(--text-primary)]">
-            AI 辅助说话人判别
-          </div>
-          <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-            声纹不确定、短句或未录入声纹模板时，结合近期上下文异步判定说话人
-          </p>
-        </div>
-        <Switch
-          aria-label="AI 辅助说话人判别"
-          checked={singleMicAiSpeakerEnabled}
-          onCheckedChange={(checked) => void onUpdateSingleMicAiSpeakerEnabled(checked)}
-        />
-      </div>
-
-      {/* Always-visible Model Management Strip */}
-      <VoiceprintModelSection
-        profile={profile}
-        downloadProgress={downloadProgress}
-        modelBusy={modelBusy}
-        disabled={phase !== 'idle'}
-        onDownload={() => void handleDownloadModel()}
-        onImport={() => void handleImportModel()}
-        onDelete={() => void handleDeleteModel()}
+    <section className="space-y-5">
+      <SettingsPageHeader
+        title="声纹模板"
+        description="单麦模式下基于本机声纹比对区分「我」与「面试官」，特征数据仅保存在本机"
+        action={renderStatusBadge(profile)}
       />
 
       {/* Hidden Audio File Input */}
@@ -889,8 +858,41 @@ export function VoiceprintSettingsCard({
         className="hidden"
       />
 
-      {/* Enrollment & Audio Import Block */}
-      <div className="mt-5 space-y-4">
+      <SettingsGroup title="基础能力与模型">
+        {/* Single-Mic AI Speaker Assist Switch */}
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-[var(--text-primary)]">
+              AI 辅助说话人判别
+            </div>
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+              声纹不确定、短句或未录入声纹模板时，结合近期上下文异步判定说话人
+            </p>
+          </div>
+          <Switch
+            aria-label="AI 辅助说话人判别"
+            checked={singleMicAiSpeakerEnabled}
+            onCheckedChange={(checked) => void onUpdateSingleMicAiSpeakerEnabled(checked)}
+          />
+        </div>
+
+        {/* Always-visible Model Management Strip */}
+        <VoiceprintModelSection
+          profile={profile}
+          downloadProgress={downloadProgress}
+          modelBusy={modelBusy}
+          disabled={phase !== 'idle'}
+          onDownload={() => void handleDownloadModel()}
+          onImport={() => void handleImportModel()}
+          onDelete={() => void handleDeleteModel()}
+        />
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="声纹模板管理"
+        meta={profile.profiles.length > 0 ? `已保存 ${profile.profiles.length} 个` : undefined}
+        bodyClassName="space-y-4"
+      >
         <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-[var(--text-muted)]">
@@ -1006,11 +1008,15 @@ export function VoiceprintSettingsCard({
             </div>
           </div>
         )}
+      </SettingsGroup>
 
-        {/* Threshold Slider & Live Calibration */}
-        {profile.enrolled && (
-          <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] pt-1">
-            <div className="py-3.5">
+      {/* Threshold Slider & Live Calibration */}
+      {profile.enrolled && (
+        <SettingsGroup
+          title="识别与校准"
+          bodyClassName="divide-y divide-[var(--border-subtle)]"
+        >
+          <div className="py-3.5 first:pt-0">
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <div className="text-[13px] font-medium text-[var(--text-primary)]">判定阈值</div>
@@ -1115,21 +1121,20 @@ export function VoiceprintSettingsCard({
                 )}
               </div>
             </div>
-          </div>
+          </SettingsGroup>
         )}
 
-        {localError && (
-          <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
-            {localError}
-          </div>
-        )}
+      {localError && (
+        <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+          {localError}
+        </div>
+      )}
 
-        {notice && (
-          <div className="rounded-md bg-[var(--status-active-bg)] px-3 py-2 text-xs text-[var(--status-active-text)]">
-            {notice}
-          </div>
-        )}
-      </div>
+      {notice && (
+        <div className="rounded-md bg-[var(--status-active-bg)] px-3 py-2 text-xs text-[var(--status-active-text)]">
+          {notice}
+        </div>
+      )}
     </section>
   )
 }

@@ -1,6 +1,15 @@
 import * as React from 'react'
-import { Layers, MessageCircle, Wand2, Zap } from 'lucide-react'
-import type { AnswerMode, AnswerStyle, AppSettings } from '@shared/domain'
+import { Briefcase, Layers, MessageCircle, Wand2, Zap } from 'lucide-react'
+import {
+  MAX_FAST_ANSWER_CHARS,
+  MAX_STANDARD_ANSWER_CHARS,
+  MIN_FAST_ANSWER_CHARS,
+  MIN_STANDARD_ANSWER_CHARS,
+  type AnswerMode,
+  type AnswerStyle,
+  type AppSettings,
+  type ReasoningEffort
+} from '@shared/domain'
 import { TriggerPolicySettingsCard } from '@renderer/components/settings/TriggerPolicySettingsCard'
 import { Button } from '@renderer/components/ui/button'
 import {
@@ -28,17 +37,29 @@ const ANSWER_MODES: Array<{
 }> = [
   {
     id: 'standard',
-    title: '标准',
-    desc: '先出核心要点，再展开细节',
+    title: '实战要点',
+    desc: '抓手 + 加粗分点 + 项目高亮',
     icon: Layers
   },
   {
     id: 'fast',
-    title: '快速',
-    desc: '直出要点，适合快节奏追问',
+    title: '极速提词',
+    desc: '精炼弹药词，最快扫读响应',
     icon: Zap
   }
 ]
+
+const REASONING_EFFORT_OPTIONS: Array<{ id: ReasoningEffort; label: string }> = [
+  { id: 'none', label: '关闭' },
+  { id: 'low', label: '轻思考' },
+  { id: 'high', label: '深思考' }
+]
+
+const REASONING_EFFORT_LABEL: Record<ReasoningEffort, string> = {
+  none: '关闭',
+  low: '轻思考',
+  high: '深思考'
+}
 
 const ANSWER_STYLES: Array<{
   id: AnswerStyle
@@ -48,14 +69,20 @@ const ANSWER_STYLES: Array<{
 }> = [
   {
     id: 'default',
-    title: '默认（口语要点）',
-    desc: '大白话口语与清晰要点融合，扫一眼就能直接开口',
+    title: '口语实战',
+    desc: '自然大白话与要点融合，扫一眼就能开口',
     icon: MessageCircle
+  },
+  {
+    id: 'formal',
+    title: '严肃专业',
+    desc: '术语精准克制、强调权衡，适合正式面与架构面',
+    icon: Briefcase
   },
   {
     id: 'custom',
     title: '自定义',
-    desc: '使用下方自定义风格提示词控制输出口吻与结构',
+    desc: '使用下方自定义提示词控制口吻与结构',
     icon: Wand2
   }
 ]
@@ -80,6 +107,33 @@ export function AnswerPreferencesDialog({
     }
   }
 
+  const isFastMode = settings.answerMode === 'fast'
+  const activeModeMeta = ANSWER_MODES.find((mode) => mode.id === settings.answerMode) ?? ANSWER_MODES[0]
+  const activeModeConfig = isFastMode
+    ? {
+        maxChars: settings.fastAnswerMaxChars,
+        minChars: MIN_FAST_ANSWER_CHARS,
+        maxLimit: MAX_FAST_ANSWER_CHARS,
+        reasoningEffort: settings.fastReasoningEffort,
+        updateMaxChars: (value: number) => onUpdateSettings({ fastAnswerMaxChars: value }),
+        updateReasoningEffort: (value: ReasoningEffort) =>
+          onUpdateSettings({ fastReasoningEffort: value })
+      }
+    : {
+        maxChars: settings.standardAnswerMaxChars,
+        minChars: MIN_STANDARD_ANSWER_CHARS,
+        maxLimit: MAX_STANDARD_ANSWER_CHARS,
+        reasoningEffort: settings.standardReasoningEffort,
+        updateMaxChars: (value: number) => onUpdateSettings({ standardAnswerMaxChars: value }),
+        updateReasoningEffort: (value: ReasoningEffort) =>
+          onUpdateSettings({ standardReasoningEffort: value })
+      }
+
+  const modeSummary: Record<AnswerMode, string> = {
+    standard: `约 ${settings.standardAnswerMaxChars} 字 · ${REASONING_EFFORT_LABEL[settings.standardReasoningEffort]}`,
+    fast: `约 ${settings.fastAnswerMaxChars} 字 · ${REASONING_EFFORT_LABEL[settings.fastReasoningEffort]}`
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[86vh] max-w-2xl flex-col overflow-hidden p-0">
@@ -92,8 +146,8 @@ export function AnswerPreferencesDialog({
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {/* 1. Answer Mode */}
-          <section>
-            <div className="mb-2 text-xs font-semibold text-[var(--text-primary)]">回答模式</div>
+          <section className="space-y-2.5">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">回答模式</div>
             <div className="grid grid-cols-2 gap-2.5">
               {ANSWER_MODES.map((mode) => {
                 const Icon = mode.icon
@@ -110,9 +164,19 @@ export function AnswerPreferencesDialog({
                         : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)]'
                     )}
                   >
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
-                      <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
-                      <span>{mode.title}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--text-primary)]">
+                        <Icon className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                        <span>{mode.title}</span>
+                      </div>
+                      <span
+                        className={cn(
+                          'shrink-0 text-[11px] tabular-nums',
+                          selected ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                        )}
+                      >
+                        {modeSummary[mode.id]}
+                      </span>
                     </div>
                     <div className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
                       {mode.desc}
@@ -121,12 +185,72 @@ export function AnswerPreferencesDialog({
                 )
               })}
             </div>
+
+            <div className="grid grid-cols-2 gap-5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-3">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">
+                    {activeModeMeta.title}目标字数
+                  </span>
+                  <span className="font-medium tabular-nums text-[var(--text-primary)]">
+                    约 {activeModeConfig.maxChars} 字
+                  </span>
+                </div>
+                <div className="flex h-7 items-center">
+                  <Slider
+                    aria-label={`${activeModeMeta.title}目标字数`}
+                    min={activeModeConfig.minChars}
+                    max={activeModeConfig.maxLimit}
+                    step={10}
+                    value={[activeModeConfig.maxChars]}
+                    onValueChange={([value]) => {
+                      if (typeof value === 'number') {
+                        void activeModeConfig.updateMaxChars(value)
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-secondary)]">思考等级</span>
+                  <span className="text-[11px] text-[var(--text-muted)]">独立保存</span>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label={`${activeModeMeta.title}思考等级`}
+                  className="grid h-7 grid-cols-3 gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+                >
+                  {REASONING_EFFORT_OPTIONS.map((option) => {
+                    const active = activeModeConfig.reasoningEffort === option.id
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => void activeModeConfig.updateReasoningEffort(option.id)}
+                        className={cn(
+                          'flex h-full items-center justify-center rounded px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
           </section>
 
           {/* 2. Answer Style */}
           <section className="space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-primary)]">回答风格</div>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2.5">
               {ANSWER_STYLES.map((style) => {
                 const Icon = style.icon
                 const selected = settings.answerStyle === style.id

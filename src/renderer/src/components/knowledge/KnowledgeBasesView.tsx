@@ -2,10 +2,12 @@ import * as React from 'react'
 import {
   Edit3,
   FileUp,
+  Loader2,
   Pin,
   PinOff,
   Plus,
   Save,
+  Sparkles,
   Trash2
 } from 'lucide-react'
 import {
@@ -16,6 +18,7 @@ import {
   type DocumentSourceType,
   type KnowledgeBase,
   type KnowledgeDocument,
+  type KnowledgeEnrichmentStatus,
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput
 } from '@shared/domain'
@@ -59,6 +62,7 @@ interface KnowledgeBasesViewProps {
   ) => Promise<KnowledgeDocument>
   onToggleDocumentPin: (docId: string, isPinned: boolean) => Promise<KnowledgeDocument>
   onDeleteDocument: (kbId: string, id: string) => Promise<void>
+  onEnrichDocument: (kbId: string, docId: string) => Promise<void>
   onExtractHotwords: (kbId: string) => Promise<string[]>
 }
 
@@ -66,6 +70,42 @@ const SOURCE_TYPE_LABEL: Record<DocumentSourceType, string> = {
   pdf: 'PDF',
   markdown: 'Markdown',
   manual: '手动条目'
+}
+
+interface EnrichmentDisplayMeta {
+  status: KnowledgeEnrichmentStatus
+  tooltip: string
+  label: string
+  colorClass: string
+}
+
+function getEnrichmentDisplay(doc: KnowledgeDocument): EnrichmentDisplayMeta {
+  const status: KnowledgeEnrichmentStatus = doc.enrichmentStatus ?? 'none'
+  const enrichedChunks = doc.enrichedChunks ?? 0
+  const totalChunks = doc.totalChunks ?? 0
+
+  if (status === 'enriching') {
+    return {
+      status,
+      tooltip: '正在后台生成语义检索标签…',
+      label: '增强中…',
+      colorClass: 'text-[var(--accent)]'
+    }
+  }
+  if (status === 'enriched') {
+    return {
+      status,
+      tooltip: `语义检索已增强（已覆盖 ${enrichedChunks} / ${totalChunks} 个分段），点击可重新生成`,
+      label: '已增强',
+      colorClass: 'text-[var(--status-active-text)]'
+    }
+  }
+  return {
+    status,
+    tooltip: '尚未生成语义检索标签，点击立即增强',
+    label: '语义增强',
+    colorClass: 'text-[var(--text-muted)]'
+  }
 }
 
 export function KnowledgeBasesView({
@@ -81,6 +121,7 @@ export function KnowledgeBasesView({
   onUpdateDocument,
   onToggleDocumentPin,
   onDeleteDocument,
+  onEnrichDocument,
   onExtractHotwords
 }: KnowledgeBasesViewProps): React.JSX.Element {
   const [selectedKbId, setSelectedKbId] = React.useState<string | null>(
@@ -111,6 +152,7 @@ export function KnowledgeBasesView({
     knowledgeBases.find((kb) => kb.id === selectedKbId) ?? knowledgeBases[0] ?? null
   const docs = selectedKb ? documentsByKbId[selectedKb.id] ?? [] : []
   const selectedDoc = docs.find((doc) => doc.id === selectedDocId) ?? docs[0] ?? null
+  const selectedDocEnrichment = selectedDoc ? getEnrichmentDisplay(selectedDoc) : null
 
   React.useEffect(() => {
     if (!selectedKb) {
@@ -397,6 +439,7 @@ export function KnowledgeBasesView({
                   <div className="divide-y divide-[var(--border-subtle)]">
                     {docs.map((doc) => {
                       const active = selectedDoc?.id === doc.id
+                      const enrichment = getEnrichmentDisplay(doc)
                       return (
                         <div
                           key={doc.id}
@@ -434,6 +477,26 @@ export function KnowledgeBasesView({
                             </div>
                           </button>
                           <div className="flex shrink-0 items-center gap-0.5">
+                            <SimpleTooltip label={enrichment.tooltip}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={enrichment.tooltip}
+                                disabled={enrichment.status === 'enriching' || busy}
+                                onClick={() => {
+                                  if (enrichment.status !== 'enriching') {
+                                    void onEnrichDocument(selectedKb.id, doc.id)
+                                  }
+                                }}
+                                className={cn('h-6 w-6', enrichment.colorClass)}
+                              >
+                                {enrichment.status === 'enriching' ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-3 w-3" />
+                                )}
+                              </Button>
+                            </SimpleTooltip>
                             <SimpleTooltip label={doc.isPinned ? '取消常驻' : '设为常驻知识文档'}>
                               <Button
                                 variant="ghost"
@@ -548,6 +611,32 @@ export function KnowledgeBasesView({
                         <Save className="h-3.5 w-3.5" />
                         <span>保存</span>
                       </Button>
+                      {selectedDocEnrichment && (
+                        <SimpleTooltip label={selectedDocEnrichment.tooltip}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={selectedDocEnrichment.tooltip}
+                            disabled={selectedDocEnrichment.status === 'enriching' || busy}
+                            onClick={() => {
+                              if (selectedDocEnrichment.status !== 'enriching') {
+                                void onEnrichDocument(selectedKb.id, selectedDoc.id)
+                              }
+                            }}
+                            className={cn(
+                              'h-7 gap-1 px-2 text-xs',
+                              selectedDocEnrichment.colorClass
+                            )}
+                          >
+                            {selectedDocEnrichment.status === 'enriching' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            <span>{selectedDocEnrichment.label}</span>
+                          </Button>
+                        </SimpleTooltip>
+                      )}
                       <SimpleTooltip
                         label={selectedDoc.isPinned ? '取消常驻' : '设为常驻知识文档'}
                       >

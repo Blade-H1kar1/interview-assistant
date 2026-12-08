@@ -12,6 +12,7 @@ import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { cn } from '@renderer/lib/cn'
+import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 
 interface MicDeviceSelectorCardProps {
   selectedDeviceId: string
@@ -120,28 +121,26 @@ export function MicDeviceSelectorCard({
   }
 
   return (
-    <section>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">麦克风</h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            选择采集「我」通道或单麦模式使用的输入设备，切换后即时生效
-          </p>
-        </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={loading}
-          onClick={() => void loadDevices(true)}
-          title="重新扫描麦克风设备"
-        >
-          <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
-          <span>刷新设备</span>
-        </Button>
-      </div>
+    <section className="space-y-5">
+      <SettingsPageHeader
+        title="麦克风"
+        description="选择采集「我」通道或单麦模式使用的输入设备，切换后即时生效"
+        action={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={loading}
+            onClick={() => void loadDevices(true)}
+            title="重新扫描麦克风设备"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+            <span>刷新设备</span>
+          </Button>
+        }
+      />
 
-      <div className="mt-4">
+      <SettingsGroup title="输入设备">
         <Popover open={open} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>
             <button
@@ -200,31 +199,33 @@ export function MicDeviceSelectorCard({
             </div>
           </PopoverContent>
         </Popover>
-      </div>
+      </SettingsGroup>
+
       {/* Dual-channel Audio Self-Check */}
-      <div className="mt-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="text-xs font-medium text-[var(--text-primary)]">双通道音频自检</div>
-            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-              仅在本地检测 3 秒，不连接云端语音识别，用于确认系统音频与麦克风均有输入
-            </p>
+      <SettingsGroup
+        title="双通道音频自检"
+        description="仅在本地检测 3 秒，不连接云端语音识别，用于确认系统音频与麦克风均有输入"
+      >
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-xs text-[var(--text-secondary)]">
+              点击右侧按钮开始检测系统音频与麦克风电平
+            </div>
+            <Button
+              type="button"
+              variant={selfChecking ? 'danger' : 'secondary'}
+              size="sm"
+              onClick={() => void handleToggleSelfCheck()}
+              className="shrink-0"
+            >
+              {selfChecking ? (
+                <Square className="h-3 w-3" />
+              ) : (
+                <Activity className="h-3.5 w-3.5" />
+              )}
+              <span>{selfChecking ? '停止自检' : '一键自检'}</span>
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant={selfChecking ? 'danger' : 'secondary'}
-            size="sm"
-            onClick={() => void handleToggleSelfCheck()}
-            className="shrink-0"
-          >
-            {selfChecking ? (
-              <Square className="h-3 w-3" />
-            ) : (
-              <Activity className="h-3.5 w-3.5" />
-            )}
-            <span>{selfChecking ? '停止自检' : '一键自检'}</span>
-          </Button>
-        </div>
 
         <div className="mt-3 space-y-2.5">
           {(
@@ -277,7 +278,8 @@ export function MicDeviceSelectorCard({
             </div>
           ))}
         </div>
-      </div>
+        </div>
+      </SettingsGroup>
     </section>
   )
 }

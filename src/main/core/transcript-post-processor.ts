@@ -441,14 +441,16 @@ export class TranscriptPostProcessor {
           messages,
           signal: controller.signal,
           temperature: 0,
-          maxTokens
+          maxTokens,
+          reasoningEffort: 'none'
         })
       } else {
         rawOutput = await client.streamChat(
           {
             ...config,
             messages,
-            signal: controller.signal
+            signal: controller.signal,
+            reasoningEffort: 'none'
           },
           () => {}
         )

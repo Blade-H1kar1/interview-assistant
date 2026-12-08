@@ -55,6 +55,7 @@ export function App(): React.JSX.Element {
     handleDesktopEvent,
     updateLlmConfig,
     testLlmConnection,
+    testOfflineCli,
     updateAsrConfig,
     testAsrConnection,
     enrollVoiceprint,
@@ -94,6 +95,7 @@ export function App(): React.JSX.Element {
     updateKnowledgeDocument,
     toggleDocumentPin,
     deleteKnowledgeDocument,
+    enrichKnowledgeDocument,
     extractHotwords
   } = useAppStore()
 
@@ -303,6 +305,7 @@ export function App(): React.JSX.Element {
           onUpdateDocument={updateKnowledgeDocument}
           onToggleDocumentPin={toggleDocumentPin}
           onDeleteDocument={deleteKnowledgeDocument}
+          onEnrichDocument={enrichKnowledgeDocument}
           onExtractHotwords={(kbId) => extractHotwords('knowledgeBase', kbId)}
         />
       )
@@ -319,6 +322,7 @@ export function App(): React.JSX.Element {
         onUpdateSettings={updateSettings}
         onUpdateLlmConfig={updateLlmConfig}
         onTestLlmConnection={testLlmConnection}
+        onTestOfflineCli={testOfflineCli}
         onUpdateAsrConfig={updateAsrConfig}
         onTestAsrConnection={testAsrConnection}
         onEnrollVoiceprint={enrollVoiceprint}

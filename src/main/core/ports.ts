@@ -7,6 +7,8 @@ import type {
   FloatingWindowBounds,
   GlobalShortcuts,
   LlmConnectionTestResult,
+  OfflineLlmEngine,
+  ReasoningEffort,
   ShortcutAction,
   VoiceprintDownloadProgress,
   VoiceprintModelStatus,
@@ -85,6 +87,8 @@ export interface LlmResolvedConfig {
 export interface LlmStreamRequest extends LlmResolvedConfig {
   messages: LlmChatMessage[]
   signal?: AbortSignal
+  reasoningEffort?: ReasoningEffort
+  onReasoningDelta?: (chunk: string) => void
 }
 
 export interface LlmCompleteRequest extends LlmResolvedConfig {
@@ -92,6 +96,7 @@ export interface LlmCompleteRequest extends LlmResolvedConfig {
   signal?: AbortSignal
   temperature?: number
   maxTokens?: number
+  reasoningEffort?: ReasoningEffort
 }
 
 export interface LlmClientPort {
@@ -99,6 +104,18 @@ export interface LlmClientPort {
   completeChat?(request: LlmCompleteRequest): Promise<string>
   warmupConnection?(config: LlmResolvedConfig): Promise<void>
   testConnection(config: LlmResolvedConfig): Promise<LlmConnectionTestResult>
+}
+
+export interface OfflineLlmRequest {
+  engine: Exclude<OfflineLlmEngine, 'api'>
+  customCommand?: string
+  prompt: string
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export interface OfflineLlmPort {
+  runPrompt(request: OfflineLlmRequest): Promise<string>
 }
 
 export interface AsrResolvedConfig {
@@ -172,6 +189,7 @@ export interface VoiceprintMatcherPort {
 export interface ExternalPorts {
   desktopHost: DesktopHostPort
   llmClient?: LlmClientPort
+  offlineLlmRunner?: OfflineLlmPort
   asrProvider?: AsrProviderPort
   documentParser?: DocumentParserPort
   voiceprintMatcher?: VoiceprintMatcherPort

@@ -1,10 +1,16 @@
-import type {
-  AnswerMode,
-  AppSettings,
-  InterviewSession,
-  QaRecord,
-  Speaker,
-  TranscriptSegment
+import {
+  DEFAULT_FAST_ANSWER_CHARS,
+  DEFAULT_STANDARD_ANSWER_CHARS,
+  MAX_FAST_ANSWER_CHARS,
+  MAX_STANDARD_ANSWER_CHARS,
+  MIN_FAST_ANSWER_CHARS,
+  MIN_STANDARD_ANSWER_CHARS,
+  type AnswerMode,
+  type AppSettings,
+  type InterviewSession,
+  type QaRecord,
+  type Speaker,
+  type TranscriptSegment
 } from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
@@ -15,6 +21,78 @@ const SPEAKER_LABEL: Record<Speaker, string> = {
   interviewer: '面试官',
   me: '我',
   unknown: '未区分'
+}
+
+interface AnswerModeSpec {
+  readonly label: string
+  readonly usesTwoSections: boolean
+  readonly resolveTargetChars: (settings: AppSettings) => number
+  readonly formatInstruction: (targetChars: number) => readonly string[]
+  readonly example: readonly string[]
+  readonly perTurnDirective: (targetChars: number) => string
+}
+
+function clampTargetChars(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.min(max, Math.round(value)))
+}
+
+const ANSWER_MODE_SPECS: Record<AnswerMode, AnswerModeSpec> = {
+  fast: {
+    label: '极速提词',
+    usesTwoSections: false,
+    resolveTargetChars: (settings) =>
+      clampTargetChars(
+        settings.fastAnswerMaxChars,
+        MIN_FAST_ANSWER_CHARS,
+        MAX_FAST_ANSWER_CHARS,
+        DEFAULT_FAST_ANSWER_CHARS
+      ),
+    formatInstruction: (targetChars) => [
+      `首句直接给出可脱口而出的核心结论，随后用 2–3 条超短要点（\`- \` 列表）讲清因果，并将每条的**核心关键词/术语加粗**（总字数目标约 ${targetChars} 字，允许 ±20 字），保证半秒扫完即可开口。`,
+      '要求：不分小节、不输出 `---` 分隔符、不寒暄铺垫、不堆砌书面腔或题目未问的延伸知识点。'
+    ],
+    example: [
+      'MySQL 选 B+ 树核心是**树矮 IO 少**，且叶子链表天然适合**范围查询**。',
+      '- **Hash** 等值查询快，但不支持**范围查询**和排序。',
+      '- **红黑树**是二叉树，数据多层数高，**磁盘 IO** 次数太多。',
+      '- **B+ 树**非叶子节点只存索引不存数据，千万级数据仅 **3–4 层**，叶子用**双向链表**相连，扫范围极快。'
+    ],
+    perTurnDirective: (targetChars) =>
+      `极速提词（首句结论 + 2–3 条加粗关键词短要点，目标约 ${targetChars} 字（允许 ±20 字），无 ---）`
+  },
+  standard: {
+    label: '实战要点',
+    usesTwoSections: true,
+    resolveTargetChars: (settings) =>
+      clampTargetChars(
+        settings.standardAnswerMaxChars,
+        MIN_STANDARD_ANSWER_CHARS,
+        MAX_STANDARD_ANSWER_CHARS,
+        DEFAULT_STANDARD_ANSWER_CHARS
+      ),
+    formatInstruction: (targetChars) => [
+      '为保证首字零延迟，不要输出任何标题前缀，严格按以下两段结构直接输出：',
+      '第一行直接给出一行核心要点逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住整题主干。',
+      '第二行单独输出分隔符 `---`。',
+      `分隔符下方按 \`1.\`、\`2.\`、\`3.\` 编号输出 2–4 条高密度要点（总字数目标约 ${targetChars} 字，允许 ±30 字），用精炼大白话讲清原理、关键对比或工程实践，并将**核心关键词/技术术语加粗**方便半秒扫读；涉及代码或对比时可按需使用代码块或表格。`,
+      '当问题与求职者简历或知识库中的真实项目强相关时，将真实项目实践单列为高光要点并以 `**【结合项目】**` 开头，直接带出资料中的真实做法与具体量化指标。'
+    ],
+    example: [
+      'Hash 无范围查 → 红黑树太高磁盘 IO 多 → B+ 树矮胖 + 叶子链表扫范围快',
+      '---',
+      '1. **Hash 索引**等值查询很快，但不支持**范围查询**和**排序**，不适合通用业务。',
+      '2. **红黑树**是二叉树，千万级数据下树高二十多层，查一次要几十次**磁盘 IO**，延迟扛不住。',
+      '3. **B+ 树**非叶子节点只存索引不存数据，单页能存上千个指针，树特别“矮胖”，千万级数据只需 **3–4 层**（最多三四次 IO）；所有数据落在叶子节点并连成**双向链表**，范围查询和排序顺着链表扫就行。'
+    ],
+    perTurnDirective: (targetChars) =>
+      `实战要点（首行核心要点逻辑链抓手 + --- + 2–4 条加粗关键词编号要点 + 强匹配项目用 **【结合项目】** 提炼，目标约 ${targetChars} 字（允许 ±30 字））`
+  }
 }
 
 export function maskApiKey(plainKey: string): string {
@@ -31,7 +109,7 @@ export function splitTwoSectionAnswer(
   answerMode: AnswerMode
 ): { briefAnswer: string; detailedAnswer: string } {
   const trimmed = rawAnswer.trim()
-  if (answerMode === 'fast' || !trimmed) {
+  if (!ANSWER_MODE_SPECS[answerMode].usesTwoSections || !trimmed) {
     return { briefAnswer: '', detailedAnswer: trimmed }
   }
 
@@ -86,45 +164,26 @@ function buildJobContextBlock(session: InterviewSession): string {
 }
 
 function buildFormatInstruction(settings: AppSettings): string {
-  if (settings.answerMode === 'fast') {
-    const lines = [
-      '【输出模式：极快极简】',
-      '首句直接给可脱口而出的核心结论，随后按 `1.`、`2.`、`3.` 分点输出 2–3 条高密度大白话（总字数严格控制在 60–100 字以内），每条一句话讲清因果，扫一眼就能直接开口。',
-      '要求：不分小节、不寒暄铺垫、不用生硬书面术语、不举扩展例子、不补充题目未问的延伸知识点。'
-    ]
-    if (settings.answerStyle !== 'custom') {
-      lines.push(
-        '【输出示范（仅模仿排版、长度与大白话口吻，切勿照搬示例内容）】',
-        'MySQL 选 B+ 树核心是因为树矮 IO 少，且叶子链表天然适合范围查询。',
-        '1. Hash 不能范围查询。',
-        '2. 红黑树是二叉树，数据多层数就高，IO 次数一多就非常慢。',
-        '3. B+ 树只存索引不存数据，数据多也就 3 到 4 层，IO 次数少；并且是双向链表，范围、排序查询非常快。'
-      )
-    }
-    return lines.join('\n')
-  }
-
+  const spec = ANSWER_MODE_SPECS[settings.answerMode]
+  const targetChars = spec.resolveTargetChars(settings)
   const customOverrideHint =
     settings.answerStyle === 'custom' && settings.customStylePrompt.trim()
       ? '（若下方自定义风格提示词另行约定了输出结构，则优先遵循自定义结构。）'
       : ''
 
   const lines = [
-    `【输出模式：标准（核心要点 + 展开详述）】${customOverrideHint}`,
-    '为保证首字零延迟，不要输出任何标题前缀，严格按以下两段结构直接输出：',
-    '第一行直接给出一行核心要点逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住主干。',
-    '第二行单独输出分隔符 `---`。',
-    '分隔符下方直接展开详述：按 `1.`、`2.`、`3.` 编号分点用精炼大白话讲清原理、关键对比或工程实践（2–4 条，总字数约 150–220 字，绝不写成冗长百科全书）；涉及代码或对比时可按需使用代码块或表格。',
-    '题型自适应：遇项目复盘/行为面试题按「背景痛点 → 方案动作 → 量化结果」展开；遇系统设计或手写题按核心步骤/维度拆解，切勿生硬套用八股对比模板。'
+    `【输出模式：${spec.label}】${customOverrideHint}`,
+    ...spec.formatInstruction(targetChars)
   ]
-  if (settings.answerStyle !== 'custom') {
+  if (settings.answerStyle === 'default') {
     lines.push(
-      '【输出示范（仅模仿排版、长度与大白话口吻，切勿照搬示例内容）】',
-      'Hash 不能范围查 → 红黑树太高磁盘 IO 多 → B+ 树矮胖 + 叶子链表扫范围快',
-      '---',
-      '1. Hash 虽然等值查很快，但不支持范围查询和排序。',
-      '2. 红黑树是二叉树，千万级数据下树高有二十多层，查一次要几十次磁盘 IO，太慢了。',
-      '3. B+ 树的非叶子节点只存索引不存数据，单个节点能存上千个指针，所以树特别“矮胖”，千万级数据也只要 3 到 4 层，最多三四次 IO 就能查到；而且所有数据都在叶子节点并连成双向链表，范围查询和排序直接顺着链表扫就行。'
+      '【输出示范（仅模仿排版、长度与口吻，切勿照搬示例内容）】',
+      ...spec.example
+    )
+  } else if (settings.answerStyle === 'formal') {
+    lines.push(
+      '【输出示范（仅模仿排版与长度，语气严格遵循下方「严肃专业」风格，切勿照搬示例内容）】',
+      ...spec.example
     )
   }
   return lines.join('\n')
@@ -137,19 +196,24 @@ function buildStyleInstruction(settings: AppSettings): string {
     return `【回答风格：自定义】\n${customPrompt}`
   }
 
+  if (settings.answerStyle === 'formal') {
+    return [
+      '【回答风格：严肃专业】',
+      '以资深专家或架构师的严谨视角作答：使用准确规范的专业术语，表述克制稳重、结论先行，主动点明适用边界与方案权衡取舍。',
+      '保持真人正式面谈可直接说出的凝练短句节奏；严禁使用“综上所述、总而言之、值得一提的是、从本质上讲、赋能闭环”等 AI 书面作文套话，严禁口语化调侃或轻浮网络词。'
+    ].join('\n')
+  }
+
   return [
-    '【回答风格：口语要点】',
-    '用真人面试现场会直接说出口的大白话表达（如“数据多层数就高，IO 次数一多就非常慢”），去掉“扇出大、树高偏大、综上所述”这类书面腔和 AI 模板词；同时每条编号直给硬核因果要点，兼顾口语自然度与扫读效率。'
+    '【回答风格：口语实战】',
+    '用真人面试现场会直接说出口的大白话表达（如“数据多层数就高，IO 次数一多就扛不住”），去掉“扇出大、树高偏大、综上所述、总而言之”这类书面腔和 AI 模板词；严禁使用轻浮油腻的网络热词或饭圈黑话（如“吹爆、yyds、绝绝子”等），保持沉稳可信的资深工程师口吻，逻辑紧凑、因果清晰，兼顾口语自然度与现场扫读效率。'
   ].join('\n')
 }
 
 function buildPerTurnDirective(settings: AppSettings, shouldReinforce: boolean): string {
   if (!shouldReinforce) return ''
-  const modeShort =
-    settings.answerMode === 'fast'
-      ? '极快极简（首句结论 + 2–3 条大白话，60–100 字，不分小节）'
-      : '标准（首行核心要点抓手 + --- + 展开详述，150–220 字）'
-  return `【本轮格式】${modeShort}`
+  const spec = ANSWER_MODE_SPECS[settings.answerMode]
+  return `【本轮格式】${spec.perTurnDirective(spec.resolveTargetChars(settings))}`
 }
 
 function buildScreenshotDirective(hasImage: boolean): string {
@@ -182,17 +246,42 @@ function buildHotwordsBlock(hotwords: string[]): string {
   ].join('\n')
 }
 
-function buildResumePracticeHint(): string {
+const ANTI_HALLUCINATION_RED_LINE =
+  '反编造与工程常识红线：严禁编造简历与知识库中未出现过的量化指标（如虚构 QPS、耗时降幅）、项目经历或线上故障（切勿凭空杜撰“之前我们项目里有个拼日志和 SQL 的地方”这类假故事）；严禁为了凑业务场景而编造违背工程常识、一追问就穿帮的反模式（例如在 MyBatis/PreparedStatement 场景下切勿胡说“用 StringBuilder 拼接 SQL”）。资料未记录具体数字或未提供项目背景时，用通用工程方法论或定性表述自然衔接。'
+
+function buildResumePracticeHint(hasMaterials: boolean): string {
+  if (!hasMaterials) {
+    return ['【反编造与工程常识红线】', ANTI_HALLUCINATION_RED_LINE].join('\n')
+  }
+
   return [
-    '【结合个人项目实践提示】',
-    '当问题涉及求职者简历或常驻知识库文档中出现过的技术、组件或方案时，请先按正常节奏自然回答原理，再在末尾顺带补 1 条简短要点说明自己在对应项目里是怎么落地的；若问题与简历或项目无关，切勿强行硬套。',
-    '红线：严禁编造简历与知识库中未出现的量化指标（如虚构 QPS、耗时降幅）、项目经历或线上故障细节；若资料中未记录具体数字，请用通用工程方法论或定性表述自然衔接，切勿替求职者瞎编导致追问穿帮。'
+    '【双轨简历与项目融合规则】',
+    '1. 强匹配项目高光提炼：当问题直接命中简历或知识库中的真实项目（如慢查询治理、第三方集成、复杂组件/宽表优化等）时，切勿只在末尾一句带过，应将其提炼为核心亮点（实战要点模式单列 `**【结合项目】**` 要点），直接引用资料中真实的具体做法与量化指标。',
+    '2. 基础/八股原理题自然衔接：当问题偏纯原理/八股（如 `String` 不可变、锁机制、集合底层）而无直接对应专项故障时，可在讲清原理后，结合求职者的真实技术栈与日常业务开发场景合理点出工程价值，切勿强行硬套无关项目。',
+    `3. ${ANTI_HALLUCINATION_RED_LINE}`
+  ].join('\n')
+}
+
+function buildQuestionAdaptationRules(): string {
+  return [
+    '【题型结构自适应与元追问处理】',
+    '- 原理/八股题：按「因果原理 + 关键方案对比 + 实际工程衔接」展开。',
+    '- 项目深挖/故障复盘题：按「业务痛点 → 根因定位/排查手段 → 具体落地动作 → 真实结果」展开，切勿生硬套用八股对比模板。',
+    '- 系统设计/架构题：按「需求与边界 → 核心设计与数据流 → 兜底降级与权衡取舍」拆解。',
+    '- 行为/协作沟通题：按「背景冲突 → 推进动作与对齐方式 → 最终结果与复盘」组织。',
+    '- 求职者元追问/补充指令：若当前输入是求职者针对上一轮回答发出的元指令（如“针对上个问题，为什么没结合我的简历补充？”、“讲深一点”、“补一下项目细节”），切勿以面试官对话口吻尴尬道歉或客套解释，请直接输出缺失的具体补充内容，让求职者能立刻开口接上。'
   ].join('\n')
 }
 
 function buildRetrievedKnowledgeBlock(blocks: string[]): string {
   if (blocks.length === 0) return ''
-  return `【本轮动态检索到的知识库片段】\n以下为针对当前问题临时检索出的补充参考片段，仅在相关时自然引用：\n\n${blocks.join('\n\n')}`
+  return [
+    '【本轮动态检索到的知识库片段】',
+    '以下为针对当前问题临时检索出的补充参考片段，仅在相关时自然引用：',
+    '高置信原题保真规则：若片段带有 `【高置信原题命中` 标记，请将其中的核心论点、真实数据指标与专业技术表述直接作为回答主干，严禁稀释或改写丢弃其中的具体项目细节；仅按当前输出模式调整排版结构与口语节奏。',
+    '',
+    blocks.join('\n\n')
+  ].join('\n')
 }
 
 function buildRecentTranscriptBlock(segments: TranscriptSegment[]): string {
@@ -271,7 +360,8 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     buildJobContextBlock(session),
     resumeBlock,
     directKnowledgeBlock,
-    hasResume || directKnowledgeBlocks.length > 0 ? buildResumePracticeHint() : '',
+    buildResumePracticeHint(hasResume || directKnowledgeBlocks.length > 0),
+    buildQuestionAdaptationRules(),
     // Keep output format & oral style rules at the tail of system prompt so long docs never dilute them
     buildFormatInstruction(settings),
     buildStyleInstruction(settings)

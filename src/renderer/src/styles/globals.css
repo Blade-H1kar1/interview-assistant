@@ -197,7 +197,22 @@ html.floating-window #root {
 
 .qa-markdown strong {
   color: var(--text-primary);
+  font-weight: 700;
+}
+
+.qa-markdown strong.qa-project-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 0.35em;
+  padding: 0.06em 0.48em;
+  border-radius: 9999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.86em;
   font-weight: 600;
+  line-height: 1.5;
+  vertical-align: 0.04em;
+  white-space: nowrap;
 }
 
 .qa-markdown h1,

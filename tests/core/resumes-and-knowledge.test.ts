@@ -2,9 +2,22 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT } from '../../src/shared/domain'
+import {
+  KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
+  type DesktopEvent
+} from '../../src/shared/domain'
 import { LocalDocumentParser } from '../../src/main/adapters/local-document-parser'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { openDatabase } from '../../src/main/core/db'
+import {
+  buildChunkEnrichmentPrompt,
+  parseChunkEnrichmentResponse,
+  replaceDocumentChunks,
+  retrieveKnowledgeContext,
+  splitDocumentIntoChunks,
+  updateKnowledgeChunksSearchTags
+} from '../../src/main/core/knowledge-retrieval'
+import type { OfflineLlmPort, OfflineLlmRequest } from '../../src/main/core/ports'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
 
@@ -603,5 +616,452 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(occurrences).toBe(1)
 
     core.close()
+  })
+
+  it('splits Q&A markdown along heading/sentence boundaries, skips heading-only fillers, and avoids mid-sentence truncation', () => {
+    const longEntryBody = [
+      '**抓手**：先定位慢查询日志，再结合 EXPLAIN 分析执行计划与索引命中率，最后做 SQL 改写与覆盖索引优化。',
+      '第一阶段先用 slow_query_log 和 pt-query-digest 聚合高频慢 SQL，确认到底是全表扫描、深分页还是锁等待导致的接口耗时飙升。',
+      '第二阶段把核心 SQL 放进 EXPLAIN 看 type、key、rows、Extra 指标，重点消除 Using filesort 与 Using temporary，同时避免在索引列上做函数计算或隐式类型转换。',
+      '第三阶段在生产灰度发布联合索引并结合业务分批回放压测，监控 P99 耗时与数据库 CPU 曲线，确保大表 DDL 通过在线变更工具平稳落地不会阻塞线上写入。',
+      '第四阶段把慢 SQL 治理纳入研发规范与自动化巡检，新增核心接口上线前必须附带执行计划截图与百万级数据量下的压测报告，持续防止索引退化。',
+      '第五阶段针对历史归档数据实施冷热分离与按月分区策略，同时配合延迟关联和游标分页彻底消除深分页回表开销，让核心列表查询稳定在百毫秒以内。',
+      '第六阶段建立异常告警闭环，当单条 SQL 执行超过 500ms 或扫描行数超过 5 万行时自动触发告警并关联到具体接口负责人进行根因复盘与方案沉淀。',
+      '第七阶段在批次追溯大表上补充覆盖索引并调整 JOIN 驱动表顺序，把原本 12 秒的嵌套子查询改写为分步主键回查，最终在高峰期将接口耗时压降至 400ms 以内并保持零超时。',
+      '第八阶段进一步复盘连接池与事务边界，把原本包在数据库事务里的外部 HTTP 同步调用拆到事务提交后的异步补偿任务里，避免长事务拖垮整个实例的并发吞吐。',
+      '第九阶段在压测环境中对比不同索引基数与统计信息刷新频率，定期执行 ANALYZE TABLE 保证优化器选择最优执行计划，彻底杜绝偶发性执行计划抖动。',
+      '第十阶段针对多租户大表建立读写分离与只读副本路由策略，把重型统计报表和导出任务隔离到分析实例，防止慢查询挤占核心交易主库的缓冲池与磁盘吞吐。',
+      '第十一阶段引入 SQL 审核门禁与自动慢日志周报机制，将慢查询数量、平均扫描行数与索引覆盖率纳入团队研发度量看板，确保持续迭代过程中查询性能不回退。',
+      '第十二阶段完善灰度回滚与应急限流预案，当线上某条新上线 SQL 突然触发全表扫描或行锁争用时，可通过动态开关快速降级非核心聚合查询并保留核心主链路稳定运行。',
+      '第十三阶段结合业务峰值波形提前预热 InnoDB Buffer Pool，避免大促或月初对账高峰刚启动时出现冷数据集中穿透磁盘 IO 引发的批量慢查询告警。',
+      '第十四阶段梳理历史遗留 ORM 映射中的 N+1 查询与无界 IN 列表，统一改造为批量主键查询与分片批处理，大幅降低数据库网络往返次数与解析开销。'
+    ].join('\n\n')
+
+    const doc = [
+      '# Java 后端高频面试题库',
+      '',
+      '## 二、MySQL 与 SQL 调优（11题）',
+      '',
+      '### 12. 为什么 MySQL 索引使用 B+树而不是 B树或哈希表？',
+      '**抓手**：树高更低、叶子节点双向链表适合范围查询、页大小固定贴合磁盘 IO。',
+      '> B+树非叶子节点只存键值，单页扇出更大，3 层即可支撑千万级数据，且范围扫描只需顺序遍历叶子链表。',
+      '',
+      '### 20. 线上慢 SQL 怎么排查与调优？',
+      longEntryBody
+    ].join('\n')
+
+    const chunks = splitDocumentIntoChunks(doc)
+
+    // Heading-only fillers must be skipped
+    expect(chunks.some((c) => c.trim() === '# Java 后端高频面试题库')).toBe(false)
+    expect(chunks.some((c) => c.trim() === '## 二、MySQL 与 SQL 调优（11题）')).toBe(false)
+
+    // Short Q&A entry stays intact as one atomic chunk
+    const entry12 = chunks.find((c) => c.startsWith('### 12.'))
+    expect(entry12).toBeDefined()
+    expect(entry12).toContain('**抓手**')
+    expect(entry12).toContain('叶子链表')
+
+    // Oversized entry splits cleanly along paragraph/sentence boundaries (never mid-sentence)
+    const entry20Chunks = chunks.filter((c) => c.startsWith('### 20.'))
+    expect(entry20Chunks.length).toBeGreaterThanOrEqual(2)
+    for (const chunk of entry20Chunks) {
+      const bodyWithoutHeading = chunk.replace(/^### 20\.[^\n]+\n/, '')
+      expect(bodyWithoutHeading).toMatch(/^(\*\*抓手\*\*|第[一二三四五六七八九十]+阶段)/)
+      expect(bodyWithoutHeading.endsWith('。')).toBe(true)
+    }
+  })
+
+  it('retrieves slow-SQL entries ahead of B+tree via Plan A search_tags, isolates topic shifts, and preserves context on anaphoric follow-ups', () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'retrieval-regression.db')
+    const db = openDatabase(dbPath)
+    try {
+      const now = '2026-12-07T16:00:00.000Z'
+      let idSeq = 0
+      const nextId = (): string => `id-${++idSeq}`
+
+      db.prepare(
+        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, '[]', ?, ?)`
+      ).run('kb-1', '后端高频题库', 'MySQL 与 Java 核心题', now, now)
+
+      const markdownContent = [
+        '## 二、MySQL 与 SQL 调优（11题）',
+        '',
+        '### 12. 为什么 MySQL 索引使用 B+树？',
+        '**抓手**：B+树非叶子节点不存数据，单页扇出高、树矮、IO 次数少，叶子节点双向链表适合范围查询。',
+        '',
+        '### 20. 线上慢 SQL 排查与调优步骤',
+        '**抓手**：先从慢查询日志定位高频慢 SQL，再用 EXPLAIN 看 type/key/rows/Extra，结合联合索引、覆盖索引和延迟关联做 SQL 调优。',
+        '> 线上排查先看 MySQL slow_query_log 和执行计划，优先解决全表扫描、索引失效、深分页和隐式转换造成的查询耗时过高。',
+        '',
+        '### 75. 项目实战：批次追溯查询从 12s 优化到 400ms',
+        '**抓手**：简历中的 MES 批次追溯接口原本查询耗时 12s，通过 EXPLAIN 发现 MySQL 慢 SQL 存在全表扫描与临时表排序，改写联合覆盖索引并拆分深分页后耗时降到 400ms。',
+        '> 实操中针对 MySQL 慢查询做了执行计划调优与索引重构，将高峰期接口耗时稳定压缩到 400ms 以内。',
+        '',
+        '### 82. 现场排障：服务偶发卡顿与连接池打满',
+        '**抓手**：排查线程栈与数据库连接池监控，定位外部接口超时导致的连接泄漏与慢响应。',
+        '',
+        '## 五、Java 基础（8题）',
+        '',
+        '### 43. String 为什么是不可变的？String、StringBuffer、StringBuilder 的区别？',
+        '**抓手**：JDK 9+ 底层是 private final byte[] 且不暴露修改方法；保证字符串常量池复用、HashMap key 哈希缓存安全与多线程安全。',
+        '> String 不可变；StringBuffer 方法加了 synchronized 线程安全但有锁开销；StringBuilder 非线程安全但单线程拼接性能最高。'
+      ].join('\n')
+
+      db.prepare(
+        `INSERT INTO knowledge_documents (id, kb_id, title, content, source_type, char_count, is_pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'markdown', ?, 0, ?, ?)`
+      ).run('doc-1', 'kb-1', '面试题库与简历抓手', markdownContent, markdownContent.length, now, now)
+
+      const inserted = replaceDocumentChunks({
+        db,
+        generateId: nextId,
+        docId: 'doc-1',
+        kbId: 'kb-1',
+        docTitle: '面试题库与简历抓手',
+        content: markdownContent
+      })
+
+      const chunk20 = inserted.find((c) => c.content.includes('### 20.'))!
+      const chunk75 = inserted.find((c) => c.content.includes('### 75.'))!
+      expect(chunk20).toBeDefined()
+      expect(chunk75).toBeDefined()
+
+      // Verify prompt builder & noisy CLI JSON parser for Plan A enrichment
+      const enrichmentPrompt = buildChunkEnrichmentPrompt('面试题库与简历抓手', [
+        { index: chunk20.chunkIndex, content: chunk20.content },
+        { index: chunk75.chunkIndex, content: chunk75.content }
+      ])
+      expect(enrichmentPrompt).toContain(`[chunk index=${chunk20.chunkIndex}]`)
+
+      const noisyCliResponse = [
+        '[INFO] offline runner started',
+        '```json',
+        JSON.stringify([
+          {
+            index: chunk20.chunkIndex,
+            tags: ['MySQL 太慢怎么解决', '数据库查询太慢怎么办', 'SQL 卡顿怎么优化']
+          },
+          {
+            index: chunk75.chunkIndex,
+            tags: ['MySQL 太慢实战案例', '查询太慢怎么解决', '接口太慢怎么优化']
+          }
+        ]),
+        '```',
+        'Done.'
+      ].join('\n')
+
+      const parsedTags = parseChunkEnrichmentResponse(noisyCliResponse)
+      const updated = updateKnowledgeChunksSearchTags(db, 'doc-1', [
+        { chunkId: chunk20.id, tags: parsedTags.get(chunk20.chunkIndex) ?? [] },
+        { chunkId: chunk75.id, tags: parsedTags.get(chunk75.chunkIndex) ?? [] }
+      ])
+      expect(updated).toBe(2)
+
+      // 1. Colloquial slow-MySQL query must retrieve #20 and #75 ahead of #12 via enriched search_tags
+      const slowMysqlResult = retrieveKnowledgeContext(db, ['kb-1'], 'MySQL 太慢怎么解决？')
+      expect(slowMysqlResult.retrievedBlocks.length).toBeGreaterThanOrEqual(2)
+      expect(
+        slowMysqlResult.retrievedBlocks.some((b) => b.includes('## 二、MySQL 与 SQL 调优（11题）'))
+      ).toBe(false)
+
+      const idx20 = slowMysqlResult.retrievedBlocks.findIndex((b) => b.includes('### 20.'))
+      const idx75 = slowMysqlResult.retrievedBlocks.findIndex((b) => b.includes('### 75.'))
+      const idx12 = slowMysqlResult.retrievedBlocks.findIndex((b) => b.includes('### 12.'))
+
+      expect(idx20).toBeGreaterThanOrEqual(0)
+      expect(idx75).toBeGreaterThanOrEqual(0)
+      if (idx12 !== -1) {
+        expect(idx20).toBeLessThan(idx12)
+        expect(idx75).toBeLessThan(idx12)
+      }
+
+      // 2. Topic-shift isolation: standalone String question after MySQL turns must hit #43 with high-confidence tag and zero MySQL pollution
+      const stringResult = retrieveKnowledgeContext(
+        db,
+        ['kb-1'],
+        'String 为什么是不可变的？String、StringBuffer、StringBuilder 的区别？',
+        {
+          recentContextTexts: ['MySQL 太慢怎么解决？', '线上慢 SQL 排查与调优步骤']
+        }
+      )
+      expect(stringResult.retrievedBlocks.length).toBeGreaterThanOrEqual(1)
+      expect(stringResult.retrievedBlocks[0]).toContain('高置信原题命中')
+      expect(stringResult.retrievedBlocks[0]).toContain('### 43.')
+      expect(stringResult.retrievedBlocks.some((b) => b.includes('### 20.'))).toBe(false)
+      expect(stringResult.retrievedBlocks.some((b) => b.includes('### 75.'))).toBe(false)
+      expect(stringResult.retrievedBlocks.some((b) => b.includes('### 12.'))).toBe(false)
+
+      // 3. Anaphoric follow-up must still leverage recent MySQL context to retrieve #20 / #75
+      const followUpResult = retrieveKnowledgeContext(
+        db,
+        ['kb-1'],
+        '针对上个问题，你为什么没根据我的简历，追加补充？',
+        {
+          recentContextTexts: ['MySQL 太慢怎么解决？']
+        }
+      )
+      expect(followUpResult.retrievedBlocks.length).toBeGreaterThanOrEqual(1)
+      const followUpCombined = followUpResult.retrievedBlocks.join('\n')
+      expect(followUpCombined).toContain('### 20.')
+      expect(followUpCombined).toContain('### 75.')
+    } finally {
+      db.close()
+    }
+  })
+
+  it('auto-enriches non-software industry knowledge chunks asynchronously via offlineLlmRunner so colloquial queries hit CAC and finance chunks without hardcoded dictionaries', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'plan-a-domain-agnostic.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T01:00:00.000Z')
+    const offlineRequests: OfflineLlmRequest[] = []
+    const offlineLlmRunner: OfflineLlmPort = {
+      async runPrompt(request) {
+        offlineRequests.push(request)
+        return JSON.stringify([
+          {
+            index: 0,
+            tags: ['获客太贵怎么办', '拉新成本太高怎么降', '买量太贵怎么优化']
+          },
+          {
+            index: 1,
+            tags: ['账对不上怎么办', '财务对账有差异怎么处理', '坏账核销流程']
+          }
+        ])
+      }
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, offlineLlmRunner, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-plan-a'
+    })
+    core.updateSettings({
+      offlineLlmEngine: 'codex',
+      autoEnrichKnowledgeIndex: true
+    })
+
+    const kb = core.createKnowledgeBase({ name: '增长与财务实操' })
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '增长投放与财务内控手册',
+      content: [
+        '## CAC 优化与归因模型',
+        '通过拆分自然流量与付费渠道归因，淘汰低 LTV 投放计划并提高落地页转化率，将单客获取成本降低 32%。',
+        '',
+        '## 应收账款核销差异处理',
+        '月末结账前执行三单匹配（订单、回单、发票），针对跨期挂账与银行手续费尾差走标准调账凭证闭环。'
+      ].join('\n')
+    })
+
+    await core.flushKnowledgeEnrichment()
+    expect(offlineRequests).toHaveLength(1)
+    expect(offlineRequests[0].engine).toBe('codex')
+
+    const session = core.createSession({
+      title: '增长总监终面',
+      mountedKbIds: [kb.id]
+    })
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '你们平时遇到获客太贵怎么办？'
+    })
+    const marketingPrompt = String(
+      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+    )
+    expect(marketingPrompt).toContain('CAC 优化与归因模型')
+    expect(marketingPrompt).toContain('降低 32%')
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '月底账对不上怎么办？'
+    })
+    const financePrompt = String(
+      llmClient.streamRequests[1].messages[llmClient.streamRequests[1].messages.length - 1].content
+    )
+    expect(financePrompt).toContain('应收账款核销差异处理')
+    expect(financePrompt).toContain('三单匹配')
+
+    core.close()
+  })
+
+  it('tracks enrichmentStatus, chunk counts, emits knowledgeDocumentUpdated events, and supports manual enrichKnowledgeDocument', async () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'enrichment-status.db')
+    const desktopHost = new FakeDesktopHost()
+    const clock = new FakeClock('2026-12-08T01:20:00.000Z')
+    let resolvePrompt!: (value: string) => void
+    const offlineLlmRunner: OfflineLlmPort = {
+      runPrompt() {
+        return new Promise<string>((resolve) => {
+          resolvePrompt = resolve
+        })
+      }
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, offlineLlmRunner, clock }
+    })
+
+    const events: DesktopEvent[] = []
+    const unsubscribe = core.onDesktopEvent((event) => {
+      events.push(event)
+    })
+
+    // Disable auto-enrichment so the document starts unenriched
+    core.updateSettings({
+      offlineLlmEngine: 'api',
+      autoEnrichKnowledgeIndex: false
+    })
+
+    const kb = core.createKnowledgeBase({ name: '手动增强测试库' })
+    const created = core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: '历史存量文档',
+      content: [
+        '## 第一节：连接池调优',
+        '合理配置最大连接数与空闲超时，避免高峰期连接泄漏导致线程阻塞。',
+        '',
+        '## 第二节：慢查询治理',
+        '通过执行计划排查全表扫描，补充联合覆盖索引降低回表开销。'
+      ].join('\n')
+    })
+
+    expect(created.enrichmentStatus).toBe('none')
+    expect(created.totalChunks).toBe(2)
+    expect(created.enrichedChunks).toBe(0)
+
+    // Without API key or offline CLI engine, manual trigger fails with friendly Chinese error
+    await expect(core.enrichKnowledgeDocument(created.id)).rejects.toThrow(
+      '请先在设置中配置大模型 API Key 或本地离线 CLI 引擎'
+    )
+
+    // Switch to offline CLI engine (keeping autoEnrichKnowledgeIndex = false) and manually trigger
+    core.updateSettings({ offlineLlmEngine: 'codex' })
+    const triggered = await core.enrichKnowledgeDocument(created.id)
+    expect(triggered.enrichmentStatus).toBe('enriching')
+    expect(triggered.totalChunks).toBe(2)
+    expect(triggered.enrichedChunks).toBe(0)
+
+    const listedWhileEnriching = core.listKnowledgeDocuments(kb.id)
+    expect(listedWhileEnriching[0].enrichmentStatus).toBe('enriching')
+
+    // Complete enrichment
+    resolvePrompt(
+      JSON.stringify([
+        { index: 0, tags: ['数据库连接池满了怎么办', '连接泄漏排查'] },
+        { index: 1, tags: ['SQL 太慢怎么排查', '全表扫描优化'] }
+      ])
+    )
+    await core.flushKnowledgeEnrichment()
+
+    const listedAfter = core.listKnowledgeDocuments(kb.id)
+    expect(listedAfter[0].enrichmentStatus).toBe('enriched')
+    expect(listedAfter[0].totalChunks).toBe(2)
+    expect(listedAfter[0].enrichedChunks).toBe(2)
+
+    const docEvents = events.filter(
+      (event): event is Extract<DesktopEvent, { type: 'knowledgeDocumentUpdated' }> =>
+        event.type === 'knowledgeDocumentUpdated' && event.document.id === created.id
+    )
+    expect(docEvents.map((e) => e.document.enrichmentStatus)).toEqual(['enriching', 'enriched'])
+    expect(docEvents[1].document.enrichedChunks).toBe(2)
+    expect(docEvents[1].document.totalChunks).toBe(2)
+
+    unsubscribe()
+    core.close()
+  })
+
+  it('prevents generic question words from mis-ranking unrelated entries as high-confidence hits on colloquial MySQL slow-query questions', () => {
+    const dir = createTempDir()
+    const dbPath = join(dir, 'generic-question-idf-regression.db')
+    const db = openDatabase(dbPath)
+    try {
+      const now = '2026-12-08T02:00:00.000Z'
+      let idSeq = 0
+      const nextId = (): string => `idf-id-${++idSeq}`
+
+      db.prepare(
+        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, '[]', ?, ?)`
+      ).run('kb-real', 'Java 后端面试题库', '真实日志回归用例', now, now)
+
+      const markdownContent = [
+        '### 24. Spring 怎么解决循环依赖？',
+        '**抓手**：三级缓存（singletonObjects、earlySingletonObjects、singletonFactories）提前暴露半成品 Bean 引用，解决 setter/字段注入循环依赖；构造器注入需用 @Lazy 打破。',
+        '',
+        '### 63. RuoYi JWT 怎么解决？',
+        '**抓手**：登录生成无状态 JWT 令牌并将登录态缓存到 Redis，支持主动注销、续期与黑名单失效控制。',
+        '',
+        '### 67. 多数据源失效怎么解决？',
+        '**抓手**：检查 @DS 注解与 @Transactional 的执行顺序，避免同一事务内切换 MySQL 数据源导致连接复用失效。',
+        '',
+        '### 20. 线上慢 SQL 怎么排查和优化？',
+        '**抓手**：开启 slow_query_log 定位高频慢查询，使用 EXPLAIN 分析执行计划，重点消除全表扫描、回表与 Using filesort，结合联合覆盖索引优化。',
+        '',
+        '### 75. 批次逆向追溯 12s->400ms',
+        '**抓手**：针对 MES 批次逆向追溯多表关联慢查询，重构复合索引并拆分嵌套子查询，将线上 MySQL 接口耗时从 12s 压降至 400ms。'
+      ].join('\n')
+
+      db.prepare(
+        `INSERT INTO knowledge_documents (id, kb_id, title, content, source_type, char_count, is_pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'markdown', ?, 0, ?, ?)`
+      ).run('doc-real', 'kb-real', 'Java 后端高频题与项目实战', markdownContent, markdownContent.length, now, now)
+
+      const inserted = replaceDocumentChunks({
+        db,
+        generateId: nextId,
+        docId: 'doc-real',
+        kbId: 'kb-real',
+        docTitle: 'Java 后端高频题与项目实战',
+        content: markdownContent
+      })
+
+      const chunk20 = inserted.find((c) => c.content.includes('### 20.'))!
+      const chunk75 = inserted.find((c) => c.content.includes('### 75.'))!
+      expect(chunk20).toBeDefined()
+      expect(chunk75).toBeDefined()
+
+      updateKnowledgeChunksSearchTags(db, 'doc-real', [
+        { chunkId: chunk20.id, tags: ['mysql比较慢', '慢查询排查'] },
+        { chunkId: chunk75.id, tags: ['mysql慢', '多表关联慢'] }
+      ])
+
+      const result = retrieveKnowledgeContext(db, ['kb-real'], 'mysql比较慢，怎么解决？')
+      expect(result.retrievedBlocks.length).toBeGreaterThanOrEqual(2)
+
+      const idx20 = result.retrievedBlocks.findIndex((b) => b.includes('### 20.'))
+      const idx75 = result.retrievedBlocks.findIndex((b) => b.includes('### 75.'))
+      const idx24 = result.retrievedBlocks.findIndex((b) => b.includes('### 24.'))
+      const idx63 = result.retrievedBlocks.findIndex((b) => b.includes('### 63.'))
+      const idx67 = result.retrievedBlocks.findIndex((b) => b.includes('### 67.'))
+
+      expect(idx20).toBeGreaterThanOrEqual(0)
+      expect(idx75).toBeGreaterThanOrEqual(0)
+      expect(idx24).toBe(-1)
+      expect(idx63).toBe(-1)
+      if (idx67 !== -1) {
+        expect(idx20).toBeLessThan(idx67)
+        expect(idx75).toBeLessThan(idx67)
+      }
+
+      for (const block of result.retrievedBlocks) {
+        if (block.includes('### 24.') || block.includes('### 63.') || block.includes('### 67.')) {
+          expect(block).not.toContain('高置信原题命中')
+        }
+      }
+    } finally {
+      db.close()
+    }
   })
 })

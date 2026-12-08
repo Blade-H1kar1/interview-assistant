@@ -183,8 +183,6 @@ function renderSelfCheckBadge(result?: AudioSelfCheckChannelResult): React.JSX.E
 
 export function SessionWorkbenchView({
   detail,
-  resumes,
-  knowledgeBases,
   settings,
   llmConfig,
   asrConfig,
@@ -532,17 +530,6 @@ export function SessionWorkbenchView({
     }
   }
 
-  const linkedResume = session.resumeId
-    ? resumes.find((item) => item.id === session.resumeId) ?? null
-    : null
-  const mountedKbs = knowledgeBases.filter((kb) => session.mountedKbIds.includes(kb.id))
-
-  const contextItems = [
-    session.position && `职位：${session.position}`,
-    linkedResume && `简历：${linkedResume.title}`,
-    mountedKbs.length > 0 && `知识库：${mountedKbs.map((kb) => kb.name).join('、')}`
-  ].filter(Boolean) as string[]
-
   const showingStreaming = Boolean(activeStreaming)
   const safeSelectedIndex =
     qaRecords.length > 0 ? Math.max(0, Math.min(selectedIndex, qaRecords.length - 1)) : 0
@@ -737,18 +724,6 @@ export function SessionWorkbenchView({
           />
         </div>
       </header>
-
-      {/* Read-only Job Context & Linked Materials Summary Strip */}
-      {contextItems.length > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-1.5 text-[11px] text-[var(--text-secondary)]">
-          {contextItems.map((item, idx) => (
-            <React.Fragment key={item}>
-              {idx > 0 && <span className="text-[var(--text-muted)]">·</span>}
-              <span className="truncate">{item}</span>
-            </React.Fragment>
-          ))}
-        </div>
-      )}
 
       {/* Three-Column Workbench Body */}
       <div ref={workbenchBodyRef} className="flex min-h-0 flex-1 overflow-hidden">

@@ -16,6 +16,7 @@ import { Input } from '@renderer/components/ui/input'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
 import { formatSecretMask } from '@renderer/lib/format'
+import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 
 const TRANSCRIPT_POLISH_OPTIONS: Array<{
   value: TranscriptPolishLevel
@@ -162,27 +163,26 @@ export function AsrSettingsCard({
     provider === 'tencent' ? asrConfig.tencent.secretKeyMask : asrConfig.dashscope.apiKeyMask
 
   return (
-    <section>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">语音识别</h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            支持腾讯云与阿里云百炼实时语音识别
-          </p>
-        </div>
-        {currentHasSecret ? (
-          <Badge tone="active" className="shrink-0 whitespace-nowrap font-mono">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
-            <span>已保存 {formatSecretMask(currentMask)}</span>
-          </Badge>
-        ) : (
-          <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
-            未保存
-          </Badge>
-        )}
-      </div>
+    <section className="space-y-5">
+      <SettingsPageHeader
+        title="语音识别"
+        description="支持腾讯云与阿里云百炼实时语音识别"
+        action={
+          currentHasSecret ? (
+            <Badge tone="active" className="shrink-0 whitespace-nowrap font-mono">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
+              <span>已保存 {formatSecretMask(currentMask)}</span>
+            </Badge>
+          ) : (
+            <Badge tone="neutral" className="shrink-0 whitespace-nowrap">
+              未保存
+            </Badge>
+          )
+        }
+      />
 
-      <form onSubmit={handleSave} className="mt-5 space-y-4">
+      <SettingsGroup title="识别服务与热词">
+        <form onSubmit={handleSave} className="space-y-4">
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
@@ -418,23 +418,18 @@ export function AsrSettingsCard({
             <span>{testResult.message}</span>
           </div>
         )}
-      </form>
+        </form>
+      </SettingsGroup>
 
       {/* AI Transcript Polish Level (Dual & Single-Mic) */}
-      <div className="mt-6 border-t border-[var(--border-subtle)] pt-5">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <div className="text-[13px] font-medium text-[var(--text-primary)]">AI 文本精修</div>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              单麦模式与双路模式通用，对「面试官」与「我」的转写片段异步润色并结合热词表纠错
-            </p>
-          </div>
-        </div>
-
+      <SettingsGroup
+        title="AI 文本精修"
+        description="单麦模式与双路模式通用，对「面试官」与「我」的转写片段异步润色并结合热词表纠错"
+      >
         <div
           role="radiogroup"
           aria-label="AI 文本精修"
-          className="mt-3 grid grid-cols-3 gap-2"
+          className="grid grid-cols-3 gap-2"
         >
           {TRANSCRIPT_POLISH_OPTIONS.map((option) => {
             const active = transcriptPolishLevel === option.value
@@ -469,11 +464,11 @@ export function AsrSettingsCard({
         </div>
 
         {transcriptPolishLevel !== 'off' && !isLlmConfigReady(llmConfig) && (
-          <p className="mt-2 text-xs text-[var(--text-muted)]">
-            开启精修需先在上方「大模型」区域完成模型与 API Key 配置，未配置时将自动保留识别原文
+          <p className="mt-2.5 text-xs text-[var(--text-muted)]">
+            开启精修需先在「大模型」页面完成模型与 API Key 配置，未配置时将自动保留识别原文
           </p>
         )}
-      </div>
+      </SettingsGroup>
     </section>
   )
 }

@@ -13,6 +13,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Input } from '@renderer/components/ui/input'
 import { Slider } from '@renderer/components/ui/slider'
 import { Switch } from '@renderer/components/ui/switch'
+import { SettingsPageHeader } from './SettingsGroup'
 
 interface TriggerPolicySettingsCardProps {
   settings: AppSettings
@@ -52,21 +53,22 @@ export function TriggerPolicySettingsCard({
   }
 
   return (
-    <section className={embedded ? 'border-t border-[var(--border-subtle)] pt-4' : undefined}>
-      <h2
-        className={
-          embedded
-            ? 'text-xs font-semibold text-[var(--text-primary)]'
-            : 'text-[14px] font-semibold text-[var(--text-primary)]'
-        }
-      >
-        触发策略
-      </h2>
-      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-        手动快答始终可用，可按需开启触发词触发与停顿自动触发
-      </p>
+    <section className={embedded ? 'border-t border-[var(--border-subtle)] pt-4' : 'space-y-5'}>
+      {embedded ? (
+        <>
+          <h2 className="text-xs font-semibold text-[var(--text-primary)]">触发策略</h2>
+          <p className="mt-1 text-xs text-[var(--text-secondary)]">
+            手动快答始终可用，可按需开启触发词触发与停顿自动触发
+          </p>
+        </>
+      ) : (
+        <SettingsPageHeader
+          title="触发策略"
+          description="手动快答始终可用，可按需开启触发词触发与停顿自动触发"
+        />
+      )}
 
-      <div className="mt-5 divide-y divide-[var(--border-subtle)]">
+      <div className={embedded ? 'mt-5 divide-y divide-[var(--border-subtle)]' : 'divide-y divide-[var(--border-subtle)]'}>
         {/* Keyword Trigger */}
         <div className="space-y-3 py-3.5 first:pt-0">
           <div className="flex items-center justify-between gap-4">

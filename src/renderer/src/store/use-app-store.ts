@@ -29,10 +29,12 @@ import {
   type LlmConnectionTestResult,
   type ManualSpeaker,
   type NavSection,
+  type OfflineCliTestResult,
   type QaStreamEvent,
   type Resume,
   type Speaker,
   type StreamingQaSnapshot,
+  type TestOfflineCliInput,
   type TranscriptStreamEvent,
   type TurnPhase,
   type UpdateAppSettingsInput,
@@ -139,6 +141,7 @@ interface AppState {
   handleDesktopEvent: (event: DesktopEvent) => void
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
   testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  testOfflineCli: (input: TestOfflineCliInput) => Promise<OfflineCliTestResult>
   updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   testAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
   enrollVoiceprint: (
@@ -196,6 +199,7 @@ interface AppState {
   ) => Promise<KnowledgeDocument>
   toggleDocumentPin: (docId: string, isPinned: boolean) => Promise<KnowledgeDocument>
   deleteKnowledgeDocument: (kbId: string, id: string) => Promise<void>
+  enrichKnowledgeDocument: (kbId: string, docId: string) => Promise<void>
   extractHotwords: (targetType: HotwordExtractTargetType, targetId: string) => Promise<string[]>
 }
 
@@ -433,6 +437,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (event.type === 'turnPhase') {
       set({ turnPhase: event.phase })
+      return
+    }
+
+    if (event.type === 'knowledgeDocumentUpdated') {
+      set((state) => {
+        const existing = state.knowledgeDocumentsByKbId[event.document.kbId]
+        if (!existing) return state
+        return {
+          knowledgeDocumentsByKbId: {
+            ...state.knowledgeDocumentsByKbId,
+            [event.document.kbId]: existing.map((doc) =>
+              doc.id === event.document.id ? event.document : doc
+            )
+          }
+        }
+      })
     }
   },
 
@@ -450,6 +470,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   testLlmConnection: async (override) => {
     return window.interviewAssist.testLlmConnection(override)
+  },
+
+  testOfflineCli: async (input) => {
+    return window.interviewAssist.testOfflineCli(input)
   },
 
   updateAsrConfig: async (input) => {
@@ -1134,6 +1158,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ busy: false })
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
+    }
+  },
+
+  enrichKnowledgeDocument: async (kbId, docId) => {
+    set({ error: null })
+    try {
+      const updated = await window.interviewAssist.enrichKnowledgeDocument(docId)
+      set((state) => {
+        const existing = state.knowledgeDocumentsByKbId[kbId]
+        if (!existing) return state
+        return {
+          knowledgeDocumentsByKbId: {
+            ...state.knowledgeDocumentsByKbId,
+            [kbId]: existing.map((doc) => (doc.id === updated.id ? updated : doc))
+          }
+        }
+      })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
     }
   },
 

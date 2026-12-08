@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import {
+  AnswerStyleSchema,
   AppSettingsSchema,
   AskQuestionInputSchema,
   CreateInterviewSessionInputSchema,
@@ -21,6 +22,7 @@ import {
   MAX_UI_FONT_SCALE,
   MIN_SILENCE_TIMEOUT_MS,
   MIN_UI_FONT_SCALE,
+  TestOfflineCliInputSchema,
   WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
@@ -32,6 +34,8 @@ import {
   UpdateLlmConfigInputSchema,
   UpdateResumeInputSchema,
   UpdateTranscriptSpeakerInputSchema,
+  type AnswerMode,
+  type AnswerStyle,
   type AppSettings,
   type AskQuestionInput,
   type AsrConfigSummary,
@@ -59,16 +63,20 @@ import {
   type InterviewSessionStatus,
   type KnowledgeBase,
   type KnowledgeDocument,
+  type KnowledgeEnrichmentStatus,
   type LlmConfigSummary,
   type LlmConnectionTestResult,
   type ManualSpeaker,
+  type OfflineCliTestResult,
   type QaRecord,
   type QaStreamEvent,
   type QaTriggerType,
+  type ReasoningEffort,
   type Resume,
   type ShortcutAction,
   type Speaker,
   type StreamingQaSnapshot,
+  type TestOfflineCliInput,
   type TranscriptSegment,
   type TranscriptStreamEvent,
   type UpdateAppSettingsInput,
@@ -100,14 +108,32 @@ import {
   readSessionImageDataUrl
 } from './image-attachments'
 import {
+  buildChunkEnrichmentPrompt,
+  CHUNK_ENRICHMENT_SYSTEM_PROMPT,
   deleteDocumentChunks,
   deleteKnowledgeBaseChunks,
+  ensureKnowledgeIndexVersion,
+  parseChunkEnrichmentResponse,
   replaceDocumentChunks,
-  retrieveKnowledgeContext
+  retrieveKnowledgeContext,
+  updateKnowledgeChunksSearchTags,
+  type InsertedKnowledgeChunk
 } from './knowledge-retrieval'
 import { formatSessionMarkdown, sanitizeMarkdownFileName } from './markdown-exporter'
-import { appendLlmResponseLog, writeLlmRequestLog } from './llm-debug-logger'
-import type { AsrResolvedConfig, Clock, ExternalPorts, LlmResolvedConfig } from './ports'
+import {
+  appendLlmResponseLog,
+  writeLlmRequestLog,
+  writeOfflineLlmLog,
+  type OfflineLlmExecutedPath,
+  type OfflineLlmTaskType
+} from './llm-debug-logger'
+import type {
+  AsrResolvedConfig,
+  Clock,
+  ExternalPorts,
+  LlmChatMessage,
+  LlmResolvedConfig
+} from './ports'
 import {
   buildQaMessages,
   LEGACY_SKIP_GATE_TOKEN,
@@ -139,6 +165,7 @@ export interface ApplicationCore {
   getLlmConfig(): LlmConfigSummary
   updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
   testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  testOfflineCli(input: TestOfflineCliInput): Promise<OfflineCliTestResult>
   getAsrConfig(): AsrConfigSummary
   updateAsrConfig(input: UpdateAsrConfigInput): AsrConfigSummary
   testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult>
@@ -181,6 +208,8 @@ export interface ApplicationCore {
   importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
   deleteKnowledgeDocument(id: string): void
+  enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument>
+  flushKnowledgeEnrichment(): Promise<void>
   extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult>
   getVoiceprintProfile(): VoiceprintProfileSummary
   enrollVoiceprint(
@@ -211,6 +240,26 @@ const RECENT_TRANSCRIPT_WINDOW_MS = 180_000
 const CONTINUATION_MERGE_WINDOW_MS = 10_000
 const MAX_EXTRACTED_HOTWORDS = 80
 const MAX_HOTWORD_SOURCE_CHARS = 12_000
+const ENRICHMENT_BATCH_SIZE = 16
+
+const QA_TEXT_REASONING_EFFORT: Record<AnswerMode, ReasoningEffort> = {
+  fast: 'low',
+  standard: 'low'
+}
+
+export function resolveQaReasoningEffort(
+  answerMode: AnswerMode,
+  hasImage: boolean,
+  settings?: Pick<AppSettings, 'fastReasoningEffort' | 'standardReasoningEffort'>
+): ReasoningEffort {
+  if (hasImage) return 'high'
+  if (settings) {
+    return answerMode === 'fast'
+      ? settings.fastReasoningEffort
+      : settings.standardReasoningEffort
+  }
+  return QA_TEXT_REASONING_EFFORT[answerMode]
+}
 
 const SYSTEM_CLOCK: Clock = {
   now: () => new Date()
@@ -307,6 +356,8 @@ interface KnowledgeDocumentRow {
   content: string
   char_count: number
   is_pinned: number
+  total_chunks?: number | null
+  enriched_chunks?: number | null
   created_at: string
   updated_at: string
 }
@@ -410,7 +461,17 @@ function mapKnowledgeBaseRow(row: KnowledgeBaseRow): KnowledgeBase {
   }
 }
 
-function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
+function mapKnowledgeDocumentRow(
+  row: KnowledgeDocumentRow,
+  isEnriching = false
+): KnowledgeDocument {
+  const totalChunks = Number(row.total_chunks ?? 0)
+  const enrichedChunks = Number(row.enriched_chunks ?? 0)
+  const enrichmentStatus: KnowledgeEnrichmentStatus = isEnriching
+    ? 'enriching'
+    : enrichedChunks > 0
+      ? 'enriched'
+      : 'none'
   return {
     id: row.id,
     kbId: row.kb_id,
@@ -419,6 +480,9 @@ function mapKnowledgeDocumentRow(row: KnowledgeDocumentRow): KnowledgeDocument {
     content: row.content,
     charCount: Number(row.char_count ?? 0),
     isPinned: row.is_pinned === 1,
+    enrichmentStatus,
+    totalChunks,
+    enrichedChunks,
     createdAt: row.created_at,
     updatedAt: row.updated_at
   }
@@ -614,9 +678,22 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     options.attachmentsDir ??
     (options.dbPath !== ':memory:' ? join(dirname(options.dbPath), 'attachments') : null)
   const llmDebugLogDir = options.llmDebugLogDir ?? null
-  const { desktopHost, llmClient, asrProvider, documentParser, voiceprintMatcher } = options.ports
+  const offlineDebugLogDir = llmDebugLogDir ? join(dirname(llmDebugLogDir), 'offline') : null
+  const {
+    desktopHost,
+    llmClient,
+    offlineLlmRunner,
+    asrProvider,
+    documentParser,
+    voiceprintMatcher
+  } = options.ports
+  let closed = false
+  const pendingEnrichmentTasks = new Set<Promise<void>>()
+  const enrichmentGenerations = new Map<string, number>()
+  const enrichingDocIds = new Set<string>()
   const clock = options.ports.clock ?? SYSTEM_CLOCK
   const generateId = options.ports.idGenerator ?? randomUUID
+  ensureKnowledgeIndexVersion(db, generateId)
   const voiceprintService = new VoiceprintService({
     db,
     matcher: voiceprintMatcher,
@@ -718,12 +795,17 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     try {
       const parsed = JSON.parse(raw) as Partial<AppSettings> & {
+        answerMode?: string
         answerStyle?: string
         singleMicSpeakerMode?: string
         shortcuts?: Partial<GlobalShortcuts> & { toggleStealth?: string }
       }
       const parsedShortcuts: Partial<GlobalShortcuts> = parsed.shortcuts ?? {}
-      const normalizedAnswerStyle = parsed.answerStyle === 'custom' ? 'custom' : 'default'
+      const normalizedAnswerMode: AnswerMode = parsed.answerMode === 'fast' ? 'fast' : 'standard'
+      const parsedAnswerStyle = AnswerStyleSchema.safeParse(parsed.answerStyle)
+      const normalizedAnswerStyle: AnswerStyle = parsedAnswerStyle.success
+        ? parsedAnswerStyle.data
+        : DEFAULT_APP_SETTINGS.answerStyle
       const normalizedSingleMicAiSpeakerEnabled =
         typeof parsed.singleMicAiSpeakerEnabled === 'boolean'
           ? parsed.singleMicAiSpeakerEnabled
@@ -753,6 +835,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const merged = {
         ...DEFAULT_APP_SETTINGS,
         ...parsed,
+        answerMode: normalizedAnswerMode,
         answerStyle: normalizedAnswerStyle,
         singleMicAiSpeakerEnabled: normalizedSingleMicAiSpeakerEnabled,
         transcriptPolishLevel: normalizedPolishLevel,
@@ -1218,9 +1301,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   function findKnowledgeDocumentById(id: string): KnowledgeDocument | null {
     const row = db
-      .prepare('SELECT * FROM knowledge_documents WHERE id = ?')
-      .get(id) as KnowledgeDocumentRow | undefined
-    return row ? mapKnowledgeDocumentRow(row) : null
+      .prepare(
+        `SELECT
+           d.*,
+           COALESCE(c.total_chunks, 0) AS total_chunks,
+           COALESCE(c.enriched_chunks, 0) AS enriched_chunks
+         FROM knowledge_documents d
+         LEFT JOIN (
+           SELECT
+             doc_id,
+             COUNT(*) AS total_chunks,
+             SUM(CASE WHEN TRIM(search_tags) <> '' THEN 1 ELSE 0 END) AS enriched_chunks
+           FROM knowledge_chunks
+           WHERE doc_id = ?
+           GROUP BY doc_id
+         ) c ON c.doc_id = d.id
+         WHERE d.id = ?`
+      )
+      .get(id, id) as KnowledgeDocumentRow | undefined
+    return row ? mapKnowledgeDocumentRow(row, enrichingDocIds.has(row.id)) : null
   }
 
   function requireKnowledgeDocumentById(id: string): KnowledgeDocument {
@@ -1274,7 +1373,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(id, params.kbId, title, params.sourceType, content, charCount, isPinned, nowIso, nowIso)
 
-    replaceDocumentChunks({
+    const insertedChunks = replaceDocumentChunks({
       db,
       generateId,
       docId: id,
@@ -1283,7 +1382,191 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       content
     })
     touchKnowledgeBase(params.kbId, nowIso)
+    scheduleKnowledgeDocumentEnrichment(id, title, insertedChunks)
     return requireKnowledgeDocumentById(id)
+  }
+
+  async function runOfflineLlmTask(
+    prompt: string,
+    systemPrompt: string,
+    taskOptions?: {
+      preferComplete?: boolean
+      taskType?: OfflineLlmTaskType
+      targetLabel?: string
+    }
+  ): Promise<string> {
+    const settings = readSettings()
+    const startedAt = clock.now()
+    const startedMs = startedAt.getTime()
+    const taskType: OfflineLlmTaskType = taskOptions?.taskType ?? 'hotword-extract'
+    const targetLabel = taskOptions?.targetLabel ?? ''
+    const cliCommand =
+      settings.offlineLlmEngine !== 'api'
+        ? settings.offlineCliCommand.trim() || undefined
+        : undefined
+    let triedCli = false
+    let fallbackReason: string | undefined
+
+    const recordOfflineLog = (entry: {
+      executedPath: OfflineLlmExecutedPath
+      status: 'done' | 'error'
+      outputPreview?: string
+      errorMessage?: string
+    }): void => {
+      if (!offlineDebugLogDir) return
+      writeOfflineLlmLog({
+        logDir: offlineDebugLogDir,
+        timestamp: startedAt,
+        taskType,
+        targetLabel,
+        configuredEngine: settings.offlineLlmEngine,
+        executedPath: entry.executedPath,
+        cliCommand,
+        fallbackReason,
+        durationMs: Math.max(0, clock.now().getTime() - startedMs),
+        status: entry.status,
+        outputPreview: entry.outputPreview,
+        errorMessage: entry.errorMessage
+      })
+    }
+
+    if (settings.offlineLlmEngine !== 'api' && offlineLlmRunner) {
+      triedCli = true
+      try {
+        const cliOutput = await offlineLlmRunner.runPrompt({
+          engine: settings.offlineLlmEngine,
+          customCommand: settings.offlineCliCommand,
+          prompt: `${systemPrompt}\n\n${prompt}`
+        })
+        if (cliOutput.trim()) {
+          recordOfflineLog({ executedPath: 'cli', status: 'done', outputPreview: cliOutput })
+          return cliOutput
+        }
+        fallbackReason = '离线 CLI 返回内容为空'
+      } catch (err) {
+        fallbackReason = err instanceof Error ? err.message : String(err)
+      }
+    }
+
+    const executedPath: OfflineLlmExecutedPath = triedCli ? 'api-fallback' : 'api'
+    try {
+      if (!llmClient) {
+        throw new Error('未初始化大模型客户端，请检查应用配置')
+      }
+      const config = resolveLlmConfig()
+      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
+        throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
+      }
+
+      const messages: LlmChatMessage[] = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: prompt }
+      ]
+
+      const output =
+        taskOptions?.preferComplete && llmClient.completeChat
+          ? await llmClient.completeChat({
+              ...config,
+              messages,
+              reasoningEffort: 'high'
+            })
+          : await llmClient.streamChat(
+              {
+                ...config,
+                messages,
+                reasoningEffort: 'high'
+              },
+              () => {}
+            )
+
+      recordOfflineLog({ executedPath, status: 'done', outputPreview: output })
+      return output
+    } catch (err) {
+      recordOfflineLog({
+        executedPath,
+        status: 'error',
+        errorMessage: err instanceof Error ? err.message : String(err)
+      })
+      throw err
+    }
+  }
+
+  function scheduleKnowledgeDocumentEnrichment(
+    docId: string,
+    docTitle: string,
+    chunks: InsertedKnowledgeChunk[],
+    options?: { force?: boolean }
+  ): void {
+    if (closed || chunks.length === 0) return
+
+    const settings = readSettings()
+    if (!options?.force && !settings.autoEnrichKnowledgeIndex) return
+
+    const hasCli = settings.offlineLlmEngine !== 'api' && Boolean(offlineLlmRunner)
+    const config = resolveLlmConfig()
+    const hasApi = Boolean(
+      llmClient && config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl))
+    )
+    if (!hasCli && !hasApi) return
+
+    const myDocGen = (enrichmentGenerations.get(docId) ?? 0) + 1
+    enrichmentGenerations.set(docId, myDocGen)
+    enrichingDocIds.add(docId)
+
+    const startedDoc = findKnowledgeDocumentById(docId)
+    if (startedDoc) {
+      emitDesktopEvent({ type: 'knowledgeDocumentUpdated', document: startedDoc })
+    }
+
+    const task = (async () => {
+      try {
+        for (let offset = 0; offset < chunks.length; offset += ENRICHMENT_BATCH_SIZE) {
+          if (closed || enrichmentGenerations.get(docId) !== myDocGen) return
+
+          const batch = chunks.slice(offset, offset + ENRICHMENT_BATCH_SIZE)
+          const prompt = buildChunkEnrichmentPrompt(
+            docTitle,
+            batch.map((chunk) => ({ index: chunk.chunkIndex, content: chunk.content }))
+          )
+          const rawOutput = await runOfflineLlmTask(prompt, CHUNK_ENRICHMENT_SYSTEM_PROMPT, {
+            preferComplete: true,
+            taskType: 'knowledge-enrich',
+            targetLabel: `${docTitle} (chunks ${batch[0].chunkIndex}-${batch[batch.length - 1].chunkIndex})`
+          })
+
+          if (closed || enrichmentGenerations.get(docId) !== myDocGen) return
+
+          const parsedMap = parseChunkEnrichmentResponse(rawOutput)
+          if (parsedMap.size === 0) continue
+
+          const updates: Array<{ chunkId: string; tags: string[] }> = []
+          for (const chunk of batch) {
+            const tags = parsedMap.get(chunk.chunkIndex)
+            if (tags && tags.length > 0) {
+              updates.push({ chunkId: chunk.id, tags })
+            }
+          }
+          if (updates.length > 0 && !closed && enrichmentGenerations.get(docId) === myDocGen) {
+            updateKnowledgeChunksSearchTags(db, docId, updates)
+          }
+        }
+      } catch {
+        // Fire-and-forget enrichment never blocks or surfaces errors to document writes
+      }
+    })().finally(() => {
+      pendingEnrichmentTasks.delete(task)
+      if (enrichmentGenerations.get(docId) === myDocGen) {
+        enrichingDocIds.delete(docId)
+        if (!closed) {
+          const finishedDoc = findKnowledgeDocumentById(docId)
+          if (finishedDoc) {
+            emitDesktopEvent({ type: 'knowledgeDocumentUpdated', document: finishedDoc })
+          }
+        }
+      }
+    })
+
+    pendingEnrichmentTasks.add(task)
   }
 
   function setSessionStatus(id: string, status: InterviewSessionStatus): InterviewSession {
@@ -1418,6 +1701,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       voiceprintHint: params.voiceprintHint
     })
 
+    const reasoningEffort = resolveQaReasoningEffort(
+      settings.answerMode,
+      Boolean(normalizedImageDataUrl),
+      settings
+    )
+
     const debugLogFilePath = llmDebugLogDir
       ? writeLlmRequestLog({
           logDir: llmDebugLogDir,
@@ -1432,6 +1721,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           answerMode: settings.answerMode,
           answerStyle: settings.answerStyle,
           enableSkipGate: params.enableSkipGate,
+          reasoningEffort,
           sourceBadges,
           messages
         })
@@ -1528,10 +1818,27 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     let firstDeltaAtMs: number | null = null
-    const buildTiming = (): { ttftMs: number | null; totalMs: number } => ({
-      ttftMs: firstDeltaAtMs !== null ? Math.max(0, firstDeltaAtMs - requestStartedAtMs) : null,
-      totalMs: Math.max(0, clock.now().getTime() - requestStartedAtMs)
-    })
+    let firstReasoningAtMs: number | null = null
+    let lastReasoningAtMs: number | null = null
+    let reasoningChars = 0
+    const buildTiming = (): {
+      ttftMs: number | null
+      totalMs: number
+      reasoningMs: number
+      reasoningChars: number
+    } => {
+      const finishedAtMs = clock.now().getTime()
+      const reasoningMs =
+        reasoningChars > 0 && firstReasoningAtMs !== null
+          ? Math.max(0, (firstDeltaAtMs ?? lastReasoningAtMs ?? finishedAtMs) - firstReasoningAtMs)
+          : 0
+      return {
+        ttftMs: firstDeltaAtMs !== null ? Math.max(0, firstDeltaAtMs - requestStartedAtMs) : null,
+        totalMs: Math.max(0, finishedAtMs - requestStartedAtMs),
+        reasoningMs,
+        reasoningChars
+      }
+    }
 
     const finalizeSkipped = (): null => {
       appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
@@ -1549,7 +1856,17 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         {
           ...config,
           messages,
-          signal: abortController.signal
+          signal: abortController.signal,
+          reasoningEffort,
+          onReasoningDelta: (chunk) => {
+            if (myGeneration !== qaGeneration || !chunk) return
+            const nowReasoningMs = clock.now().getTime()
+            if (firstReasoningAtMs === null) {
+              firstReasoningAtMs = nowReasoningMs
+            }
+            lastReasoningAtMs = nowReasoningMs
+            reasoningChars += chunk.length
+          }
         },
         (delta) => {
           if (myGeneration !== qaGeneration) return
@@ -2119,6 +2436,41 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return llmClient.testConnection(config)
     },
 
+    async testOfflineCli(input: TestOfflineCliInput): Promise<OfflineCliTestResult> {
+      const parsed = TestOfflineCliInputSchema.parse(input)
+      if (!offlineLlmRunner) {
+        return { ok: false, message: '当前环境未启用本地 CLI 运行器' }
+      }
+      const startedMs = clock.now().getTime()
+      try {
+        const output = await offlineLlmRunner.runPrompt({
+          engine: parsed.engine,
+          customCommand: parsed.customCommand,
+          prompt: '请仅回复 OK',
+          timeoutMs: 15_000
+        })
+        const latencyMs = Math.max(0, clock.now().getTime() - startedMs)
+        const normalized = output.replace(/\s+/g, ' ').trim()
+        const preview = normalized.length > 40 ? `${normalized.slice(0, 40)}…` : normalized
+        return {
+          ok: true,
+          latencyMs,
+          message: `CLI 可用（${latencyMs} ms），返回：${preview}`
+        }
+      } catch (err) {
+        const latencyMs = Math.max(0, clock.now().getTime() - startedMs)
+        const rawMessage = err instanceof Error ? err.message : String(err)
+        const message = /ENOENT/i.test(rawMessage)
+          ? `未找到可执行命令，请确认已加入 PATH 或填写完整路径（${rawMessage}）`
+          : rawMessage || '离线 CLI 调用失败'
+        return {
+          ok: false,
+          latencyMs,
+          message
+        }
+      }
+    },
+
     getAsrConfig(): AsrConfigSummary {
       return getAsrSummary()
     },
@@ -2624,6 +2976,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         }
       }
 
+      const kbDocIds = db
+        .prepare('SELECT id FROM knowledge_documents WHERE kb_id = ?')
+        .all(id) as Array<{ id: string }>
+      for (const row of kbDocIds) {
+        enrichmentGenerations.set(row.id, (enrichmentGenerations.get(row.id) ?? 0) + 1)
+        enrichingDocIds.delete(row.id)
+      }
       deleteKnowledgeBaseChunks(db, id)
       db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id)
     },
@@ -2632,10 +2991,25 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       requireKnowledgeBaseById(kbId)
       const rows = db
         .prepare(
-          'SELECT * FROM knowledge_documents WHERE kb_id = ? ORDER BY updated_at DESC, created_at DESC'
+          `SELECT
+             d.*,
+             COALESCE(c.total_chunks, 0) AS total_chunks,
+             COALESCE(c.enriched_chunks, 0) AS enriched_chunks
+           FROM knowledge_documents d
+           LEFT JOIN (
+             SELECT
+               doc_id,
+               COUNT(*) AS total_chunks,
+               SUM(CASE WHEN TRIM(search_tags) <> '' THEN 1 ELSE 0 END) AS enriched_chunks
+             FROM knowledge_chunks
+             WHERE kb_id = ?
+             GROUP BY doc_id
+           ) c ON c.doc_id = d.id
+           WHERE d.kb_id = ?
+           ORDER BY d.updated_at DESC, d.created_at DESC`
         )
-        .all(kbId) as unknown as KnowledgeDocumentRow[]
-      return rows.map(mapKnowledgeDocumentRow)
+        .all(kbId, kbId) as unknown as KnowledgeDocumentRow[]
+      return rows.map((row) => mapKnowledgeDocumentRow(row, enrichingDocIds.has(row.id)))
     },
 
     createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument {
@@ -2677,7 +3051,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
          WHERE id = ?`
       ).run(title, content, charCount, isPinned, nowIso, id)
 
-      replaceDocumentChunks({
+      const insertedChunks = replaceDocumentChunks({
         db,
         generateId,
         docId: id,
@@ -2686,26 +3060,66 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         content
       })
       touchKnowledgeBase(existing.kbId, nowIso)
+      if (parsed.content !== undefined || parsed.title !== undefined) {
+        scheduleKnowledgeDocumentEnrichment(id, title, insertedChunks)
+      }
       return requireKnowledgeDocumentById(id)
     },
 
     deleteKnowledgeDocument(id: string): void {
       const existing = requireKnowledgeDocumentById(id)
       const nowIso = clock.now().toISOString()
+      enrichmentGenerations.set(id, (enrichmentGenerations.get(id) ?? 0) + 1)
+      enrichingDocIds.delete(id)
       deleteDocumentChunks(db, id)
       db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(id)
       touchKnowledgeBase(existing.kbId, nowIso)
     },
 
+    async enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument> {
+      const existing = requireKnowledgeDocumentById(id)
+      const settings = readSettings()
+      const hasCli = settings.offlineLlmEngine !== 'api' && Boolean(offlineLlmRunner)
+      const config = resolveLlmConfig()
+      const hasApi = Boolean(
+        llmClient && config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl))
+      )
+      if (!hasCli && !hasApi) {
+        throw new Error('请先在设置中配置大模型 API Key 或本地离线 CLI 引擎')
+      }
+
+      const chunkRows = db
+        .prepare(
+          'SELECT id, chunk_index, content FROM knowledge_chunks WHERE doc_id = ? ORDER BY chunk_index ASC'
+        )
+        .all(existing.id) as Array<{ id: string; chunk_index: number; content: string }>
+
+      let chunks: InsertedKnowledgeChunk[] = chunkRows.map((row) => ({
+        id: row.id,
+        chunkIndex: Number(row.chunk_index),
+        content: row.content
+      }))
+      if (chunks.length === 0) {
+        chunks = replaceDocumentChunks({
+          db,
+          generateId,
+          docId: existing.id,
+          kbId: existing.kbId,
+          docTitle: existing.title,
+          content: existing.content
+        })
+      }
+
+      scheduleKnowledgeDocumentEnrichment(existing.id, existing.title, chunks, { force: true })
+      return requireKnowledgeDocumentById(existing.id)
+    },
+
+    async flushKnowledgeEnrichment(): Promise<void> {
+      await Promise.all(Array.from(pendingEnrichmentTasks))
+    },
+
     async extractHotwords(input: ExtractHotwordsInput): Promise<ExtractHotwordsResult> {
       const parsed = ExtractHotwordsInputSchema.parse(input)
-      if (!llmClient) {
-        throw new Error('未初始化大模型客户端，请检查应用配置')
-      }
-      const config = resolveLlmConfig()
-      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
-        throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
-      }
 
       let sourceLabel = ''
       let sourceContent = ''
@@ -2756,22 +3170,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           .slice(0, MAX_HOTWORD_SOURCE_CHARS)
       }
 
-      const rawOutput = await llmClient.streamChat(
+      const rawOutput = await runOfflineLlmTask(
+        `请从以下${sourceLabel}内容中提取专业热词：\n\n${sourceContent}`,
+        '你是面试语音识别热词提取助手。请从给定资料中提取容易被语音转写识别错误的高价值专业热词，包括技术名词、框架、协议、中间件、英文缩写及中文项目/业务专有名词。严格只输出一个 JSON 字符串数组（例如 ["Kubernetes", "Redis", "布隆过滤器"]），最多 80 个词，不要输出任何解释或多余文字。',
         {
-          ...config,
-          messages: [
-            {
-              role: 'system',
-              content:
-                '你是面试语音识别热词提取助手。请从给定资料中提取容易被语音转写识别错误的高价值专业热词，包括技术名词、框架、协议、中间件、英文缩写及中文项目/业务专有名词。严格只输出一个 JSON 字符串数组（例如 ["Kubernetes", "Redis", "布隆过滤器"]），最多 80 个词，不要输出任何解释或多余文字。'
-            },
-            {
-              role: 'user',
-              content: `请从以下${sourceLabel}内容中提取专业热词：\n\n${sourceContent}`
-            }
-          ]
-        },
-        () => {}
+          taskType: 'hotword-extract',
+          targetLabel: sourceLabel
+        }
       )
 
       const hotwords = parseExtractedHotwords(rawOutput)
@@ -2846,6 +3251,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     close(): void {
+      closed = true
       abortActiveQaExecution()
       transcriptPostProcessor.cancelAll()
       unsubscribeFloatingBounds?.()

@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_APP_SETTINGS, type QaStreamEvent } from '@shared/domain'
-import { createApplicationCore } from '../../src/main/core/app-core'
+import { createApplicationCore, resolveQaReasoningEffort } from '../../src/main/core/app-core'
+import { openDatabase } from '../../src/main/core/db'
 import { flushLlmDebugLogs } from '../../src/main/core/llm-debug-logger'
-import { buildQaMessages } from '../../src/main/core/prompt-builder'
+import type { OfflineLlmPort, OfflineLlmRequest } from '../../src/main/core/ports'
+import { buildQaMessages, splitTwoSectionAnswer } from '../../src/main/core/prompt-builder'
 import { parseCombinedPostProcessResponse } from '../../src/main/core/transcript-post-processor'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
@@ -114,7 +116,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(firstSystemPrompt).toContain('负责桌面端性能优化与状态管理架构')
     expect(firstSystemPrompt).toContain('同音错别字')
     expect(firstSystemPrompt).toContain('核心要点')
-    expect(firstSystemPrompt).toContain('展开详述')
+    expect(firstSystemPrompt).toContain('实战要点')
 
     // Follow-up question carries prior Q&A turn in messages
     clock.advanceMs(15_000)
@@ -182,7 +184,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
 
     const sysPrompt = llmClient.streamRequests[0].messages[0].content
     expect(sysPrompt).toContain('STAR 法则')
-    expect(sysPrompt).toContain('极快极简')
+    expect(sysPrompt).toContain('极速提词')
     expect(sysPrompt).not.toContain('### 核心要点')
 
     core.close()
@@ -259,9 +261,9 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const standardSystem = standardMessages[0].content as string
     const standardUserTurn = standardMessages[standardMessages.length - 1].content as string
 
-    expect(standardSystem).toContain('核心要点')
+    expect(standardSystem).toContain('实战要点')
     expect(standardSystem).toContain('要点A → 要点B → 要点C')
-    expect(standardSystem).toContain('口语要点')
+    expect(standardSystem).toContain('口语实战')
     expect(standardSystem).not.toContain('这段不应在默认风格下注入')
     // First turn omits redundant per-turn directive to minimize tokens
     expect(standardUserTurn).not.toContain('本轮格式')
@@ -293,12 +295,12 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const fastSystem = fastMessages[0].content as string
     const fastUserTurn = fastMessages[fastMessages.length - 1].content as string
 
-    expect(fastSystem).toContain('极快极简')
-    expect(fastSystem).toContain('首句直接给可脱口而出的核心结论')
-    expect(fastSystem).toContain('`1.`')
+    expect(fastSystem).toContain('极速提词')
+    expect(fastSystem).toContain('首句直接给出可脱口而出的核心结论')
+    expect(fastSystem).toContain('`- `')
     expect(fastSystem).not.toContain('### 核心要点')
     expect(fastUserTurn).toContain('本轮格式')
-    expect(fastUserTurn).toContain('极快极简')
+    expect(fastUserTurn).toContain('极速提词')
   })
 
   it('persists answerStyle across restarts', async () => {
@@ -361,7 +363,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(logContent).toContain('role: user')
     expect(logContent).toContain('说说浏览器的渲染流程')
     expect(logContent).toContain('## Response (done)')
-    expect(logContent).toMatch(/- timing: ttft=\d+ms, total=\d+ms/)
+    expect(logContent).toMatch(/- timing: ttft=\d+ms, reasoning=\d+ms \(\d+ chars\), total=\d+ms/)
     expect(logContent).not.toContain('sk-super-secret-do-not-log')
 
     // Writing more than 10 logs keeps only the latest 10 files
@@ -559,8 +561,12 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       questionText: '为什么 MySQL 用 B+ 树？'
     })
     const sysWithout = String(withoutMaterials[0].content)
-    expect(sysWithout).not.toContain('结合个人项目实践提示')
-    expect(sysWithout).toContain('B+ 树的非叶子节点只存索引不存数据')
+    expect(sysWithout).not.toContain('双轨简历与项目融合规则')
+    expect(sysWithout).toContain('反编造与工程常识红线')
+    expect(sysWithout).toContain('之前我们项目里有个拼日志和 SQL 的地方')
+    expect(sysWithout).toContain('StringBuilder 拼接 SQL')
+    expect(sysWithout).toContain('吹爆')
+    expect(sysWithout).toContain('非叶子节点只存索引不存数据')
     expect(sysWithout).toContain('大白话')
 
     const withResume = buildQaMessages({
@@ -571,9 +577,9 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       resume: { title: '个人简历', content: '负责高并发订单库索引优化。' }
     })
     const sysWith = String(withResume[0].content)
-    expect(sysWith).toContain('结合个人项目实践提示')
+    expect(sysWith).toContain('双轨简历与项目融合规则')
     expect(sysWith).toContain('切勿强行硬套')
-    expect(sysWith).toContain('B+ 树的非叶子节点只存索引不存数据')
+    expect(sysWith).toContain('非叶子节点只存索引不存数据')
   })
 
   it('interrupts an in-flight streaming Q&A via askQuestion or quickAnswer without persisting partial answer', async () => {
@@ -755,7 +761,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const user = String(messages[messages.length - 1].content)
 
     expect(sys).toContain('严禁编造')
-    expect(sys.indexOf('【输出模式：标准')).toBeGreaterThan(sys.indexOf('【常驻知识库文档】'))
+    expect(sys.indexOf('【输出模式：实战要点')).toBeGreaterThan(sys.indexOf('【常驻知识库文档】'))
     expect(user).toContain(
       '【当前核心提问（请结合上方近期对话中的前序铺垫作答，勿重复回答已答过的历史旧题）】\n说说你做的订单缓存方案'
     )
@@ -783,5 +789,426 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       speaker: 'me',
       text: '当时接口返回了 "undefined" 报错，我们排查后加上了空值兜底。'
     })
+  })
+
+  it('splits two-section answers for standard mode while keeping fast mode unsplit', () => {
+    const rawTwoSection =
+      '慢查询定位 → 批量查改写 → 12s 降到 400ms\n---\n其实这块我们之前在追溯系统里踩过坑，排查后把循环单查改成了批量回表，接口直接从 12 秒降到了 400 毫秒。'
+
+    expect(splitTwoSectionAnswer(rawTwoSection, 'standard')).toEqual({
+      briefAnswer: '慢查询定位 → 批量查改写 → 12s 降到 400ms',
+      detailedAnswer:
+        '其实这块我们之前在追溯系统里踩过坑，排查后把循环单查改成了批量回表，接口直接从 12 秒降到了 400 毫秒。'
+    })
+
+    // Streaming before `---` arrives renders the opening hook directly into briefAnswer for standard
+    expect(splitTwoSectionAnswer('慢查询定位 → 批量查改写', 'standard')).toEqual({
+      briefAnswer: '慢查询定位 → 批量查改写',
+      detailedAnswer: ''
+    })
+
+    // Fast mode never splits on `---`
+    expect(splitTwoSectionAnswer(rawTwoSection, 'fast')).toEqual({
+      briefAnswer: '',
+      detailedAnswer: rawTwoSection
+    })
+  })
+
+  it('builds distinct prompt contracts for fast and standard modes with custom target char counts, dual-track resume, high-confidence KB, and meta-followup rules', () => {
+    const baseSession = {
+      id: 's-two-modes',
+      title: '双模式提示词契约测试',
+      position: '高级全栈工程师',
+      jd: '负责制造追溯系统性能优化与 ERP 集成',
+      resumeId: null,
+      mountedKbIds: [],
+      hotwords: ['MyBatis', 'U9'],
+      status: 'active' as const,
+      captureMode: 'dual' as const,
+      qaCount: 0,
+      createdAt: '2026-12-07T16:00:00.000Z',
+      updatedAt: '2026-12-07T16:00:00.000Z'
+    }
+
+    const resume = {
+      title: '全栈简历',
+      content: '主导批次追溯慢查询优化，耗时从 12s 降至 400ms；负责 U9 第三方集成与宽表组件库。'
+    }
+
+    const highConfChunk =
+      '【高置信原题命中 · 知识库：项目复盘 / 慢查询】\n通过 Explain 定位全表扫描，将循环查改为批量 IN + 覆盖索引，耗时从 12s 降至 400ms。'
+
+    const priorTurn = {
+      id: 'qa-1',
+      sessionId: baseSession.id,
+      sequenceNo: 1,
+      questionText: '自我介绍',
+      triggerType: 'manual' as const,
+      imagePath: null,
+      briefAnswer: '全栈背景',
+      detailedAnswer: '我负责制造追溯系统。',
+      rawAnswer: '全栈背景\n---\n我负责制造追溯系统。',
+      sourceBadges: [],
+      createdAt: '2026-12-07T16:01:00.000Z'
+    }
+
+    // 1. standard (实战要点) with custom standardAnswerMaxChars
+    const standardMessages = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [priorTurn],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        answerMode: 'standard',
+        answerStyle: 'default',
+        standardAnswerMaxChars: 300
+      },
+      questionText: '说说你做过的 MySQL 慢查询优化',
+      resume,
+      retrievedKnowledgeBlocks: [highConfChunk]
+    })
+    const standardSys = String(standardMessages[0].content)
+    const standardUser = String(standardMessages[standardMessages.length - 1].content)
+
+    expect(standardSys).toContain('【输出模式：实战要点】')
+    expect(standardSys).toContain('目标约 300 字')
+    expect(standardSys).toContain('**【结合项目】**')
+    expect(standardSys).not.toContain('可能追问')
+    expect(standardSys).toContain('StringBuilder 拼接 SQL')
+    expect(standardSys).toContain('吹爆')
+    expect(standardSys).toContain('题型结构自适应与元追问处理')
+    expect(standardSys).toContain('求职者元追问/补充指令')
+    expect(standardSys).toContain('直接输出缺失的具体补充内容')
+    expect(standardUser).toContain('【本轮格式】实战要点')
+    expect(standardUser).toContain('目标约 300 字')
+    expect(standardUser).toContain('高置信原题保真规则')
+    expect(standardUser).toContain('【高置信原题命中')
+    expect(standardUser).toContain('12s 降至 400ms')
+
+    // 2. fast (极速提词) with custom fastAnswerMaxChars
+    const fastMessages = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [priorTurn],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        answerMode: 'fast',
+        answerStyle: 'default',
+        fastAnswerMaxChars: 130
+      },
+      questionText: 'String 为什么不可变？',
+      resume
+    })
+    const fastSys = String(fastMessages[0].content)
+    const fastUser = String(fastMessages[fastMessages.length - 1].content)
+    expect(fastSys).toContain('【输出模式：极速提词】')
+    expect(fastSys).toContain('目标约 130 字')
+    expect(fastSys).toContain('不输出 `---` 分隔符')
+    expect(fastSys).not.toContain('可能追问')
+    expect(fastUser).toContain('【本轮格式】极速提词')
+    expect(fastUser).toContain('目标约 130 字')
+
+    // 3. custom answerStyle override works on standard mode and suppresses default example
+    const customStandardMessages = buildQaMessages({
+      session: baseSession,
+      recentQaRecords: [],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        answerMode: 'standard',
+        answerStyle: 'custom',
+        customStylePrompt: '全程使用英文口语作答'
+      },
+      questionText: 'Introduce your project'
+    })
+    const customStandardSys = String(customStandardMessages[0].content)
+    expect(customStandardSys).toContain('优先遵循自定义结构')
+    expect(customStandardSys).toContain('全程使用英文口语作答')
+    expect(customStandardSys).not.toContain('【输出示范')
+  })
+
+  it('migrates legacy persisted answerMode verbatim to standard on load without losing other settings', () => {
+    const dbPath = createTempDbPath()
+    const db = openDatabase(dbPath)
+    db.prepare('INSERT OR REPLACE INTO app_settings (key, value_json) VALUES (?, ?)').run(
+      'app',
+      JSON.stringify({
+        ...DEFAULT_APP_SETTINGS,
+        theme: 'dark',
+        answerMode: 'verbatim',
+        answerFontSize: 19,
+        answerStyle: 'custom',
+        customStylePrompt: '保持结构化表达',
+        fastAnswerMaxChars: 130,
+        standardAnswerMaxChars: 300
+      })
+    )
+    db.close()
+
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T01:00:00.000Z')
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
+
+    const loaded = core.getSettings()
+    expect(loaded.answerMode).toBe('standard')
+    expect(loaded.theme).toBe('dark')
+    expect(loaded.answerFontSize).toBe(19)
+    expect(loaded.answerStyle).toBe('custom')
+    expect(loaded.customStylePrompt).toBe('保持结构化表达')
+    expect(loaded.fastAnswerMaxChars).toBe(130)
+    expect(loaded.standardAnswerMaxChars).toBe(300)
+
+    core.close()
+  })
+
+  it('resolves per-scenario reasoningEffort (fast/standard -> low, image -> high) and logs reasoning timing telemetry', async () => {
+    expect(resolveQaReasoningEffort('fast', false)).toBe('low')
+    expect(resolveQaReasoningEffort('standard', false)).toBe('low')
+    expect(resolveQaReasoningEffort('fast', true)).toBe('high')
+    expect(resolveQaReasoningEffort('standard', true)).toBe('high')
+    expect(
+      resolveQaReasoningEffort('fast', false, {
+        fastReasoningEffort: 'none',
+        standardReasoningEffort: 'high'
+      })
+    ).toBe('none')
+    expect(
+      resolveQaReasoningEffort('standard', false, {
+        fastReasoningEffort: 'none',
+        standardReasoningEffort: 'high'
+      })
+    ).toBe('high')
+    expect(
+      resolveQaReasoningEffort('fast', true, {
+        fastReasoningEffort: 'none',
+        standardReasoningEffort: 'none'
+      })
+    ).toBe('high')
+
+    const dbPath = createTempDbPath()
+    const logDir = join(mkdtempSync(join(tmpdir(), 'interview-assist-reasoning-logs-')), 'llm')
+    tempDirs.push(join(logDir, '..'))
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T01:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      llmDebugLogDir: logDir,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-5-mini',
+      apiKey: 'sk-reasoning-test'
+    })
+    const session = core.createSession({ title: '推理力度与遥测测试' })
+
+    // 1. fast mode text Q&A uses reasoningEffort: 'low' and records reasoning timing in debug log
+    core.updateSettings({ answerMode: 'fast' })
+    llmClient.nextStreamHandlers.push(async (request, onDelta) => {
+      clock.advanceMs(50)
+      request.onReasoningDelta?.('先分析')
+      clock.advanceMs(120)
+      request.onReasoningDelta?.('再给结论')
+      clock.advanceMs(30)
+      const content = '结论：使用分布式锁与幂等键。'
+      onDelta(content)
+      clock.advanceMs(40)
+      return content
+    })
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '分布式重复提交怎么防止？'
+    })
+    await flushLlmDebugLogs()
+
+    expect(llmClient.streamRequests[0].reasoningEffort).toBe('low')
+    const files = readdirSync(logDir).sort()
+    expect(files).toHaveLength(1)
+    const fastLog = readFileSync(join(logDir, files[0]), 'utf-8')
+    expect(fastLog).toContain('- reasoningEffort: low')
+    expect(fastLog).toContain('- timing: ttft=200ms, reasoning=150ms (7 chars), total=240ms')
+
+    // 2. standard mode text Q&A uses reasoningEffort: 'low'
+    core.updateSettings({ answerMode: 'standard' })
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '展开说说 Redis 持久化'
+    })
+    expect(llmClient.streamRequests[1].reasoningEffort).toBe('low')
+
+    // 3. Screenshot / image Q&A upgrades reasoningEffort to 'high'
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '请解一下这道算法题',
+      imageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    })
+    expect(llmClient.streamRequests[2].reasoningEffort).toBe('high')
+
+    core.close()
+  })
+
+  it('routes offline hotword extraction through offlineLlmRunner and falls back silently to HTTP API with high reasoningEffort when CLI fails', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T01:05:00.000Z')
+    const cliCalls: OfflineLlmRequest[] = []
+    let shouldFailCli = false
+
+    const offlineLlmRunner: OfflineLlmPort = {
+      async runPrompt(request) {
+        cliCalls.push(request)
+        if (shouldFailCli) {
+          throw new Error('codex binary not found')
+        }
+        return '["ClickHouse", "TiDB"]'
+      }
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, offlineLlmRunner, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-5-mini',
+      apiKey: 'sk-offline-fallback'
+    })
+    core.updateSettings({ offlineLlmEngine: 'codex' })
+
+    const resume = core.createResume({
+      title: '数据架构师简历',
+      content: '主导 ClickHouse 与 TiDB 实时数仓建设。'
+    })
+
+    // 1. CLI succeeds: zero HTTP API calls
+    const cliResult = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
+    expect(cliResult.hotwords).toEqual(['ClickHouse', 'TiDB'])
+    expect(cliCalls).toHaveLength(1)
+    expect(cliCalls[0].engine).toBe('codex')
+    expect(llmClient.streamRequests).toHaveLength(0)
+
+    // 2. CLI throws: silently falls back to HTTP API with reasoningEffort: 'high'
+    shouldFailCli = true
+    llmClient.nextChunks = ['["ClickHouse", "TiDB", "Flink"]']
+    const fallbackResult = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
+    expect(fallbackResult.hotwords).toEqual(['ClickHouse', 'TiDB', 'Flink'])
+    expect(cliCalls).toHaveLength(2)
+    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(llmClient.streamRequests[0].reasoningEffort).toBe('high')
+
+    core.close()
+  })
+
+  it('writes offline task execution logs into logs/offline/ with fallback details and tests offline CLI executability', async () => {
+    const dbPath = createTempDbPath()
+    const logRoot = mkdtempSync(join(tmpdir(), 'interview-assist-offline-logs-'))
+    tempDirs.push(logRoot)
+    const llmLogDir = join(logRoot, 'llm')
+    const offlineLogDir = join(logRoot, 'offline')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T02:00:00.000Z')
+
+    let cliBehavior: 'ok' | 'enoent' | 'error' = 'ok'
+    const offlineLlmRunner: OfflineLlmPort = {
+      async runPrompt(request) {
+        clock.advanceMs(120)
+        if (cliBehavior === 'enoent') {
+          throw new Error('离线 CLI 启动失败（codex）：spawn codex ENOENT')
+        }
+        if (cliBehavior === 'error') {
+          throw new Error('离线 CLI 执行失败（exit=1）：invalid flag')
+        }
+        if (request.prompt === '请仅回复 OK') {
+          return 'OK'
+        }
+        return '["ClickHouse", "TiDB"]'
+      }
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      llmDebugLogDir: llmLogDir,
+      ports: { desktopHost, llmClient, offlineLlmRunner, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-5-mini',
+      apiKey: 'sk-offline-log-test'
+    })
+    core.updateSettings({ offlineLlmEngine: 'codex' })
+
+    // 1. testOfflineCli succeeds
+    const okResult = await core.testOfflineCli({ engine: 'codex' })
+    expect(okResult.ok).toBe(true)
+    expect(okResult.latencyMs).toBe(120)
+    expect(okResult.message).toContain('CLI 可用（120 ms）')
+    expect(okResult.message).toContain('OK')
+
+    // 2. testOfflineCli returns clear ENOENT hint on missing binary
+    cliBehavior = 'enoent'
+    const enoentResult = await core.testOfflineCli({ engine: 'codex', customCommand: 'missing-cli' })
+    expect(enoentResult.ok).toBe(false)
+    expect(enoentResult.message).toContain('未找到可执行命令，请确认已加入 PATH 或填写完整路径')
+
+    // 3. runOfflineLlmTask logs api-fallback and fallbackReason into logs/offline/
+    cliBehavior = 'error'
+    const resume = core.createResume({
+      title: '分布式存储简历',
+      content: '负责 TiKV 与 Raft 共识算法优化。'
+    })
+    llmClient.nextChunks = ['["TiKV", "Raft"]']
+    const extracted = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
+    expect(extracted.hotwords).toEqual(['TiKV', 'Raft'])
+
+    await flushLlmDebugLogs()
+    const offlineFiles = readdirSync(offlineLogDir).sort()
+    expect(offlineFiles).toHaveLength(1)
+    expect(offlineFiles[0]).toMatch(/_hotword-extract_api-fallback\.md$/)
+
+    const offlineLog = readFileSync(join(offlineLogDir, offlineFiles[0]), 'utf-8')
+    expect(offlineLog).toContain('- taskType: hotword-extract')
+    expect(offlineLog).toContain('- targetLabel: 简历：分布式存储简历')
+    expect(offlineLog).toContain('- configuredEngine: codex')
+    expect(offlineLog).toContain('- executedPath: api-fallback')
+    expect(offlineLog).toContain('- fallbackReason: 离线 CLI 执行失败（exit=1）：invalid flag')
+    expect(offlineLog).toContain('- status: done')
+    expect(offlineLog).toContain('["TiKV", "Raft"]')
+
+    core.close()
+  })
+
+  it('supports formal answerStyle with precise terminology, anti-slop guardrails, and active mode length', () => {
+    const messages = buildQaMessages({
+      session: {
+        id: 's-formal',
+        title: '金融架构面',
+        position: '系统架构师',
+        jd: '',
+        resumeId: null,
+        mountedKbIds: [],
+        hotwords: [],
+        status: 'active',
+        captureMode: 'dual',
+        qaCount: 0,
+        createdAt: '2026-12-08T00:00:00.000Z',
+        updatedAt: '2026-12-08T00:00:00.000Z'
+      },
+      recentQaRecords: [],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        answerMode: 'standard',
+        answerStyle: 'formal',
+        standardAnswerMaxChars: 240
+      },
+      questionText: '分布式事务怎么选型？'
+    })
+
+    const systemContent = String(messages[0].content)
+    expect(systemContent).toContain('【回答风格：严肃专业】')
+    expect(systemContent).toContain('严禁使用“综上所述')
+    expect(systemContent).toContain('约 240 字')
+    expect(systemContent).toContain('仅模仿排版与长度，语气严格遵循下方「严肃专业」风格')
   })
 })

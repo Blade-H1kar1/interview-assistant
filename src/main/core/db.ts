@@ -151,6 +151,7 @@ export function openDatabase(dbPath: string): SqliteDb {
   ensureColumn(db, 'resumes', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'knowledge_bases', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'interview_sessions', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
+  ensureColumn(db, 'knowledge_chunks', 'search_tags', "TEXT NOT NULL DEFAULT ''")
 
   return db
 }

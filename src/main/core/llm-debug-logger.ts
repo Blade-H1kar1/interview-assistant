@@ -2,7 +2,14 @@ import { appendFile, mkdir, readdir, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 const MAX_LLM_DEBUG_LOG_FILES = 10
-import type { AnswerMode, AnswerStyle, QaTriggerType } from '@shared/domain'
+const MAX_OFFLINE_DEBUG_LOG_FILES = 20
+import type {
+  AnswerMode,
+  AnswerStyle,
+  OfflineLlmEngine,
+  QaTriggerType,
+  ReasoningEffort
+} from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
 export interface LlmRequestLogParams {
@@ -18,6 +25,7 @@ export interface LlmRequestLogParams {
   answerMode: AnswerMode
   answerStyle: AnswerStyle
   enableSkipGate: boolean
+  reasoningEffort?: ReasoningEffort
   sourceBadges: string[]
   messages: LlmChatMessage[]
 }
@@ -100,6 +108,9 @@ export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
       `- answerMode: ${params.answerMode}`,
       `- answerStyle: ${params.answerStyle}`,
       `- enableSkipGate: ${String(params.enableSkipGate)}`,
+      ...(params.reasoningEffort !== undefined
+        ? [`- reasoningEffort: ${params.reasoningEffort}`]
+        : []),
       `- sourceBadges: ${params.sourceBadges.length > 0 ? params.sourceBadges.join(' | ') : '(none)'}`,
       `- messageCount: ${params.messages.length}`,
       '',
@@ -130,6 +141,31 @@ export function writeLlmRequestLog(params: LlmRequestLogParams): string | null {
 export interface LlmResponseTiming {
   ttftMs: number | null
   totalMs: number
+  reasoningMs?: number | null
+  reasoningChars?: number
+}
+
+function formatTimingLine(timing: LlmResponseTiming): string {
+  const ttftLabel =
+    timing.ttftMs !== null ? `${Math.max(0, Math.round(timing.ttftMs))}ms` : 'n/a'
+  const totalLabel = `${Math.max(0, Math.round(timing.totalMs))}ms`
+  const hasReasoningFields =
+    timing.reasoningMs !== undefined || timing.reasoningChars !== undefined
+
+  if (!hasReasoningFields) {
+    return `- timing: ttft=${ttftLabel}, total=${totalLabel}`
+  }
+
+  const reasoningMsLabel =
+    timing.reasoningMs !== null && timing.reasoningMs !== undefined
+      ? `${Math.max(0, Math.round(timing.reasoningMs))}ms`
+      : timing.reasoningChars === 0
+        ? '0ms'
+        : 'n/a'
+  const charsSuffix =
+    timing.reasoningChars !== undefined ? ` (${Math.max(0, Math.round(timing.reasoningChars))} chars)` : ''
+
+  return `- timing: ttft=${ttftLabel}, reasoning=${reasoningMsLabel}${charsSuffix}, total=${totalLabel}`
 }
 
 export function appendLlmResponseLog(
@@ -144,10 +180,7 @@ export function appendLlmResponseLog(
   try {
     const lines = ['---', '', `## Response (${result.status})`, '']
     if (result.timing) {
-      const ttftLabel =
-        result.timing.ttftMs !== null ? `${Math.max(0, Math.round(result.timing.ttftMs))}ms` : 'n/a'
-      const totalLabel = `${Math.max(0, Math.round(result.timing.totalMs))}ms`
-      lines.push(`- timing: ttft=${ttftLabel}, total=${totalLabel}`, '')
+      lines.push(formatTimingLine(result.timing), '')
     }
     if (result.status === 'done') {
       lines.push(result.rawAnswer)
@@ -165,5 +198,63 @@ export function appendLlmResponseLog(
     })
   } catch {
     // Never break Q&A flow on debug log failure
+  }
+}
+
+export type OfflineLlmTaskType = 'hotword-extract' | 'knowledge-enrich'
+export type OfflineLlmExecutedPath = 'cli' | 'api' | 'api-fallback'
+
+export interface OfflineLlmLogParams {
+  logDir: string
+  timestamp: Date
+  taskType: OfflineLlmTaskType
+  targetLabel: string
+  configuredEngine: OfflineLlmEngine
+  executedPath: OfflineLlmExecutedPath
+  cliCommand?: string
+  fallbackReason?: string
+  durationMs: number
+  status: 'done' | 'error'
+  outputPreview?: string
+  errorMessage?: string
+}
+
+export function writeOfflineLlmLog(params: OfflineLlmLogParams): string | null {
+  try {
+    const fileName = `${formatFileTimestamp(params.timestamp)}_${params.taskType}_${params.executedPath}.md`
+    const filePath = join(params.logDir, fileName)
+
+    const lines = [
+      `# Offline LLM Task Log — ${params.taskType}`,
+      '',
+      '## Metadata',
+      `- timestamp: ${params.timestamp.toISOString()}`,
+      `- taskType: ${params.taskType}`,
+      `- targetLabel: ${params.targetLabel || '(none)'}`,
+      `- configuredEngine: ${params.configuredEngine}`,
+      `- executedPath: ${params.executedPath}`,
+      ...(params.cliCommand ? [`- cliCommand: ${params.cliCommand}`] : []),
+      ...(params.fallbackReason ? [`- fallbackReason: ${params.fallbackReason}`] : []),
+      `- durationMs: ${Math.max(0, Math.round(params.durationMs))}ms`,
+      `- status: ${params.status}`,
+      ''
+    ]
+
+    if (params.status === 'done') {
+      const preview = (params.outputPreview ?? '').slice(0, 600)
+      lines.push('## Output Preview', '', preview || '(empty)', '')
+    } else {
+      lines.push('## Error', '', params.errorMessage || 'Unknown error', '')
+    }
+
+    const content = `${lines.join('\n')}`
+    enqueueAsyncDirOp(params.logDir, async () => {
+      await mkdir(params.logDir, { recursive: true })
+      await writeFile(filePath, content, 'utf-8')
+      await pruneOldLogs(params.logDir, MAX_OFFLINE_DEBUG_LOG_FILES)
+    })
+    return filePath
+  } catch {
+    return null
   }
 }

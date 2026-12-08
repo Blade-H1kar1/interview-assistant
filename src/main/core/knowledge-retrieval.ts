@@ -6,16 +6,41 @@ import type { SqliteDb } from './db'
 
 export const DIRECT_INJECTION_CHAR_LIMIT = KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
 const PINNED_DIRECT_INJECTION_CHAR_CAP = KNOWLEDGE_PINNED_HARD_CAP
-const TARGET_CHUNK_CHARS = 520
-const MAX_CHUNK_CHARS = 700
-const CHUNK_OVERLAP_CHARS = 80
+const MAX_ENTRY_CHUNK_CHARS = 1100
 const BM25_TOP_K = 5
-const BM25_CANDIDATE_LIMIT = 24
+const BM25_CANDIDATE_LIMIT = 36
 const BM25_CHAR_BUDGET = 3200
 const BM25_MIN_RELEVANCE_SCORE = 1.5
+const STRONG_TOP_SCORE_THRESHOLD = 6.0
+const TAIL_SCORE_DROP_RATIO = 0.35
+const HIGH_CONFIDENCE_MIN_PRIMARY_SCORE = 8.0
+const HIGH_CONFIDENCE_MIN_HEADING_MATCHES = 2
+const HIGH_CONFIDENCE_MIN_DISTINCTIVE_MATCHES = 2
+const IDF_MIN_WEIGHT = 0.25
+const IDF_MAX_WEIGHT = 2.0
+const DISTINCTIVE_TOKEN_MIN_IDF = 1.0
 const OVERFLOW_PINNED_BOOST = 2.0
 const MAX_PRIMARY_QUERY_TOKENS = 24
 const MAX_CONTEXT_QUERY_TOKENS = 16
+const SHORT_FOLLOWUP_MAX_TOKENS = 2
+const MAX_SEARCH_TAGS_PER_CHUNK = 16
+const MAX_SEARCH_TAG_CHARS = 80
+
+const ANAPHORIC_FOLLOWUP_CUES: readonly string[] = [
+  '上个问题',
+  '上一个问题',
+  '刚才',
+  '刚刚',
+  '这个',
+  '那个',
+  '为什么没',
+  '继续',
+  '详细说说',
+  '展开',
+  '补充',
+  '追加',
+  '进一步'
+]
 
 const CJK_STOP_BIGRAMS = new Set([
   '请问',
@@ -23,6 +48,36 @@ const CJK_STOP_BIGRAMS = new Set([
   '如何',
   '什么',
   '为什',
+  '么解',
+  '解决',
+  '决的',
+  '比较',
+  '样去',
+  '么是',
+  '么要',
+  '哪些',
+  '哪个',
+  '区别',
+  '原理',
+  '实现',
+  '处理',
+  '办法',
+  '方式',
+  '方案',
+  '常见',
+  '一般',
+  '通常',
+  '如果',
+  '出现',
+  '发生',
+  '遇到',
+  '问题',
+  '情况',
+  '场景',
+  '时候',
+  '进行',
+  '需要',
+  '应该',
   '介绍',
   '绍一',
   '一下',
@@ -58,14 +113,29 @@ function extractAsciiTokens(text: string): string[] {
     const lower = cleaned.toLowerCase()
     tokens.push(lower)
 
-    // Split camelCase / PascalCase and separator-joined identifiers so partial queries match
-    const splitParts = cleaned
-      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    // Split separator-joined identifiers and true camelCase/PascalCase compounds
+    // without breaking short-prefix names like "MySQL" into "my" + "sql"
+    const separatorParts = cleaned
       .split(/[-_./\s]+/)
-      .map((part) => part.toLowerCase())
-      .filter((part) => part.length >= 2 && part !== lower)
-    tokens.push(...splitParts)
+      .filter((part) => part.length >= 2)
+    for (const seg of separatorParts) {
+      const segLower = seg.toLowerCase()
+      if (segLower !== lower) {
+        tokens.push(segLower)
+      }
+      const camelParts = seg
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .split(/\s+/)
+        .map((part) => part.toLowerCase())
+      if (camelParts.length > 1 && camelParts.every((part) => part.length >= 3)) {
+        for (const part of camelParts) {
+          if (part !== lower && part !== segLower) {
+            tokens.push(part)
+          }
+        }
+      }
+    }
   }
   return tokens
 }
@@ -97,6 +167,13 @@ function extractQueryTokens(text: string, limit: number): string[] {
     .filter((token) => token.length > 0 && !CJK_STOP_BIGRAMS.has(token))
 
   return Array.from(new Set(rawTokens)).slice(0, limit)
+}
+
+function shouldUseRecentContext(questionText: string, primaryTokens: string[]): boolean {
+  const trimmed = questionText.trim()
+  if (!trimmed) return true
+  if (primaryTokens.length <= SHORT_FOLLOWUP_MAX_TOKENS) return true
+  return ANAPHORIC_FOLLOWUP_CUES.some((cue) => trimmed.includes(cue))
 }
 
 function extractContextSupplementaryTokens(
@@ -134,99 +211,164 @@ function buildFtsMatchClause(tokens: string[]): string | null {
 }
 
 export function buildFtsQuery(questionText: string): string | null {
-  return buildFtsMatchClause(extractQueryTokens(questionText, MAX_PRIMARY_QUERY_TOKENS))
+  const primaryTokens = extractQueryTokens(questionText, MAX_PRIMARY_QUERY_TOKENS)
+  return buildFtsMatchClause(primaryTokens)
 }
 
-function splitLongText(text: string, headingPrefix: string): string[] {
-  const chunks: string[] = []
-  const step = Math.max(120, TARGET_CHUNK_CHARS - CHUNK_OVERLAP_CHARS)
-  let start = 0
-  while (start < text.length) {
-    const slice = text.slice(start, start + TARGET_CHUNK_CHARS).trim()
-    if (slice) {
-      chunks.push(headingPrefix ? `${headingPrefix}\n${slice}` : slice)
+interface MarkdownSection {
+  heading: string | null
+  body: string
+}
+
+function splitMarkdownIntoSections(normalized: string): MarkdownSection[] {
+  const lines = normalized.split('\n')
+  const sections: MarkdownSection[] = []
+  let currentHeading: string | null = null
+  let currentLines: string[] = []
+  let inCodeFence = false
+
+  const flushSection = (): void => {
+    const body = currentLines.join('\n').trim()
+    if (currentHeading !== null || body.length > 0) {
+      sections.push({ heading: currentHeading, body })
     }
-    if (start + TARGET_CHUNK_CHARS >= text.length) break
-    start += step
+    currentHeading = null
+    currentLines = []
   }
-  return chunks
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (/^```/.test(trimmed)) {
+      inCodeFence = !inCodeFence
+      currentLines.push(line)
+      continue
+    }
+
+    if (!inCodeFence && /^#{1,6}\s+.+$/.test(trimmed)) {
+      flushSection()
+      currentHeading = trimmed
+      continue
+    }
+
+    currentLines.push(line)
+  }
+
+  flushSection()
+  return sections
 }
 
-function extractHeadingLine(block: string): string | null {
-  if (!block.startsWith('#')) return null
-  const firstLineEnd = block.indexOf('\n')
-  const firstLine = firstLineEnd === -1 ? block : block.slice(0, firstLineEnd).trim()
-  return /^#{1,6}\s+.+$/.test(firstLine) ? firstLine : null
+function splitUnsplittableSegment(text: string, maxChars: number): string[] {
+  const parts: string[] = []
+  let remaining = text.trim()
+  while (remaining.length > maxChars) {
+    let splitAt = remaining.lastIndexOf(' ', maxChars)
+    if (splitAt < Math.floor(maxChars * 0.5)) {
+      splitAt = maxChars
+    }
+    parts.push(remaining.slice(0, splitAt).trim())
+    remaining = remaining.slice(splitAt).trim()
+  }
+  if (remaining) {
+    parts.push(remaining)
+  }
+  return parts
 }
 
-function appendHeadingBlock(
-  block: string,
-  heading: string,
-  chunks: string[]
-): string {
-  if (block.length <= MAX_CHUNK_CHARS) {
-    return block
+function splitLineBySentences(line: string, maxChars: number): string[] {
+  if (line.length <= maxChars) return [line]
+  const sentences = (line.match(/[^。！？；;]+[。！？；;]?/g) ?? [line])
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+
+  const units: string[] = []
+  for (const sentence of sentences) {
+    if (sentence.length <= maxChars) {
+      units.push(sentence)
+    } else {
+      units.push(...splitUnsplittableSegment(sentence, maxChars))
+    }
   }
-  const firstLineEnd = block.indexOf('\n')
-  const body = firstLineEnd === -1 ? '' : block.slice(firstLineEnd + 1).trim()
-  chunks.push(...splitLongText(body || block, heading))
-  return ''
+  return units
+}
+
+function splitBodyBySemanticBoundaries(body: string, maxBodyChars: number): string[] {
+  const paragraphs = body
+    .split(/\n{2,}/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+
+  const atomicUnits: Array<{ text: string; joiner: string }> = []
+  for (const paragraph of paragraphs) {
+    if (paragraph.length <= maxBodyChars) {
+      atomicUnits.push({ text: paragraph, joiner: '\n\n' })
+      continue
+    }
+
+    const lines = paragraph
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    for (const line of lines) {
+      if (line.length <= maxBodyChars) {
+        atomicUnits.push({ text: line, joiner: '\n' })
+        continue
+      }
+      for (const sentence of splitLineBySentences(line, maxBodyChars)) {
+        atomicUnits.push({ text: sentence, joiner: '' })
+      }
+    }
+  }
+
+  const packed: string[] = []
+  let buffer = ''
+
+  for (const unit of atomicUnits) {
+    if (!buffer) {
+      buffer = unit.text
+      continue
+    }
+    const candidate = `${buffer}${unit.joiner}${unit.text}`
+    if (candidate.length <= maxBodyChars) {
+      buffer = candidate
+      continue
+    }
+    packed.push(buffer.trim())
+    buffer = unit.text
+  }
+
+  if (buffer.trim()) {
+    packed.push(buffer.trim())
+  }
+  return packed
 }
 
 export function splitDocumentIntoChunks(content: string): string[] {
   const normalized = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim()
   if (!normalized) return []
 
-  const blocks = normalized
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter(Boolean)
-
+  const sections = splitMarkdownIntoSections(normalized)
   const chunks: string[] = []
-  let activeHeading = ''
-  let buffer = ''
 
-  const flushBuffer = (): void => {
-    const trimmed = buffer.trim()
-    if (trimmed) {
-      chunks.push(trimmed)
+  for (const section of sections) {
+    if (!section.body) {
+      // Skip heading-only filler sections (e.g. "## 二、MySQL 与 SQL 调优（11题）")
+      continue
     }
-    buffer = ''
+
+    const fullSection = section.heading ? `${section.heading}\n${section.body}` : section.body
+    if (fullSection.length <= MAX_ENTRY_CHUNK_CHARS) {
+      chunks.push(fullSection)
+      continue
+    }
+
+    const headingOverhead = section.heading ? section.heading.length + 1 : 0
+    const maxBodyChars = Math.max(200, MAX_ENTRY_CHUNK_CHARS - headingOverhead)
+    const bodyParts = splitBodyBySemanticBoundaries(section.body, maxBodyChars)
+    for (const part of bodyParts) {
+      chunks.push(section.heading ? `${section.heading}\n${part}` : part)
+    }
   }
 
-  for (const block of blocks) {
-    const heading = extractHeadingLine(block)
-    if (heading) {
-      activeHeading = heading
-      flushBuffer()
-      buffer = appendHeadingBlock(block, heading, chunks)
-      continue
-    }
-
-    if (block.length > MAX_CHUNK_CHARS) {
-      flushBuffer()
-      chunks.push(...splitLongText(block, activeHeading))
-      continue
-    }
-
-    const candidate = buffer
-      ? `${buffer}\n\n${block}`
-      : activeHeading
-        ? `${activeHeading}\n${block}`
-        : block
-    if (candidate.length <= TARGET_CHUNK_CHARS) {
-      buffer = candidate
-      continue
-    }
-
-    const prevTail =
-      buffer.length > CHUNK_OVERLAP_CHARS ? buffer.slice(-CHUNK_OVERLAP_CHARS).trim() : ''
-    flushBuffer()
-    const prefix = activeHeading && !prevTail.startsWith(activeHeading) ? `${activeHeading}\n` : ''
-    buffer = prevTail ? `${prefix}${prevTail}\n${block}` : `${prefix}${block}`
-  }
-
-  flushBuffer()
   return chunks
 }
 
@@ -240,6 +382,32 @@ export function deleteKnowledgeBaseChunks(db: SqliteDb, kbId: string): void {
   db.prepare('DELETE FROM knowledge_chunks WHERE kb_id = ?').run(kbId)
 }
 
+export interface InsertedKnowledgeChunk {
+  id: string
+  chunkIndex: number
+  content: string
+}
+
+export interface KnowledgeChunkTagUpdate {
+  chunkId: string
+  tags: string[]
+}
+
+function normalizeSearchTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const normalized: string[] = []
+  for (const raw of tags) {
+    const trimmed = raw.trim().replace(/\s+/g, ' ').slice(0, MAX_SEARCH_TAG_CHARS)
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    normalized.push(trimmed)
+    if (normalized.length >= MAX_SEARCH_TAGS_PER_CHUNK) break
+  }
+  return normalized
+}
+
 export function replaceDocumentChunks(params: {
   db: SqliteDb
   generateId: () => string
@@ -247,27 +415,228 @@ export function replaceDocumentChunks(params: {
   kbId: string
   docTitle: string
   content: string
-}): void {
+}): InsertedKnowledgeChunk[] {
   const { db, generateId, docId, kbId, docTitle, content } = params
   deleteDocumentChunks(db, docId)
 
   const chunks = splitDocumentIntoChunks(content)
-  if (chunks.length === 0) return
+  if (chunks.length === 0) return []
 
   const insertChunk = db.prepare(
-    `INSERT INTO knowledge_chunks (id, doc_id, kb_id, chunk_index, content)
-     VALUES (?, ?, ?, ?, ?)`
+    `INSERT INTO knowledge_chunks (id, doc_id, kb_id, chunk_index, content, search_tags)
+     VALUES (?, ?, ?, ?, ?, ?)`
   )
   const insertFts = db.prepare(
     `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, kb_id, indexed_content)
      VALUES (?, ?, ?, ?)`
   )
 
+  const inserted: InsertedKnowledgeChunk[] = []
   chunks.forEach((chunkContent, chunkIndex) => {
     const chunkId = generateId()
-    insertChunk.run(chunkId, docId, kbId, chunkIndex, chunkContent)
-    insertFts.run(chunkId, docId, kbId, tokenizeForFts(`${docTitle}\n${chunkContent}`))
+    const searchTags = ''
+    insertChunk.run(chunkId, docId, kbId, chunkIndex, chunkContent, searchTags)
+    insertFts.run(
+      chunkId,
+      docId,
+      kbId,
+      tokenizeForFts(`${docTitle}\n${chunkContent}\n${searchTags}`)
+    )
+    inserted.push({ id: chunkId, chunkIndex, content: chunkContent })
   })
+
+  return inserted
+}
+
+export function updateKnowledgeChunksSearchTags(
+  db: SqliteDb,
+  docId: string,
+  updates: KnowledgeChunkTagUpdate[]
+): number {
+  if (updates.length === 0) return 0
+
+  const docRow = db
+    .prepare('SELECT title FROM knowledge_documents WHERE id = ?')
+    .get(docId) as { title?: string } | undefined
+  if (!docRow || typeof docRow.title !== 'string') {
+    return 0
+  }
+
+  const selectChunk = db.prepare(
+    'SELECT id, kb_id, content FROM knowledge_chunks WHERE id = ? AND doc_id = ?'
+  )
+  const updateChunk = db.prepare(
+    'UPDATE knowledge_chunks SET search_tags = ? WHERE id = ? AND doc_id = ?'
+  )
+  const deleteFts = db.prepare('DELETE FROM knowledge_chunks_fts WHERE chunk_id = ?')
+  const insertFts = db.prepare(
+    `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, kb_id, indexed_content)
+     VALUES (?, ?, ?, ?)`
+  )
+
+  let updatedCount = 0
+  for (const update of updates) {
+    const chunkRow = selectChunk.get(update.chunkId, docId) as
+      | { id: string; kb_id: string; content: string }
+      | undefined
+    if (!chunkRow) continue
+
+    const searchTags = normalizeSearchTags(update.tags).join(' ')
+    updateChunk.run(searchTags, update.chunkId, docId)
+    deleteFts.run(update.chunkId)
+    insertFts.run(
+      update.chunkId,
+      docId,
+      chunkRow.kb_id,
+      tokenizeForFts(`${docRow.title}\n${chunkRow.content}\n${searchTags}`)
+    )
+    updatedCount += 1
+  }
+
+  return updatedCount
+}
+
+export const CHUNK_ENRICHMENT_SYSTEM_PROMPT =
+  '你是通用面试知识库检索增强助手，服务于各行各业（技术、金融、医疗、法律、营销、运营、产品、管理等）。你的任务是为每个知识片段生成面试官在真实口语提问时可能使用的口语化问法、痛点表达与领域同义词，帮助全文检索引擎跨越口语与书面术语的鸿沟。严格只输出合法的 JSON 数组，不要输出任何额外说明或 Markdown 包装。'
+
+export function buildChunkEnrichmentPrompt(
+  docTitle: string,
+  chunks: Array<{ index: number; content: string }>
+): string {
+  const chunkBlocks = chunks
+    .map((chunk) => `[chunk index=${chunk.index}]\n${chunk.content.trim()}`)
+    .join('\n\n---\n\n')
+
+  return [
+    `文档标题：${docTitle}`,
+    '',
+    '请为以下每个知识片段分别生成 5～8 条面试官可能用到的口语化问法、常见痛点表述或领域同义词/别名（中英文均可，贴合该片段所属行业的真实口语习惯）。',
+    '严格只输出一个 JSON 数组，格式为：',
+    '[{"index": 0, "tags": ["口语问法1", "同义表达2", "..."]}]',
+    '要求：',
+    '1. index 必须与输入中的 chunk index 一一对应。',
+    '2. 每条 tag 尽量简短精炼（2～20 字），覆盖口语痛点词与常见别名，不要重复原文标题逐字抄写。',
+    '3. 只输出 JSON 数组本身，不要包含解释性文字。',
+    '',
+    chunkBlocks
+  ].join('\n')
+}
+
+function tryParseEnrichmentArray(candidate: string): Map<number, string[]> | null {
+  try {
+    const parsed: unknown = JSON.parse(candidate)
+    if (!Array.isArray(parsed)) return null
+    const result = new Map<number, string[]>()
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue
+      const record = item as { index?: unknown; tags?: unknown }
+      if (typeof record.index !== 'number' || !Number.isInteger(record.index)) continue
+      if (!Array.isArray(record.tags)) continue
+      const tags = normalizeSearchTags(
+        record.tags.filter((tag): tag is string => typeof tag === 'string')
+      )
+      if (tags.length > 0) {
+        result.set(record.index, tags)
+      }
+    }
+    return result.size > 0 ? result : null
+  } catch {
+    return null
+  }
+}
+
+export function parseChunkEnrichmentResponse(raw: string): Map<number, string[]> {
+  const trimmed = raw.trim()
+  if (!trimmed) return new Map()
+
+  const direct = tryParseEnrichmentArray(trimmed)
+  if (direct) return direct
+
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi
+  let fenceMatch = fenceRegex.exec(trimmed)
+  while (fenceMatch !== null) {
+    const parsed = tryParseEnrichmentArray(fenceMatch[1].trim())
+    if (parsed) return parsed
+    fenceMatch = fenceRegex.exec(trimmed)
+  }
+
+  // Scan balanced [...] JSON array spans to tolerate noisy CLI banners like "[INFO] ..."
+  let bestMatch: Map<number, string[]> | null = null
+  for (let start = 0; start < trimmed.length; start += 1) {
+    if (trimmed[start] !== '[') continue
+    let depth = 0
+    let inString = false
+    let escaped = false
+    for (let end = start; end < trimmed.length; end += 1) {
+      const ch = trimmed[end]
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '[') {
+        depth += 1
+      } else if (ch === ']') {
+        depth -= 1
+        if (depth === 0) {
+          const parsed = tryParseEnrichmentArray(trimmed.slice(start, end + 1))
+          if (parsed && (!bestMatch || parsed.size > bestMatch.size)) {
+            bestMatch = parsed
+          }
+          break
+        }
+      }
+    }
+  }
+
+  return bestMatch ?? new Map()
+}
+
+export const KNOWLEDGE_INDEX_VERSION = 3
+const KNOWLEDGE_INDEX_VERSION_KEY = 'knowledge_index_version'
+
+export function ensureKnowledgeIndexVersion(
+  db: SqliteDb,
+  generateId: () => string
+): boolean {
+  const row = db
+    .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+    .get(KNOWLEDGE_INDEX_VERSION_KEY) as { value_json?: string } | undefined
+
+  const currentVersion = row?.value_json ? Number(row.value_json) : 0
+  if (Number.isFinite(currentVersion) && currentVersion >= KNOWLEDGE_INDEX_VERSION) {
+    return false
+  }
+
+  const docs = db
+    .prepare('SELECT id, kb_id, title, content FROM knowledge_documents')
+    .all() as Array<{ id: string; kb_id: string; title: string; content: string }>
+
+  for (const doc of docs) {
+    replaceDocumentChunks({
+      db,
+      generateId,
+      docId: doc.id,
+      kbId: doc.kb_id,
+      docTitle: doc.title,
+      content: doc.content
+    })
+  }
+
+  db.prepare(
+    `INSERT INTO app_settings (key, value_json)
+     VALUES (?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`
+  ).run(KNOWLEDGE_INDEX_VERSION_KEY, String(KNOWLEDGE_INDEX_VERSION))
+
+  return docs.length > 0
 }
 
 export interface RetrieveKnowledgeOptions {
@@ -298,12 +667,95 @@ interface Bm25HitRow {
   kb_name: string
   doc_title: string
   content: string
+  search_tags?: string
   bm25_score: number
+}
+
+interface TokenIdfProfile {
+  readonly weights: ReadonlyMap<string, number>
+  readonly totalChunks: number
+}
+
+interface CandidateScore {
+  total: number
+  primaryScore: number
+  primaryHeadingMatches: number
+  distinctivePrimaryMatches: number
+  distinctiveHeadingOrTagMatches: number
+  isHighConfidence: boolean
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+function isDistinctiveToken(token: string, idfWeight: number): boolean {
+  return idfWeight >= DISTINCTIVE_TOKEN_MIN_IDF || isAsciiToken(token)
+}
+
+function computeTokenIdfProfile(params: {
+  db: SqliteDb
+  kbIds: string[]
+  excludedDocIds: string[]
+  tokens: string[]
+}): TokenIdfProfile {
+  const { db, kbIds, excludedDocIds, tokens } = params
+  const uniqueTokens = Array.from(new Set(tokens.filter(Boolean)))
+  const weights = new Map<string, number>()
+  if (uniqueTokens.length === 0 || kbIds.length === 0) {
+    return { weights, totalChunks: 0 }
+  }
+
+  const kbPlaceholders = kbIds.map(() => '?').join(', ')
+  const excludeDocClause =
+    excludedDocIds.length > 0
+      ? `AND doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
+      : ''
+
+  const totalRow = db
+    .prepare(
+      `SELECT COUNT(*) AS total
+       FROM knowledge_chunks
+       WHERE kb_id IN (${kbPlaceholders})
+         ${excludeDocClause}`
+    )
+    .get(...kbIds, ...excludedDocIds) as { total?: number } | undefined
+
+  const totalChunks = Number(totalRow?.total ?? 0)
+  if (totalChunks <= 0) {
+    return { weights, totalChunks: 0 }
+  }
+
+  const excludeFtsClause =
+    excludedDocIds.length > 0
+      ? `AND fts.doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
+      : ''
+
+  const countDfStmt = db.prepare(
+    `SELECT COUNT(*) AS df
+     FROM knowledge_chunks_fts fts
+     WHERE fts.kb_id IN (${kbPlaceholders})
+       ${excludeFtsClause}
+       AND knowledge_chunks_fts MATCH ?`
+  )
+
+  for (const token of uniqueTokens) {
+    const tokenClause = buildFtsMatchClause([token])
+    if (!tokenClause) continue
+    const dfRow = countDfStmt.get(...kbIds, ...excludedDocIds, tokenClause) as
+      | { df?: number }
+      | undefined
+    const df = Math.max(0, Number(dfRow?.df ?? 0))
+    const rawIdf = Math.log((totalChunks + 1) / (df + 1)) + 0.5
+    weights.set(token, clamp(rawIdf, IDF_MIN_WEIGHT, IDF_MAX_WEIGHT))
+  }
+
+  return { weights, totalChunks }
 }
 
 function extractMarkdownHeadings(content: string): string[] {
   const headings: string[] = []
-  const regex = /^#{1,3}\s+(.+)$/gm
+  const regex = /^#{1,6}\s+(.+)$/gm
   let match: RegExpExecArray | null = regex.exec(content)
   while (match !== null) {
     headings.push(match[1].trim())
@@ -316,8 +768,9 @@ function scoreBm25Candidate(params: {
   hit: Bm25HitRow
   primaryTokens: string[]
   contextTokens: string[]
-}): number {
-  const { hit, primaryTokens, contextTokens } = params
+  idfProfile: TokenIdfProfile
+}): CandidateScore {
+  const { hit, primaryTokens, contextTokens, idfProfile } = params
   const headings = extractMarkdownHeadings(hit.content)
   const titleHeadingTokens = new Set(
     tokenizeForFts(`${hit.doc_title}\n${headings.join('\n')}`)
@@ -325,40 +778,93 @@ function scoreBm25Candidate(params: {
       .filter(Boolean)
   )
   const bodyTokens = new Set(tokenizeForFts(hit.content).split(/\s+/).filter(Boolean))
+  const tagTokens = new Set(
+    tokenizeForFts(hit.search_tags ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+  )
 
-  let score = Math.max(0, -Number(hit.bm25_score || 0)) * 0.5
+  const baseBm25 = Math.max(0, -Number(hit.bm25_score || 0)) * 0.5
+  let primaryScore = 0
+  let contextScore = 0
+  let primaryHeadingMatches = 0
+  let distinctivePrimaryMatches = 0
+  let distinctiveHeadingOrTagMatches = 0
   let matchedPrimary = false
   let matchedContext = false
 
   for (const token of primaryTokens) {
+    const idfWeight = idfProfile.weights.get(token) ?? 1.0
     const asciiBonus = isAsciiToken(token) ? 0.5 : 0
+    const distinctive = isDistinctiveToken(token, idfWeight)
+    let matchedInBody = false
+    let matchedInHeading = false
+    let matchedInTags = false
+
     if (bodyTokens.has(token)) {
-      score += 1.5 + asciiBonus
-      matchedPrimary = true
+      primaryScore += (1.5 + asciiBonus) * idfWeight
+      matchedInBody = true
     }
     if (titleHeadingTokens.has(token)) {
-      score += 2.5
+      primaryScore += 2.5 * idfWeight
+      primaryHeadingMatches += 1
+      matchedInHeading = true
+    }
+    if (tagTokens.has(token)) {
+      primaryScore += (2.0 + asciiBonus) * idfWeight
+      matchedInTags = true
+    }
+
+    if (matchedInBody || matchedInHeading || matchedInTags) {
       matchedPrimary = true
+      if (distinctive) {
+        distinctivePrimaryMatches += 1
+        if (matchedInHeading || matchedInTags) {
+          distinctiveHeadingOrTagMatches += 1
+        }
+      }
     }
   }
 
   for (const token of contextTokens) {
+    const idfWeight = idfProfile.weights.get(token) ?? 1.0
     const asciiBonus = isAsciiToken(token) ? 0.4 : 0
     if (bodyTokens.has(token)) {
-      score += 0.6 + asciiBonus
+      contextScore += (0.6 + asciiBonus) * idfWeight
       matchedContext = true
     }
     if (titleHeadingTokens.has(token)) {
-      score += 1.2
+      contextScore += 1.2 * idfWeight
+      matchedContext = true
+    }
+    if (tagTokens.has(token)) {
+      contextScore += (0.8 + asciiBonus) * idfWeight
       matchedContext = true
     }
   }
 
+  let total = baseBm25 + primaryScore + contextScore
   if (matchedPrimary && matchedContext) {
-    score += 1.5
+    total += 1.5
   }
 
-  return score
+  const hasDistinctiveAnchor = distinctiveHeadingOrTagMatches >= 1
+  const hasSufficientDistinctiveMatches =
+    distinctivePrimaryMatches >= HIGH_CONFIDENCE_MIN_DISTINCTIVE_MATCHES ||
+    (primaryHeadingMatches >= HIGH_CONFIDENCE_MIN_HEADING_MATCHES && hasDistinctiveAnchor)
+  const isHighConfidence =
+    primaryScore >= HIGH_CONFIDENCE_MIN_PRIMARY_SCORE &&
+    hasDistinctiveAnchor &&
+    hasSufficientDistinctiveMatches
+
+  return {
+    total,
+    primaryScore,
+    primaryHeadingMatches,
+    distinctivePrimaryMatches,
+    distinctiveHeadingOrTagMatches,
+    isHighConfidence
+  }
 }
 
 export function retrieveKnowledgeContext(
@@ -428,10 +934,11 @@ export function retrieveKnowledgeContext(
   }
 
   const primaryTokens = extractQueryTokens(questionText, MAX_PRIMARY_QUERY_TOKENS)
-  const contextTokens = extractContextSupplementaryTokens(
-    options.recentContextTexts ?? [],
-    new Set(primaryTokens)
-  )
+  const useRecentContext = shouldUseRecentContext(questionText, primaryTokens)
+  const activeContextTexts = useRecentContext ? (options.recentContextTexts ?? []) : []
+  const contextTokens = useRecentContext
+    ? extractContextSupplementaryTokens(activeContextTexts, new Set(primaryTokens))
+    : []
   const ftsQuery = buildFtsMatchClause([...primaryTokens, ...contextTokens])
   if (!ftsQuery) {
     return {
@@ -449,7 +956,7 @@ export function retrieveKnowledgeContext(
 
   const candidates = db
     .prepare(
-      `SELECT c.doc_id, c.kb_id, kb.name AS kb_name, d.title AS doc_title, c.content,
+      `SELECT c.doc_id, c.kb_id, kb.name AS kb_name, d.title AS doc_title, c.content, c.search_tags,
               bm25(knowledge_chunks_fts) AS bm25_score
        FROM knowledge_chunks_fts fts
        INNER JOIN knowledge_chunks c ON c.id = fts.chunk_id
@@ -477,21 +984,44 @@ export function retrieveKnowledgeContext(
     }
   }
 
-  const ranked = candidates
-    .map((hit) => ({
-      hit,
-      score:
-        scoreBm25Candidate({ hit, primaryTokens, contextTokens }) +
-        (overflowPinnedDocIds.has(hit.doc_id) ? OVERFLOW_PINNED_BOOST : 0)
-    }))
-    .filter((entry) => entry.score >= BM25_MIN_RELEVANCE_SCORE)
-    .sort((a, b) => b.score - a.score)
+  const idfProfile = computeTokenIdfProfile({
+    db,
+    kbIds: uniqueKbIds,
+    excludedDocIds,
+    tokens: [...primaryTokens, ...contextTokens]
+  })
+
+  const scored = candidates
+    .map((hit) => {
+      const candidateScore = scoreBm25Candidate({
+        hit,
+        primaryTokens,
+        contextTokens,
+        idfProfile
+      })
+      const total =
+        candidateScore.total + (overflowPinnedDocIds.has(hit.doc_id) ? OVERFLOW_PINNED_BOOST : 0)
+      return {
+        hit,
+        total,
+        isHighConfidence: candidateScore.isHighConfidence
+      }
+    })
+    .filter((entry) => entry.total >= BM25_MIN_RELEVANCE_SCORE)
+    .sort((a, b) => b.total - a.total)
+
+  const topScore = scored[0]?.total ?? 0
+  const effectiveMinScore =
+    topScore >= STRONG_TOP_SCORE_THRESHOLD
+      ? Math.max(BM25_MIN_RELEVANCE_SCORE, topScore * TAIL_SCORE_DROP_RATIO)
+      : BM25_MIN_RELEVANCE_SCORE
+  const ranked = scored.filter((entry) => entry.total >= effectiveMinScore)
 
   const retrievedBlocks: string[] = []
   const seenSnippets = new Set<string>()
   let usedChars = 0
 
-  for (const { hit } of ranked) {
+  for (const { hit, isHighConfidence } of ranked) {
     if (retrievedBlocks.length >= BM25_TOP_K) break
     const snippet = hit.content.trim()
     if (!snippet) continue
@@ -503,7 +1033,10 @@ export function retrieveKnowledgeContext(
     seenSnippets.add(dedupKey)
     usedChars += snippet.length
     usedKbNames.add(hit.kb_name)
-    retrievedBlocks.push(`【知识库：${hit.kb_name} / ${hit.doc_title}】\n${snippet}`)
+    const header = isHighConfidence
+      ? `【高置信原题命中 · 知识库：${hit.kb_name} / ${hit.doc_title}】`
+      : `【知识库：${hit.kb_name} / ${hit.doc_title}】`
+    retrievedBlocks.push(`${header}\n${snippet}`)
   }
 
   return {

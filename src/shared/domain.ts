@@ -101,6 +101,8 @@ export const UpdateKnowledgeBaseInputSchema = z.object({
 })
 export type UpdateKnowledgeBaseInput = z.infer<typeof UpdateKnowledgeBaseInputSchema>
 
+export type KnowledgeEnrichmentStatus = 'none' | 'enriching' | 'enriched'
+
 export interface KnowledgeDocument {
   id: string
   kbId: string
@@ -109,6 +111,9 @@ export interface KnowledgeDocument {
   content: string
   charCount: number
   isPinned: boolean
+  enrichmentStatus?: KnowledgeEnrichmentStatus
+  totalChunks?: number
+  enrichedChunks?: number
   createdAt: string
   updatedAt: string
 }
@@ -212,8 +217,33 @@ export interface InterviewSessionDetail {
 export const AnswerModeSchema = z.enum(['fast', 'standard'])
 export type AnswerMode = z.infer<typeof AnswerModeSchema>
 
-export const AnswerStyleSchema = z.enum(['default', 'custom'])
+export const MIN_FAST_ANSWER_CHARS = 60
+export const MAX_FAST_ANSWER_CHARS = 160
+export const DEFAULT_FAST_ANSWER_CHARS = 90
+export const MIN_STANDARD_ANSWER_CHARS = 140
+export const MAX_STANDARD_ANSWER_CHARS = 360
+export const DEFAULT_STANDARD_ANSWER_CHARS = 200
+
+export const AnswerStyleSchema = z.enum(['default', 'formal', 'custom'])
 export type AnswerStyle = z.infer<typeof AnswerStyleSchema>
+
+export const ReasoningEffortSchema = z.enum(['none', 'low', 'high'])
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>
+
+export const OfflineLlmEngineSchema = z.enum(['api', 'codex', 'agy', 'custom'])
+export type OfflineLlmEngine = z.infer<typeof OfflineLlmEngineSchema>
+
+export const TestOfflineCliInputSchema = z.object({
+  engine: z.enum(['codex', 'agy', 'custom']),
+  customCommand: z.string().optional()
+})
+export type TestOfflineCliInput = z.infer<typeof TestOfflineCliInputSchema>
+
+export interface OfflineCliTestResult {
+  ok: boolean
+  message: string
+  latencyMs?: number
+}
 
 export const MIN_SILENCE_TIMEOUT_MS = 0
 export const MAX_SILENCE_TIMEOUT_MS = 1000
@@ -330,6 +360,14 @@ export const AppSettingsSchema = z.object({
   answerStyle: AnswerStyleSchema,
   customStylePrompt: z.string(),
   answerFontSize: z.number().int().min(12).max(24),
+  fastAnswerMaxChars: z.number().int().min(MIN_FAST_ANSWER_CHARS).max(MAX_FAST_ANSWER_CHARS),
+  standardAnswerMaxChars: z
+    .number()
+    .int()
+    .min(MIN_STANDARD_ANSWER_CHARS)
+    .max(MAX_STANDARD_ANSWER_CHARS),
+  fastReasoningEffort: ReasoningEffortSchema,
+  standardReasoningEffort: ReasoningEffortSchema,
   transcribeMyVoice: z.boolean(),
   singleMicAiSpeakerEnabled: z.boolean(),
   transcriptPolishLevel: TranscriptPolishLevelSchema,
@@ -338,7 +376,10 @@ export const AppSettingsSchema = z.object({
   silenceTriggerEnabled: z.boolean(),
   triggerPhrases: z.array(z.string()),
   silenceTimeoutMs: z.number().int().min(MIN_SILENCE_TIMEOUT_MS).max(MAX_SILENCE_TIMEOUT_MS),
-  minTriggerCharCount: z.number().int().min(MIN_TRIGGER_CHAR_COUNT).max(MAX_TRIGGER_CHAR_COUNT)
+  minTriggerCharCount: z.number().int().min(MIN_TRIGGER_CHAR_COUNT).max(MAX_TRIGGER_CHAR_COUNT),
+  offlineLlmEngine: OfflineLlmEngineSchema,
+  offlineCliCommand: z.string(),
+  autoEnrichKnowledgeIndex: z.boolean()
 })
 
 export type AppSettings = z.infer<typeof AppSettingsSchema>
@@ -362,6 +403,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   answerStyle: 'default',
   customStylePrompt: '',
   answerFontSize: 15,
+  fastAnswerMaxChars: DEFAULT_FAST_ANSWER_CHARS,
+  standardAnswerMaxChars: DEFAULT_STANDARD_ANSWER_CHARS,
+  fastReasoningEffort: 'low',
+  standardReasoningEffort: 'low',
   transcribeMyVoice: false,
   singleMicAiSpeakerEnabled: true,
   transcriptPolishLevel: 'off',
@@ -370,7 +415,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   silenceTriggerEnabled: false,
   triggerPhrases: [...DEFAULT_TRIGGER_PHRASES],
   silenceTimeoutMs: DEFAULT_SILENCE_TIMEOUT_MS,
-  minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT
+  minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT,
+  offlineLlmEngine: 'api',
+  offlineCliCommand: '',
+  autoEnrichKnowledgeIndex: true
 }
 
 export type TurnPhase = 'listening' | 'answering' | 'user_speaking'
@@ -398,6 +446,10 @@ export type DesktopEvent =
       type: 'turnPhase'
       sessionId: string | null
       phase: TurnPhase
+    }
+  | {
+      type: 'knowledgeDocumentUpdated'
+      document: KnowledgeDocument
     }
 
 export function isMicTranscriptionRequired(

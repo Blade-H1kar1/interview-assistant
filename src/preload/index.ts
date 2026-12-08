@@ -11,6 +11,7 @@ import type {
   ExtractHotwordsInput,
   ManualSpeaker,
   QaStreamEvent,
+  TestOfflineCliInput,
   TranscriptStreamEvent,
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
@@ -55,6 +56,8 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_UPDATE, input),
   testLlmConnection: (override?: UpdateLlmConfigInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_CONNECTION, override),
+  testOfflineCli: (input: TestOfflineCliInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_OFFLINE_CLI, input),
   getAsrConfig: () => ipcRenderer.invoke(IPC_CHANNELS.ASR_CONFIG_GET),
   updateAsrConfig: (input: UpdateAsrConfigInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.ASR_CONFIG_UPDATE, input),
@@ -135,6 +138,7 @@ const interviewAssistApi: InterviewAssistApi = {
   updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
   deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),
+  enrichKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_ENRICH, id),
   extractHotwords: (input: ExtractHotwordsInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOTWORDS_EXTRACT, input),
   pickVoiceprintModelFile: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_VOICEPRINT_MODEL_FILE),

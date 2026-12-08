@@ -9,6 +9,7 @@ import {
 } from '@shared/domain'
 import { Button } from '@renderer/components/ui/button'
 import { cn } from '@renderer/lib/cn'
+import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 
 interface ShortcutsSettingsCardProps {
   settings: AppSettings
@@ -151,36 +152,36 @@ export function ShortcutsSettingsCard({
   }
 
   return (
-    <section>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">快捷键</h2>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            后台或悬浮模式下均可触发，点击按键框按下组合键即时生效
-          </p>
-        </div>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={() => {
-            setRecordingAction(null)
-            void saveShortcuts({ ...DEFAULT_GLOBAL_SHORTCUTS })
-          }}
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          <span>恢复默认</span>
-        </Button>
-      </div>
+    <section className="space-y-5">
+      <SettingsPageHeader
+        title="快捷键"
+        description="后台或悬浮模式下均可触发，点击按键框按下组合键即时生效"
+        action={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setRecordingAction(null)
+              void saveShortcuts({ ...DEFAULT_GLOBAL_SHORTCUTS })
+            }}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>恢复默认</span>
+          </Button>
+        }
+      />
 
       {localError && (
-        <div className="mt-3 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+        <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
           {localError}
         </div>
       )}
 
-      <div className="mt-5 divide-y divide-[var(--border-subtle)]">
+      <SettingsGroup
+        title="全局快捷键"
+        bodyClassName="divide-y divide-[var(--border-subtle)]"
+      >
         {SHORTCUT_ITEMS.map((item) => {
           const currentValue = settings.shortcuts[item.action]
           const isRecording = recordingAction === item.action
@@ -245,7 +246,7 @@ export function ShortcutsSettingsCard({
             </div>
           )
         })}
-      </div>
+      </SettingsGroup>
     </section>
   )
 }

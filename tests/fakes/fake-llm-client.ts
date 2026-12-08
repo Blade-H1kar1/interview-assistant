@@ -16,6 +16,7 @@ export type FakeCompleteHandler = (request: LlmCompleteRequest) => Promise<strin
 export interface ControlledLlmStream {
   readonly request: LlmStreamRequest
   readonly aborted: boolean
+  emitReasoningChunk(chunk: string): void
   emitChunk(chunk: string): void
   finish(finalText?: string): void
   fail(error: Error): void
@@ -29,6 +30,7 @@ export class FakeLlmClient implements LlmClientPort {
   public nextCompleteHandlers: FakeCompleteHandler[] = []
   public nextCompleteResponses: string[] = []
   public nextCompleteError: Error | null = null
+  public nextReasoningChunks: string[] = []
   public nextChunks: string[] = [
     '### 核心要点\n- 先说结论：通过事件循环与微任务队列保证异步非阻塞。\n\n',
     '### 展开详述\n在我的项目实践里，我会区分宏任务和微任务，避免长耗时同步计算阻塞渲染。'
@@ -74,6 +76,9 @@ export class FakeLlmClient implements LlmClientPort {
           get aborted(): boolean {
             return Boolean(request.signal?.aborted)
           },
+          emitReasoningChunk(chunk: string): void {
+            request.onReasoningDelta?.(chunk)
+          },
           emitChunk(chunk: string): void {
             full += chunk
             onDelta(chunk)
@@ -102,6 +107,13 @@ export class FakeLlmClient implements LlmClientPort {
 
     if (this.nextError) {
       throw this.nextError
+    }
+
+    for (const reasoningChunk of this.nextReasoningChunks) {
+      if (request.signal?.aborted) {
+        break
+      }
+      request.onReasoningDelta?.(reasoningChunk)
     }
 
     let full = ''
