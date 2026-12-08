@@ -15,6 +15,7 @@ import {
 import type { LlmChatMessage } from './ports'
 
 const MAX_HISTORY_TURNS = 6
+const RECENT_FULL_HISTORY_TURNS = 2
 const MAX_RECENT_TRANSCRIPT_CHARS = 2400
 
 const SPEAKER_LABEL: Record<Speaker, string> = {
@@ -91,7 +92,7 @@ const ANSWER_MODE_SPECS: Record<AnswerMode, AnswerModeSpec> = {
       '3. **B+ 树**非叶子节点只存索引不存数据，单页能存上千个指针，树特别“矮胖”，千万级数据只需 **3–4 层**（最多三四次 IO）；所有数据落在叶子节点并连成**双向链表**，范围查询和排序顺着链表扫就行。'
     ],
     perTurnDirective: (targetChars) =>
-      `实战要点（首行核心要点逻辑链抓手 + --- + 2–4 条加粗关键词编号要点 + 强匹配项目用 **【结合项目】** 提炼，目标约 ${targetChars} 字（允许 ±30 字））`
+      `实战要点（必须完整输出：首行核心要点逻辑链抓手 + 换行 --- + 2–4 条加粗关键词编号要点 + 强匹配项目用 **【结合项目】** 提炼，目标约 ${targetChars} 字（允许 ±30 字），严禁只输出首行抓手）`
   }
 }
 
@@ -308,6 +309,48 @@ function buildRecentTranscriptBlock(segments: TranscriptSegment[]): string {
   ].join('\n')
 }
 
+function resolveFullAssistantHistoryText(record: QaRecord, answerMode: AnswerMode): string | null {
+  const raw = record.rawAnswer.trim()
+  if (!ANSWER_MODE_SPECS[answerMode].usesTwoSections) {
+    const fallback = raw || record.detailedAnswer.trim() || record.briefAnswer.trim()
+    return fallback || null
+  }
+  if (raw) {
+    const sections = splitTwoSectionAnswer(raw, answerMode)
+    if (sections.briefAnswer.length > 0 && sections.detailedAnswer.length > 0) {
+      return raw
+    }
+  }
+  const brief = record.briefAnswer.trim()
+  const detailed = record.detailedAnswer.trim()
+  if (brief && detailed) {
+    return `${brief}\n---\n${detailed}`
+  }
+  return null
+}
+
+function buildPriorQaSummaryBlock(records: QaRecord[]): string {
+  if (records.length === 0) return ''
+  const lines = records
+    .map((record) => {
+      const question = record.questionText.trim().replace(/\s+/g, ' ').slice(0, 120)
+      const summary = (
+        record.briefAnswer.trim() ||
+        record.detailedAnswer.trim().slice(0, 120) ||
+        record.rawAnswer.trim().slice(0, 120)
+      ).replace(/\s+/g, ' ')
+      if (!question && !summary) return ''
+      return `- 问：${question || '（无题干）'}｜已答要点：${summary || '（无）'}`
+    })
+    .filter(Boolean)
+
+  if (lines.length === 0) return ''
+  return [
+    '【前序已答问题摘要（仅用于防重复与衔接，切勿模仿此简写格式）】',
+    lines.join('\n')
+  ].join('\n')
+}
+
 export interface BuildQaMessagesParams {
   session: InterviewSession
   recentQaRecords: QaRecord[]
@@ -370,17 +413,20 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
   const messages: LlmChatMessage[] = [{ role: 'system', content: systemParts.join('\n\n') }]
 
   const historySlice = recentQaRecords.slice(-MAX_HISTORY_TURNS)
-  const fullHistoryStartIndex = Math.max(0, historySlice.length - 2)
+  const fullHistoryStartIndex = Math.max(0, historySlice.length - RECENT_FULL_HISTORY_TURNS)
+  const summaryRecords: QaRecord[] = []
+
   historySlice.forEach((record, index) => {
-    messages.push({ role: 'user', content: record.questionText })
     const isRecentTurn = index >= fullHistoryStartIndex
-    const assistantContent = isRecentTurn
-      ? record.rawAnswer || record.detailedAnswer || record.briefAnswer
-      : record.briefAnswer || record.detailedAnswer.slice(0, 180) || record.rawAnswer.slice(0, 180)
-    messages.push({
-      role: 'assistant',
-      content: assistantContent
-    })
+    const fullAssistantText = isRecentTurn
+      ? resolveFullAssistantHistoryText(record, settings.answerMode)
+      : null
+    if (fullAssistantText !== null) {
+      messages.push({ role: 'user', content: record.questionText })
+      messages.push({ role: 'assistant', content: fullAssistantText })
+    } else {
+      summaryRecords.push(record)
+    }
   })
 
   const trimmedQuestion = questionText.trim()
@@ -396,6 +442,7 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     : ''
 
   const ephemeralUserParts = [
+    buildPriorQaSummaryBlock(summaryRecords),
     buildRetrievedKnowledgeBlock(retrievedKnowledgeBlocks),
     buildRecentTranscriptBlock(recentTranscripts),
     questionBlock,

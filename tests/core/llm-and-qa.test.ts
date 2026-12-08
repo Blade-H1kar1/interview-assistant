@@ -740,15 +740,92 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const assistantHistory = fourthMessages
       .filter((m) => m.role === 'assistant')
       .map((m) => String(m.content))
-    expect(assistantHistory).toHaveLength(3)
-    // Turn 1 (older than recent 2) compacted to briefAnswer only
-    expect(assistantHistory[0]).toBe('Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表')
+    // Older turn 1 must NOT be injected as a bare single-line assistant message (prevents few-shot format drift)
+    expect(assistantHistory).toHaveLength(2)
     // Turn 2 and Turn 3 (recent 2) retain full rawAnswer
-    expect(assistantHistory[1]).toContain('详述正文第2轮唯一标记')
-    expect(assistantHistory[2]).toContain('详述正文第3轮唯一标记')
+    expect(assistantHistory[0]).toContain('详述正文第2轮唯一标记')
+    expect(assistantHistory[1]).toContain('详述正文第3轮唯一标记')
+    // Turn 1 summary is preserved in the final user message context block instead
+    const finalUserText = String(fourthMessages[fourthMessages.length - 1].content)
+    expect(finalUserText).toContain('【前序已答问题摘要')
+    expect(finalUserText).toContain('Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表')
 
     unsubscribe()
     core.close()
+  })
+
+  it('prevents single-line format drift by keeping bare summaries and degraded turns out of assistant history', () => {
+    const session = {
+      id: 's-anti-drift',
+      title: 'java开发',
+      position: 'java开发',
+      jd: '',
+      resumeId: null,
+      mountedKbIds: [],
+      hotwords: [],
+      status: 'active' as const,
+      captureMode: 'dual' as const,
+      qaCount: 6,
+      createdAt: '2026-12-08T09:00:00.000Z',
+      updatedAt: '2026-12-08T09:27:00.000Z'
+    }
+    const makeRecord = (
+      seq: number,
+      questionText: string,
+      briefAnswer: string,
+      detailedAnswer: string
+    ) => ({
+      id: `qa-${seq}`,
+      sessionId: session.id,
+      sequenceNo: seq,
+      questionText,
+      triggerType: 'silence' as const,
+      imagePath: null,
+      briefAnswer,
+      detailedAnswer,
+      rawAnswer: detailedAnswer ? `${briefAnswer}\n---\n${detailedAnswer}` : briefAnswer,
+      sourceBadges: [],
+      createdAt: `2026-12-08T09:2${seq}:00.000Z`
+    })
+
+    const recentQaRecords = [
+      makeRecord(1, '面向对象理解', '封装 → 继承 → 多态', '1. 封装隐藏细节。'),
+      makeRecord(2, '创建线程方式', 'Thread/Runnable/Callable/线程池', '1. 四种方式。'),
+      makeRecord(3, '线程池7个参数', '核心→队列→最大→拒绝策略', '1. 七个参数。'),
+      makeRecord(4, 'HashMap原理', '数组+链表+红黑树', '1. JDK8 结构。'),
+      // Recent turn 5 is complete
+      makeRecord(5, 'CAS和AQS原理', 'CAS 乐观锁 → AQS 同步框架', '1. CAS 靠 CPU 原子指令。'),
+      // Recent turn 6 is a degraded single-line answer (no `---` / empty detailedAnswer)
+      makeRecord(6, '听说过NIO吗', 'BIO 一连接一线程 → NIO 多路复用', '')
+    ]
+
+    const messages = buildQaMessages({
+      session,
+      recentQaRecords,
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        answerMode: 'standard',
+        answerStyle: 'formal'
+      },
+      questionText: '联合索引 a=x, b>y, c=z 怎么建？',
+      enableSkipGate: true
+    })
+
+    const assistantMessages = messages
+      .filter((m) => m.role === 'assistant')
+      .map((m) => String(m.content))
+    // Only the complete recent turn (Turn 5) stays as an assistant message; older 4 + degraded Turn 6 are excluded
+    expect(assistantMessages).toHaveLength(1)
+    expect(assistantMessages[0]).toContain('CAS 乐观锁 → AQS 同步框架')
+    expect(assistantMessages[0]).toContain('---')
+    expect(assistantMessages[0]).toContain('1. CAS 靠 CPU 原子指令。')
+
+    const finalUserText = String(messages[messages.length - 1].content)
+    expect(finalUserText).toContain('【前序已答问题摘要')
+    expect(finalUserText).toContain('切勿模仿此简写格式')
+    expect(finalUserText).toContain('封装 → 继承 → 多态')
+    expect(finalUserText).toContain('BIO 一连接一线程 → NIO 多路复用')
+    expect(finalUserText).toContain('严禁只输出首行抓手')
   })
 
   it('adds explicit question boundary, anti-hallucination guard, tail format placement, screenshot override, and quote-safe post-process parsing', () => {
