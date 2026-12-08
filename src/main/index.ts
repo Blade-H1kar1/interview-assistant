@@ -77,9 +77,12 @@ function preserveLegacyUserDataPath(): void {
   const currentUserData = app.getPath('userData')
   const currentDb = join(currentUserData, 'interview-assist.db')
   if (existsSync(currentDb)) return
-  const legacyUserData = join(app.getPath('appData'), 'interview-assist')
-  if (legacyUserData !== currentUserData && existsSync(join(legacyUserData, 'interview-assist.db'))) {
-    app.setPath('userData', legacyUserData)
+  for (const legacyName of ['Interview Assistant', 'interview-assist']) {
+    const legacyUserData = join(app.getPath('appData'), legacyName)
+    if (legacyUserData !== currentUserData && existsSync(join(legacyUserData, 'interview-assist.db'))) {
+      app.setPath('userData', legacyUserData)
+      return
+    }
   }
 }
 

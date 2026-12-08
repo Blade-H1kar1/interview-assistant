@@ -1,12 +1,12 @@
 import { createCipheriv, randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const ROOT_DIR = resolve(process.cwd())
 const SECRETS_FILE = join(ROOT_DIR, 'share-secrets.local.json')
 const EXAMPLE_FILE = join(ROOT_DIR, 'share-secrets.example.json')
-const RELEASE_DIR = join(ROOT_DIR, 'release-share')
+const APP_FOLDER_NAME = '面试助手'
 
 const PAYLOAD_VERSION = 1
 const KEY_BYTES = 32
@@ -119,6 +119,32 @@ function normalizeShareConfig(raw) {
   return normalized
 }
 
+function loadSharePayload(tag) {
+  if (!existsSync(SECRETS_FILE)) {
+    throw new Error(
+      `未找到配置文件: ${SECRETS_FILE}\n请先复制模板文件 ${EXAMPLE_FILE} 为 share-secrets.local.json 并填入密钥。`
+    )
+  }
+
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(SECRETS_FILE, 'utf8'))
+  } catch (err) {
+    throw new Error(
+      `无法解析 share-secrets.local.json: ${err instanceof Error ? err.message : String(err)}`
+    )
+  }
+
+  const shareConfig = normalizeShareConfig(parsed)
+  const summaryParts = []
+  if (shareConfig.llm?.apiKey) summaryParts.push(`LLM(${shareConfig.llm.model || '默认模型'})`)
+  if (shareConfig.asr?.dashscope?.apiKey) summaryParts.push('ASR(阿里云百炼)')
+  if (shareConfig.asr?.tencent?.secretKey) summaryParts.push('ASR(腾讯云)')
+  console.log(`${tag} 已加载分享版内置配置: ${summaryParts.join(' + ')}`)
+
+  return encodeBundledSharePayload(shareConfig)
+}
+
 function runCommand(command, env = process.env) {
   const result = spawnSync(command, {
     cwd: ROOT_DIR,
@@ -131,73 +157,80 @@ function runCommand(command, env = process.env) {
   }
 }
 
-function main() {
-  if (!existsSync(SECRETS_FILE)) {
-    console.error(`[package:share] 未找到配置文件: ${SECRETS_FILE}`)
-    console.error(`[package:share] 请先复制模板文件 ${EXAMPLE_FILE} 为 share-secrets.local.json 并填入密钥。`)
-    process.exit(1)
+function zipUnpackedWithRootFolder(releaseDir, unpackedDir, zipPath) {
+  const stageRoot = join(releaseDir, '.zip-stage')
+  const stagedDir = join(stageRoot, APP_FOLDER_NAME)
+  if (existsSync(stageRoot)) {
+    rmSync(stageRoot, { recursive: true, force: true })
   }
-
-  let parsed
-  try {
-    parsed = JSON.parse(readFileSync(SECRETS_FILE, 'utf8'))
-  } catch (err) {
-    console.error(
-      `[package:share] 无法解析 share-secrets.local.json: ${err instanceof Error ? err.message : String(err)}`
-    )
-    process.exit(1)
-  }
-
-  const shareConfig = normalizeShareConfig(parsed)
-  const payload = encodeBundledSharePayload(shareConfig)
-  const pkg = JSON.parse(readFileSync(join(ROOT_DIR, 'package.json'), 'utf8'))
-  const version = typeof pkg.version === 'string' && pkg.version ? pkg.version : '0.0.0'
-
-  const summaryParts = []
-  if (shareConfig.llm?.apiKey) summaryParts.push(`LLM(${shareConfig.llm.model || '默认模型'})`)
-  if (shareConfig.asr?.dashscope?.apiKey) summaryParts.push('ASR(阿里云百炼)')
-  if (shareConfig.asr?.tencent?.secretKey) summaryParts.push('ASR(腾讯云)')
-  console.log(`[package:share] 已加载分享版内置配置: ${summaryParts.join(' + ')}`)
-
-  const buildEnv = {
-    ...process.env,
-    INTERVIEW_ASSIST_SHARE_PAYLOAD: payload
-  }
-
-  console.log('[package:share] 1/3 类型检查与编译主/渲染进程...')
-  runCommand('npm run typecheck', process.env)
-  runCommand('npx electron-vite build', buildEnv)
-
-  const unpackedDir = join(RELEASE_DIR, 'win-unpacked')
-  if (existsSync(unpackedDir)) {
-    rmSync(unpackedDir, { recursive: true, force: true })
-  }
-
-  console.log('[package:share] 2/3 使用 electron-builder 打包到 release-share/...')
-  runCommand('npx electron-builder --win --dir --config.directories.output=release-share', process.env)
-
-  const zipName = `Interview-Assistant-share-win-v${version}.zip`
-  const zipPath = join(RELEASE_DIR, zipName)
   if (existsSync(zipPath)) {
     rmSync(zipPath, { force: true })
   }
 
-  console.log(`[package:share] 3/3 压缩便携包到 ${zipPath}...`)
-  const psScript = `Compress-Archive -Path '${unpackedDir.replace(/'/g, "''")}\\*' -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
-  const zipResult = spawnSync('powershell.exe', ['-NoProfile', '-Command', psScript], {
-    cwd: ROOT_DIR,
-    stdio: 'inherit'
-  })
-  if (zipResult.status !== 0) {
-    throw new Error(`压缩 zip 失败（退出码 ${zipResult.status ?? 'unknown'}）`)
+  mkdirSync(stageRoot, { recursive: true })
+  renameSync(unpackedDir, stagedDir)
+  try {
+    const psScript = `$ProgressPreference = 'SilentlyContinue'; Compress-Archive -LiteralPath '${stagedDir.replace(/'/g, "''")}' -DestinationPath '${zipPath.replace(/'/g, "''")}' -CompressionLevel Optimal -Force`
+    const encoded = Buffer.from(psScript, 'utf16le').toString('base64')
+    const zipResult = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-EncodedCommand', encoded],
+      { cwd: ROOT_DIR, stdio: 'inherit' }
+    )
+    if (zipResult.status !== 0) {
+      throw new Error(`压缩 zip 失败（退出码 ${zipResult.status ?? 'unknown'}）`)
+    }
+  } finally {
+    if (existsSync(stagedDir)) {
+      renameSync(stagedDir, unpackedDir)
+    }
+    if (existsSync(stageRoot)) {
+      rmSync(stageRoot, { recursive: true, force: true })
+    }
+  }
+}
+
+function main() {
+  const isShare = process.argv.includes('--share')
+  const tag = isShare ? '[package:share]' : '[package:win]'
+  const outputSubdir = isShare ? 'release-share' : 'release'
+  const releaseDir = join(ROOT_DIR, outputSubdir)
+
+  const pkg = JSON.parse(readFileSync(join(ROOT_DIR, 'package.json'), 'utf8'))
+  const version = typeof pkg.version === 'string' && pkg.version ? pkg.version : '0.0.0'
+
+  const buildEnv = {
+    ...process.env,
+    INTERVIEW_ASSIST_SHARE_PAYLOAD: isShare ? loadSharePayload(tag) : ''
   }
 
-  console.log(`[package:share] 打包完成: ${zipPath}`)
+  console.log(`${tag} 1/3 类型检查与编译主/渲染进程...`)
+  runCommand('npm run typecheck', process.env)
+  runCommand('npx electron-vite build', buildEnv)
+
+  const unpackedDir = join(releaseDir, 'win-unpacked')
+  if (existsSync(unpackedDir)) {
+    rmSync(unpackedDir, { recursive: true, force: true })
+  }
+
+  console.log(`${tag} 2/3 使用 electron-builder 打包到 ${outputSubdir}/...`)
+  runCommand(
+    `npx electron-builder --win --dir --config.directories.output=${outputSubdir}`,
+    process.env
+  )
+
+  const zipName = isShare ? `${APP_FOLDER_NAME}-share-v${version}.zip` : `${APP_FOLDER_NAME}-v${version}.zip`
+  const zipPath = join(releaseDir, zipName)
+
+  console.log(`${tag} 3/3 压缩便携包到 ${zipPath}...`)
+  zipUnpackedWithRootFolder(releaseDir, unpackedDir, zipPath)
+
+  console.log(`${tag} 打包完成: ${zipPath}`)
 }
 
 try {
   main()
 } catch (err) {
-  console.error(`[package:share] 失败: ${err instanceof Error ? err.message : String(err)}`)
+  console.error(`[package] 失败: ${err instanceof Error ? err.message : String(err)}`)
   process.exit(1)
 }

@@ -32,7 +32,7 @@ export default defineConfig(async ({ command }) => {
 
   return {
     main: {
-      plugins: [externalizeDepsPlugin()],
+      plugins: [externalizeDepsPlugin({ include: ['pdfjs-dist'] })],
       define: {
         __BUNDLED_SHARE_PAYLOAD__: JSON.stringify(process.env.INTERVIEW_ASSIST_SHARE_PAYLOAD || '')
       },
