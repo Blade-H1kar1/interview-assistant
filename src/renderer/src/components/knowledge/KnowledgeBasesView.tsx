@@ -8,21 +8,26 @@ import {
   Plus,
   Save,
   Sparkles,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react'
 import {
   KNOWLEDGE_PINNED_HARD_CAP,
   KNOWLEDGE_PINNED_WARN_CHAR_LIMIT,
   type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
+  type DocumentFileInspection,
   type DocumentSourceType,
+  type ImportDocumentOptions,
   type KnowledgeBase,
   type KnowledgeDocument,
   type KnowledgeEnrichmentStatus,
+  type PdfParseMode,
   type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput
 } from '@shared/domain'
 import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
+import { PdfImportModeDialog } from '@renderer/components/common/PdfImportModeDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
@@ -54,7 +59,15 @@ interface KnowledgeBasesViewProps {
   onUpdateKnowledgeBase: (id: string, input: UpdateKnowledgeBaseInput) => Promise<KnowledgeBase>
   onDeleteKnowledgeBase: (id: string) => Promise<void>
   onCreateDocument: (input: CreateKnowledgeDocumentInput) => Promise<KnowledgeDocument>
-  onImportDocuments: (kbId: string) => Promise<KnowledgeDocument[]>
+  onPickAndInspectFiles: (options?: {
+    title?: string
+    multi?: boolean
+  }) => Promise<DocumentFileInspection[]>
+  onImportDocumentFiles: (
+    kbId: string,
+    filePaths: string[],
+    options?: ImportDocumentOptions
+  ) => Promise<KnowledgeDocument[]>
   onUpdateDocument: (
     kbId: string,
     id: string,
@@ -117,7 +130,8 @@ export function KnowledgeBasesView({
   onUpdateKnowledgeBase,
   onDeleteKnowledgeBase,
   onCreateDocument,
-  onImportDocuments,
+  onPickAndInspectFiles,
+  onImportDocumentFiles,
   onUpdateDocument,
   onToggleDocumentPin,
   onDeleteDocument,
@@ -147,6 +161,11 @@ export function KnowledgeBasesView({
   const [newDocTitle, setNewDocTitle] = React.useState('')
   const [newDocContent, setNewDocContent] = React.useState('')
   const [deletingDoc, setDeletingDoc] = React.useState<KnowledgeDocument | null>(null)
+  const [pendingImport, setPendingImport] = React.useState<{
+    kbId: string
+    files: DocumentFileInspection[]
+  } | null>(null)
+  const [importNotice, setImportNotice] = React.useState<string | null>(null)
 
   const selectedKb =
     knowledgeBases.find((kb) => kb.id === selectedKbId) ?? knowledgeBases[0] ?? null
@@ -216,15 +235,64 @@ export function KnowledgeBasesView({
     setKbModalMode(null)
   }
 
-  async function handleImportDocs(): Promise<void> {
-    if (!selectedKb) return
+  async function executeImportDocs(
+    kbId: string,
+    filePaths: string[],
+    options?: ImportDocumentOptions
+  ): Promise<void> {
     try {
-      const imported = await onImportDocuments(selectedKb.id)
+      const imported = await onImportDocumentFiles(kbId, filePaths, options)
       if (imported.length > 0) {
         setSelectedDocId(imported[imported.length - 1].id)
       }
+      const notices = Array.from(
+        new Set(
+          imported
+            .map((doc) => doc.importNotice?.trim())
+            .filter((notice): notice is string => Boolean(notice))
+        )
+      )
+      setImportNotice(notices.length > 0 ? notices.join('；') : null)
     } catch {
       // Store surfaces error banner
+    }
+  }
+
+  async function handleImportDocs(): Promise<void> {
+    if (!selectedKb) return
+    const targetKbId = selectedKb.id
+    try {
+      const files = await onPickAndInspectFiles({
+        title: '导入知识文档（PDF / Markdown）',
+        multi: true
+      })
+      if (files.length === 0) return
+
+      if (files.some((file) => file.sourceType === 'pdf')) {
+        setPendingImport({ kbId: targetKbId, files })
+        return
+      }
+
+      await executeImportDocs(
+        targetKbId,
+        files.map((file) => file.filePath)
+      )
+    } catch {
+      // Store surfaces error banner
+    }
+  }
+
+  async function handleConfirmPdfImport(mode: PdfParseMode): Promise<void> {
+    if (!pendingImport) return
+    const { kbId, files } = pendingImport
+    try {
+      await executeImportDocs(
+        kbId,
+        files.map((file) => file.filePath),
+        { pdfParseMode: mode }
+      )
+    } finally {
+      setPendingImport(null)
     }
   }
 
@@ -289,6 +357,25 @@ export function KnowledgeBasesView({
           <span>新建知识库</span>
         </Button>
       </header>
+
+      {importNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-2 text-xs text-[var(--text-secondary)]"
+        >
+          <span>{importNotice}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="关闭提示"
+            onClick={() => setImportNotice(null)}
+            className="h-6 w-6 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Column 1: Knowledge Base Groups */}
@@ -791,6 +878,14 @@ export function KnowledgeBasesView({
           </form>
         </DialogContent>
       </Dialog>
+
+      <PdfImportModeDialog
+        open={Boolean(pendingImport)}
+        files={pendingImport?.files ?? []}
+        busy={busy}
+        onConfirm={(mode) => void handleConfirmPdfImport(mode)}
+        onCancel={() => setPendingImport(null)}
+      />
 
       {/* Delete KB Confirm */}
       <AlertDialog

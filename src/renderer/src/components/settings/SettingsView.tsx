@@ -27,6 +27,7 @@ import {
   type AsrConnectionTestResult,
   type DesktopWindowState,
   type LlmConfigSummary,
+  type LlmConnectionTarget,
   type LlmConnectionTestResult,
   type OfflineCliTestResult,
   type OfflineLlmEngine,
@@ -40,6 +41,7 @@ import {
   type VoiceprintProfileSummary
 } from '@shared/domain'
 import { AsrSettingsCard } from './AsrSettingsCard'
+import { LlmRoleOverrideCard } from './LlmRoleOverrideCard'
 import { MicDeviceSelectorCard } from './MicDeviceSelectorCard'
 import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 import { ShortcutsSettingsCard } from './ShortcutsSettingsCard'
@@ -62,7 +64,10 @@ interface SettingsViewProps {
   voiceprintDownloadProgress: VoiceprintDownloadProgress | null
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>
   onUpdateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
-  onTestLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  onTestLlmConnection: (
+    override?: UpdateLlmConfigInput,
+    target?: LlmConnectionTarget
+  ) => Promise<LlmConnectionTestResult>
   onTestOfflineCli: (input: TestOfflineCliInput) => Promise<OfflineCliTestResult>
   onUpdateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   onTestAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
@@ -470,6 +475,17 @@ export function SettingsView({
                   )}
                   </form>
                 </SettingsGroup>
+
+                <LlmRoleOverrideCard
+                  llmConfig={llmConfig}
+                  primaryDraft={{
+                    baseUrl,
+                    model,
+                    ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {})
+                  }}
+                  onUpdateLlmConfig={onUpdateLlmConfig}
+                  onTestLlmConnection={onTestLlmConnection}
+                />
 
                 {/* 离线增强引擎（暂隐藏） */}
                 {SHOW_OFFLINE_ENHANCE_ENGINE && (

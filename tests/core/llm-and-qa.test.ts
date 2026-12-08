@@ -41,7 +41,25 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       baseUrl: 'https://api.openai.com/v1',
       model: '',
       hasApiKey: false,
-      apiKeyMask: ''
+      apiKeyMask: '',
+      vision: {
+        baseUrl: '',
+        model: '',
+        hasApiKey: false,
+        apiKeyMask: ''
+      },
+      offline: {
+        baseUrl: '',
+        model: '',
+        hasApiKey: false,
+        apiKeyMask: ''
+      },
+      refine: {
+        baseUrl: '',
+        model: '',
+        hasApiKey: false,
+        apiKeyMask: ''
+      }
     })
 
     const saved = core.updateLlmConfig({
@@ -1210,5 +1228,219 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(systemContent).toContain('严禁使用“综上所述')
     expect(systemContent).toContain('约 240 字')
     expect(systemContent).toContain('仅模仿排版与长度，语气严格遵循下方「严肃专业」风格')
+  })
+
+  it('inherits primary baseUrl and apiKey for vision model, supports dedicated override/clear, and routes screenshot Q&A to vision model', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T08:00:00.000Z')
+
+    const core = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
+
+    core.updateLlmConfig({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-primary-1234567890abcd',
+      vision: {
+        model: 'qwen-vl-max'
+      }
+    })
+
+    // 1. Vision inherits primary baseUrl & apiKey when only vision.model is set
+    const inheritedTest = await core.testLlmConnection(undefined, 'vision')
+    expect(inheritedTest.ok).toBe(true)
+    expect(llmClient.testRequests[0]).toEqual({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'qwen-vl-max',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    // 2. Dedicated vision baseUrl & apiKey override primary
+    const savedDedicated = core.updateLlmConfig({
+      vision: {
+        baseUrl: 'https://api.vision.example/v1',
+        model: 'gpt-4o',
+        apiKey: 'sk-vision-99998888wxyz'
+      }
+    })
+    expect(savedDedicated.vision.baseUrl).toBe('https://api.vision.example/v1')
+    expect(savedDedicated.vision.model).toBe('gpt-4o')
+    expect(savedDedicated.vision.hasApiKey).toBe(true)
+    expect(savedDedicated.vision.apiKeyMask).not.toContain('99998888')
+    expect(savedDedicated.vision.apiKeyMask).toContain('wxyz')
+
+    await core.testLlmConnection(undefined, 'vision')
+    expect(llmClient.testRequests[1]).toEqual({
+      baseUrl: 'https://api.vision.example/v1',
+      model: 'gpt-4o',
+      apiKey: 'sk-vision-99998888wxyz'
+    })
+
+    // 3. Screenshot Q&A uses vision config while text Q&A uses primary config
+    const session = core.createSession({ title: '视觉模型路由测试' })
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '文字问题走主模型'
+    })
+    expect(llmClient.streamRequests[0].model).toBe('deepseek-chat')
+    expect(llmClient.streamRequests[0].baseUrl).toBe('https://api.primary.example/v1')
+
+    await core.askQuestion({
+      sessionId: session.id,
+      questionText: '截图问题走视觉模型',
+      imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      triggerType: 'screenshot'
+    })
+    expect(llmClient.streamRequests[1].model).toBe('gpt-4o')
+    expect(llmClient.streamRequests[1].baseUrl).toBe('https://api.vision.example/v1')
+    expect(llmClient.streamRequests[1].apiKey).toBe('sk-vision-99998888wxyz')
+
+    // 4. Clearing vision apiKey reverts to primary apiKey
+    const clearedVisionKey = core.updateLlmConfig({
+      vision: {
+        apiKey: ''
+      }
+    })
+    expect(clearedVisionKey.vision.hasApiKey).toBe(false)
+    expect(clearedVisionKey.vision.apiKeyMask).toBe('')
+
+    await core.testLlmConnection(undefined, 'vision')
+    expect(llmClient.testRequests[2]).toEqual({
+      baseUrl: 'https://api.vision.example/v1',
+      model: 'gpt-4o',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    core.close()
+
+    const restarted = createApplicationCore({ dbPath, ports: { desktopHost, llmClient, clock } })
+    expect(restarted.getLlmConfig().vision).toEqual(clearedVisionKey.vision)
+    restarted.close()
+  })
+
+  it('routes offline tasks and transcript refinement to their respective role models with primary inheritance and dedicated overrides', async () => {
+    const dbPath = createTempDbPath()
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock('2026-12-08T09:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, asrProvider, clock }
+    })
+
+    core.updateLlmConfig({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'deepseek-chat',
+      apiKey: 'sk-primary-1234567890abcd',
+      offline: { model: 'qwen-plus' },
+      refine: { model: 'qwen-turbo' }
+    })
+
+    // 1. Inheritance: only model set -> inherits primary baseUrl & apiKey
+    await core.testLlmConnection(undefined, 'offline')
+    expect(llmClient.testRequests[0]).toEqual({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'qwen-plus',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    await core.testLlmConnection(undefined, 'refine')
+    expect(llmClient.testRequests[1]).toEqual({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'qwen-turbo',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    // 2. Offline role used by hotwords extraction & knowledge enrichment
+    const resume = core.createResume({
+      title: '后端简历',
+      content: '熟悉 Redis Cluster 与 Kafka 分区重平衡'
+    })
+    llmClient.nextChunks = ['Redis Cluster\nKafka']
+    const hotwords = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
+    expect(hotwords.hotwords).toEqual(['Redis Cluster', 'Kafka'])
+    expect(llmClient.streamRequests[0]).toMatchObject({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'qwen-plus',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    const kb = core.createKnowledgeBase({ name: '分布式知识库' })
+    llmClient.nextCompleteResponses.push('{"0": ["Redis 集群", "缓存分片"]}')
+    core.createKnowledgeDocument({
+      kbId: kb.id,
+      title: 'Redis 集群',
+      content: 'Redis Cluster 通过 16384 个槽位分片管理数据。'
+    })
+    await core.flushKnowledgeEnrichment()
+    expect(llmClient.completeRequests[0]).toMatchObject({
+      baseUrl: 'https://api.primary.example/v1',
+      model: 'qwen-plus',
+      apiKey: 'sk-primary-1234567890abcd'
+    })
+
+    // 3. Dedicated overrides for offline & refine
+    const savedOverrides = core.updateLlmConfig({
+      offline: {
+        baseUrl: 'https://api.offline.example/v1',
+        model: 'qwen-max',
+        apiKey: 'sk-offline-77778888efgh'
+      },
+      refine: {
+        baseUrl: 'https://api.refine.example/v1',
+        model: 'gpt-4o-mini',
+        apiKey: 'sk-refine-33334444ijkl'
+      }
+    })
+    expect(savedOverrides.offline.hasApiKey).toBe(true)
+    expect(savedOverrides.offline.apiKeyMask).toContain('efgh')
+    expect(savedOverrides.refine.hasApiKey).toBe(true)
+    expect(savedOverrides.refine.apiKeyMask).toContain('ijkl')
+
+    // 4. Refine role used by TranscriptPostProcessor
+    core.updateSettings({ transcriptPolishLevel: 'standard' })
+    core.updateAsrConfig({
+      provider: 'tencent',
+      tencent: { appId: '1001', secretId: 'sid', secretKey: 'skey' }
+    })
+    const session = core.createSession({ title: '精修模型路由测试' })
+    const polishedPromise = new Promise<void>((resolve) => {
+      const unsubscribe = core.onTranscriptStreamEvent((event) => {
+        if (event.type === 'segmentUpdated' && event.text) {
+          unsubscribe()
+          resolve()
+        }
+      })
+    })
+    llmClient.nextCompleteResponses.push('{"text": "请问 Redis 缓存穿透怎么解决？"}')
+    await core.startAudioCapture(session.id)
+    asrProvider.emitTranscript('system', {
+      text: '请问 redis 缓存穿透怎么解决',
+      startMs: 0,
+      endMs: 1200,
+      isFinal: true
+    })
+    await polishedPromise
+    await core.stopAudioCapture()
+
+    const refineReq = llmClient.completeRequests[llmClient.completeRequests.length - 1]
+    expect(refineReq).toMatchObject({
+      baseUrl: 'https://api.refine.example/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-refine-33334444ijkl'
+    })
+
+    // 5. Persistence across restarts
+    core.close()
+    const restarted = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, asrProvider, clock }
+    })
+    expect(restarted.getLlmConfig().offline).toEqual(savedOverrides.offline)
+    expect(restarted.getLlmConfig().refine).toEqual(savedOverrides.refine)
+    restarted.close()
   })
 })

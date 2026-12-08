@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import {
   AnswerStyleSchema,
   AppSettingsSchema,
@@ -18,6 +18,8 @@ import {
   ExportSessionMarkdownInputSchema,
   ExtractHotwordsInputSchema,
   FloatingWindowBoundsSchema,
+  ImportDocumentOptionsSchema,
+  LLM_OVERRIDE_ROLES,
   MAX_SILENCE_TIMEOUT_MS,
   MAX_UI_FONT_SCALE,
   MIN_SILENCE_TIMEOUT_MS,
@@ -51,6 +53,7 @@ import {
   type DashscopeAsrModel,
   type DesktopEvent,
   type DesktopWindowState,
+  type DocumentFileInspection,
   type DocumentSourceType,
   type ExportSessionMarkdownInput,
   type ExportSessionMarkdownResult,
@@ -58,6 +61,7 @@ import {
   type ExtractHotwordsResult,
   type FloatingWindowBounds,
   type GlobalShortcuts,
+  type ImportDocumentOptions,
   type InterviewSession,
   type InterviewSessionDetail,
   type InterviewSessionStatus,
@@ -65,7 +69,10 @@ import {
   type KnowledgeDocument,
   type KnowledgeEnrichmentStatus,
   type LlmConfigSummary,
+  type LlmConnectionTarget,
   type LlmConnectionTestResult,
+  type LlmOverrideRole,
+  type LlmRoleConfigSummary,
   type ManualSpeaker,
   type OfflineCliTestResult,
   type QaRecord,
@@ -120,6 +127,7 @@ import {
   type InsertedKnowledgeChunk
 } from './knowledge-retrieval'
 import { formatSessionMarkdown, sanitizeMarkdownFileName } from './markdown-exporter'
+import { parseDocumentWithPipeline } from './pdf-import-pipeline'
 import {
   appendLlmResponseLog,
   writeLlmRequestLog,
@@ -166,7 +174,10 @@ export interface ApplicationCore {
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): LlmConfigSummary
   updateLlmConfig(input: UpdateLlmConfigInput): LlmConfigSummary
-  testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  testLlmConnection(
+    override?: UpdateLlmConfigInput,
+    target?: LlmConnectionTarget
+  ): Promise<LlmConnectionTestResult>
   testOfflineCli(input: TestOfflineCliInput): Promise<OfflineCliTestResult>
   getAsrConfig(): AsrConfigSummary
   updateAsrConfig(input: UpdateAsrConfigInput): AsrConfigSummary
@@ -196,9 +207,10 @@ export interface ApplicationCore {
   ): TranscriptSegment
   getActiveQaStream(): StreamingQaSnapshot | null
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
+  inspectDocumentFile(filePath: string): Promise<DocumentFileInspection>
   listResumes(): Resume[]
   createResume(input: CreateResumeInput): Resume
-  importResumeFile(filePath: string): Promise<Resume>
+  importResumeFile(filePath: string, options?: ImportDocumentOptions): Promise<Resume>
   updateResume(id: string, input: UpdateResumeInput): Resume
   deleteResume(id: string): void
   listKnowledgeBases(): KnowledgeBase[]
@@ -207,7 +219,11 @@ export interface ApplicationCore {
   deleteKnowledgeBase(id: string): void
   listKnowledgeDocuments(kbId: string): KnowledgeDocument[]
   createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument
-  importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
+  importKnowledgeDocumentFile(
+    kbId: string,
+    filePath: string,
+    options?: ImportDocumentOptions
+  ): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument
   deleteKnowledgeDocument(id: string): void
   enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument>
@@ -233,6 +249,11 @@ export interface ApplicationCore {
 const APP_SETTINGS_KEY = 'app'
 const LLM_META_KEY = 'llm_meta'
 const LLM_SECRET_KEY = 'llm_api_key_enc'
+const LLM_ROLE_KEYS: Record<LlmOverrideRole, { metaKey: string; secretKey: string }> = {
+  vision: { metaKey: 'llm.vision.meta', secretKey: 'llm.vision.apiKey' },
+  offline: { metaKey: 'llm.offline.meta', secretKey: 'llm.offline.apiKey' },
+  refine: { metaKey: 'llm.refine.meta', secretKey: 'llm.refine.apiKey' }
+}
 const ASR_META_KEY = 'asr_meta'
 const ASR_TENCENT_SECRET_KEY = 'asr_tencent_secret_key_enc'
 const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
@@ -950,8 +971,29 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return maskApiKey(trimmed)
   }
 
+  function readRoleLlmMeta(role: LlmOverrideRole): StoredLlmMeta {
+    const raw = readSettingRaw(LLM_ROLE_KEYS[role].metaKey)
+    if (!raw) {
+      return { baseUrl: '', model: '', apiKeyMask: '' }
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<StoredLlmMeta>
+      return {
+        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
+        model: typeof parsed.model === 'string' ? parsed.model : '',
+        apiKeyMask: typeof parsed.apiKeyMask === 'string' ? parsed.apiKeyMask : ''
+      }
+    } catch {
+      return { baseUrl: '', model: '', apiKeyMask: '' }
+    }
+  }
+
   function readEncryptedApiKey(): string {
     return readEncryptedSecret(LLM_SECRET_KEY)
+  }
+
+  function readRoleEncryptedApiKey(role: LlmOverrideRole): string {
+    return readEncryptedSecret(LLM_ROLE_KEYS[role].secretKey)
   }
 
   function normalizeHotwords(list: string[] | undefined): string[] {
@@ -1165,7 +1207,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   const transcriptPostProcessor = new TranscriptPostProcessor({
     getLlmClient: () => llmClient,
-    resolveLlmConfig: () => resolveLlmConfig(),
+    resolveLlmConfig: () => resolveRoleLlmConfig('refine'),
     getSessionSegments: listTranscriptSegments,
     getSessionHotwords: resolveSessionHotwords,
     segmentExists: transcriptSegmentExists,
@@ -1209,18 +1251,32 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     scoreMicSegment: (pcmSlice) => voiceprintService.scoreSegment(pcmSlice),
     isVoiceprintReady: () => voiceprintService.hasReadyProfile(),
     canUseAiSpeakerAttribution: () =>
-      readSettings().singleMicAiSpeakerEnabled && isLlmReadyForAutoTrigger(),
+      readSettings().singleMicAiSpeakerEnabled &&
+      Boolean(llmClient) &&
+      isResolvedLlmReady(resolveRoleLlmConfig('refine')),
     onChannelSpeechActivity: (channel, isActive, nowMs) => {
       triggerEngine.notifyChannelSpeechActivity(channel, isActive, nowMs)
     },
     clock
   })
 
+  function getRoleLlmSummary(role: LlmOverrideRole): LlmRoleConfigSummary {
+    const meta = readRoleLlmMeta(role)
+    const hasStoredApiKey = Boolean(readSettingRaw(LLM_ROLE_KEYS[role].secretKey))
+    return {
+      baseUrl: meta.baseUrl,
+      model: meta.model,
+      hasApiKey: hasStoredApiKey,
+      apiKeyMask: hasStoredApiKey ? meta.apiKeyMask : ''
+    }
+  }
+
   function getLlmSummary(): LlmConfigSummary {
     const meta = readLlmMeta()
     const hasStoredApiKey = Boolean(readSettingRaw(LLM_SECRET_KEY))
     const hasBundledApiKey = Boolean(bundledLlm?.apiKey?.trim())
     const hasApiKey = hasStoredApiKey || hasBundledApiKey
+
     return {
       baseUrl: meta.baseUrl,
       model: meta.model,
@@ -1229,7 +1285,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         ? meta.apiKeyMask
         : hasBundledApiKey
           ? BUNDLED_SECRET_PLACEHOLDER
-          : ''
+          : '',
+      vision: getRoleLlmSummary('vision'),
+      offline: getRoleLlmSummary('offline'),
+      refine: getRoleLlmSummary('refine')
     }
   }
 
@@ -1244,6 +1303,35 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         : readEncryptedApiKey() || bundledLlm?.apiKey?.trim() || ''
 
     return { baseUrl, model, apiKey }
+  }
+
+  function resolveRoleLlmConfig(
+    role: LlmOverrideRole,
+    override?: UpdateLlmConfigInput
+  ): LlmResolvedConfig {
+    const parsedOverride = override ? UpdateLlmConfigInputSchema.parse(override) : {}
+    const primary = resolveLlmConfig(parsedOverride)
+    const roleMeta = readRoleLlmMeta(role)
+    const roleOverride = parsedOverride[role]
+
+    const roleBaseUrl =
+      roleOverride?.baseUrl !== undefined ? roleOverride.baseUrl.trim() : roleMeta.baseUrl.trim()
+    const roleModel =
+      roleOverride?.model !== undefined ? roleOverride.model.trim() : roleMeta.model.trim()
+    const roleApiKey =
+      roleOverride?.apiKey !== undefined && roleOverride.apiKey.trim() !== ''
+        ? roleOverride.apiKey.trim()
+        : readRoleEncryptedApiKey(role)
+
+    return {
+      baseUrl: roleBaseUrl || primary.baseUrl,
+      model: roleModel || primary.model,
+      apiKey: roleApiKey || primary.apiKey
+    }
+  }
+
+  function isResolvedLlmReady(config: LlmResolvedConfig): boolean {
+    return Boolean(config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl)))
   }
 
   function findSessionById(id: string): InterviewSession | null {
@@ -1504,8 +1592,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (!llmClient) {
         throw new Error('未初始化大模型客户端，请检查应用配置')
       }
-      const config = resolveLlmConfig()
-      if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
+      const config = resolveRoleLlmConfig('offline')
+      if (!isResolvedLlmReady(config)) {
         throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
       }
 
@@ -1554,10 +1642,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     if (!options?.force && !settings.autoEnrichKnowledgeIndex) return
 
     const hasCli = settings.offlineLlmEngine !== 'api' && Boolean(offlineLlmRunner)
-    const config = resolveLlmConfig()
-    const hasApi = Boolean(
-      llmClient && config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl))
-    )
+    const config = resolveRoleLlmConfig('offline')
+    const hasApi = Boolean(llmClient && isResolvedLlmReady(config))
     if (!hasCli && !hasApi) return
 
     const myDocGen = (enrichmentGenerations.get(docId) ?? 0) + 1
@@ -1641,8 +1727,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
   function isLlmReadyForAutoTrigger(): boolean {
     if (!llmClient) return false
-    const config = resolveLlmConfig()
-    return Boolean(config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl)))
+    return isResolvedLlmReady(resolveLlmConfig())
   }
 
   function abortActiveQaExecution(): void {
@@ -1673,14 +1758,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       throw new Error('未初始化大模型客户端，请检查应用配置')
     }
 
-    const config = resolveLlmConfig()
-    if (!config.model || (!config.apiKey && !isLocalLlmBaseUrl(config.baseUrl))) {
-      throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
-    }
-
     const normalizedImageDataUrl = params.imageDataUrl?.trim() || undefined
     if (normalizedImageDataUrl) {
       parseImageDataUrl(normalizedImageDataUrl)
+    }
+
+    const config = normalizedImageDataUrl ? resolveRoleLlmConfig('vision') : resolveLlmConfig()
+    if (!isResolvedLlmReady(config)) {
+      throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
     }
 
     const nowMs = clock.now().getTime()
@@ -2470,14 +2555,42 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         } satisfies StoredLlmMeta)
       )
 
+      for (const role of LLM_OVERRIDE_ROLES) {
+        const rolePatch = parsed[role]
+        if (rolePatch === undefined) continue
+        const currentRoleMeta = readRoleLlmMeta(role)
+        const nextRoleBaseUrl =
+          rolePatch.baseUrl !== undefined ? rolePatch.baseUrl.trim() : currentRoleMeta.baseUrl
+        const nextRoleModel =
+          rolePatch.model !== undefined ? rolePatch.model.trim() : currentRoleMeta.model
+        let nextRoleMask = currentRoleMeta.apiKeyMask
+
+        if (rolePatch.apiKey !== undefined) {
+          nextRoleMask = writeEncryptedSecret(LLM_ROLE_KEYS[role].secretKey, rolePatch.apiKey)
+        }
+
+        writeSettingRaw(
+          LLM_ROLE_KEYS[role].metaKey,
+          JSON.stringify({
+            baseUrl: nextRoleBaseUrl,
+            model: nextRoleModel,
+            apiKeyMask: nextRoleMask
+          } satisfies StoredLlmMeta)
+        )
+      }
+
       return getLlmSummary()
     },
 
-    async testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult> {
+    async testLlmConnection(
+      override?: UpdateLlmConfigInput,
+      target: LlmConnectionTarget = 'primary'
+    ): Promise<LlmConnectionTestResult> {
       if (!llmClient) {
         return { ok: false, message: '未初始化大模型客户端适配器' }
       }
-      const config = resolveLlmConfig(override)
+      const config =
+        target !== 'primary' ? resolveRoleLlmConfig(target, override) : resolveLlmConfig(override)
       if (!config.model) {
         return { ok: false, message: '请先填写 Model 名称' }
       }
@@ -2936,12 +3049,42 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     },
 
-    async importResumeFile(filePath: string): Promise<Resume> {
+    async inspectDocumentFile(filePath: string): Promise<DocumentFileInspection> {
+      if (!documentParser) {
+        throw new Error('未初始化文档解析适配器，无法检查文件')
+      }
+      if (documentParser.inspectFile) {
+        return documentParser.inspectFile(filePath)
+      }
+      const ext = extname(filePath).toLowerCase()
+      const fileName = basename(filePath)
+      if (ext === '.md') {
+        return { filePath, fileName, sourceType: 'markdown' }
+      }
+      if (ext === '.pdf') {
+        return { filePath, fileName, sourceType: 'pdf' }
+      }
+      const displayExt = ext || '无扩展名'
+      throw new Error(`仅支持导入 PDF（.pdf）与 Markdown（.md）文件，不支持当前文件格式（${displayExt}）`)
+    },
+
+    async importResumeFile(filePath: string, options?: ImportDocumentOptions): Promise<Resume> {
       if (!documentParser) {
         throw new Error('未初始化文档解析适配器，无法导入文件')
       }
-      const parsed = await documentParser.parseFile(filePath)
-      return insertResumeRecord(parsed)
+      const parsedOptions = options ? ImportDocumentOptionsSchema.parse(options) : undefined
+      const parsed = await parseDocumentWithPipeline(filePath, parsedOptions, {
+        documentParser,
+        llmClient,
+        resolveTextCleanupLlmConfig: () => resolveRoleLlmConfig('offline'),
+        resolveVisionLlmConfig: () => resolveRoleLlmConfig('vision')
+      })
+      const resume = insertResumeRecord({
+        title: parsed.title,
+        sourceType: parsed.sourceType,
+        content: parsed.content
+      })
+      return parsed.importNotice ? { ...resume, importNotice: parsed.importNotice } : resume
     },
 
     updateResume(id: string, input: UpdateResumeInput): Resume {
@@ -3076,16 +3219,29 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     },
 
-    async importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument> {
+    async importKnowledgeDocumentFile(
+      kbId: string,
+      filePath: string,
+      options?: ImportDocumentOptions
+    ): Promise<KnowledgeDocument> {
       requireKnowledgeBaseById(kbId)
       if (!documentParser) {
         throw new Error('未初始化文档解析适配器，无法导入文件')
       }
-      const parsed = await documentParser.parseFile(filePath)
-      return insertKnowledgeDocumentRecord({
-        kbId,
-        ...parsed
+      const parsedOptions = options ? ImportDocumentOptionsSchema.parse(options) : undefined
+      const parsed = await parseDocumentWithPipeline(filePath, parsedOptions, {
+        documentParser,
+        llmClient,
+        resolveTextCleanupLlmConfig: () => resolveRoleLlmConfig('offline'),
+        resolveVisionLlmConfig: () => resolveRoleLlmConfig('vision')
       })
+      const doc = insertKnowledgeDocumentRecord({
+        kbId,
+        title: parsed.title,
+        sourceType: parsed.sourceType,
+        content: parsed.content
+      })
+      return parsed.importNotice ? { ...doc, importNotice: parsed.importNotice } : doc
     },
 
     updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): KnowledgeDocument {
@@ -3133,10 +3289,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const existing = requireKnowledgeDocumentById(id)
       const settings = readSettings()
       const hasCli = settings.offlineLlmEngine !== 'api' && Boolean(offlineLlmRunner)
-      const config = resolveLlmConfig()
-      const hasApi = Boolean(
-        llmClient && config.model && (config.apiKey || isLocalLlmBaseUrl(config.baseUrl))
-      )
+      const config = resolveRoleLlmConfig('offline')
+      const hasApi = Boolean(llmClient && isResolvedLlmReady(config))
       if (!hasCli && !hasApi) {
         throw new Error('请先在设置中配置大模型 API Key 或本地离线 CLI 引擎')
       }

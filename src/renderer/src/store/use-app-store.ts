@@ -5,6 +5,7 @@ import {
   DEFAULT_AUDIO_CAPTURE_STATUS,
   DEFAULT_DESKTOP_WINDOW_STATE,
   DEFAULT_LLM_CONFIG,
+  DEFAULT_PHONE_MIC_STATUS,
   DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   type AppSettings,
   type AskQuestionInput,
@@ -18,18 +19,24 @@ import {
   type CreateResumeInput,
   type DesktopEvent,
   type DesktopWindowState,
+  type DocumentFileInspection,
   type ExportSessionMarkdownInput,
   type ExportSessionMarkdownResult,
   type HotwordExtractTargetType,
+  type ImportDocumentOptions,
   type InterviewSession,
   type InterviewSessionDetail,
   type KnowledgeBase,
   type KnowledgeDocument,
   type LlmConfigSummary,
+  type LlmConnectionTarget,
   type LlmConnectionTestResult,
   type ManualSpeaker,
   type NavSection,
   type OfflineCliTestResult,
+  type PhoneMicEvent,
+  type PhoneMicNoticeKind,
+  type PhoneMicStatus,
   type QaStreamEvent,
   type Resume,
   type Speaker,
@@ -116,6 +123,9 @@ interface AppState {
   asrConfig: AsrConfigSummary
   voiceprintProfile: VoiceprintProfileSummary
   voiceprintDownloadProgress: VoiceprintDownloadProgress | null
+  phoneMicStatus: PhoneMicStatus
+  phoneMicDialogOpen: boolean
+  phoneMicNotice: { kind: PhoneMicNoticeKind; message: string } | null
   audioCaptureStatus: AudioCaptureStatus
   turnPhase: TurnPhase
   audioLevels: AudioLevels
@@ -134,13 +144,23 @@ interface AppState {
   clearError: () => void
   clearAsrError: () => void
   clearShortcutNotice: () => void
+  setPhoneMicDialogOpen: (open: boolean) => void
+  clearPhoneMicNotice: () => void
+  handlePhoneMicEvent: (event: PhoneMicEvent) => void
+  selectPhoneMicAddress: (address: string) => Promise<void>
+  refreshPhoneMicNetworks: () => Promise<void>
+  resetPhoneMicToken: () => Promise<void>
+  disconnectPhoneMicClient: () => Promise<void>
   updateSettings: (patch: UpdateAppSettingsInput) => Promise<void>
   setWindowMode: (mode: WindowMode, sessionId?: string) => Promise<void>
   setFloatingClickThrough: (enabled: boolean) => Promise<void>
   triggerScreenshotQa: (sessionId?: string) => Promise<void>
   handleDesktopEvent: (event: DesktopEvent) => void
   updateLlmConfig: (input: UpdateLlmConfigInput) => Promise<LlmConfigSummary>
-  testLlmConnection: (override?: UpdateLlmConfigInput) => Promise<LlmConnectionTestResult>
+  testLlmConnection: (
+    override?: UpdateLlmConfigInput,
+    target?: LlmConnectionTarget
+  ) => Promise<LlmConnectionTestResult>
   testOfflineCli: (input: TestOfflineCliInput) => Promise<OfflineCliTestResult>
   updateAsrConfig: (input: UpdateAsrConfigInput) => Promise<AsrConfigSummary>
   testAsrConnection: (override?: UpdateAsrConfigInput) => Promise<AsrConnectionTestResult>
@@ -182,8 +202,12 @@ interface AppState {
     speaker: ManualSpeaker
   ) => Promise<void>
   handleQaStreamEvent: (event: QaStreamEvent) => void
+  pickAndInspectDocumentFiles: (options?: {
+    title?: string
+    multi?: boolean
+  }) => Promise<DocumentFileInspection[]>
   createResume: (input: CreateResumeInput) => Promise<Resume>
-  importResumeFromDialog: () => Promise<Resume | null>
+  importResumeFile: (filePath: string, options?: ImportDocumentOptions) => Promise<Resume>
   updateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
   deleteResume: (id: string) => Promise<void>
   createKnowledgeBase: (input: CreateKnowledgeBaseInput) => Promise<KnowledgeBase>
@@ -191,7 +215,11 @@ interface AppState {
   deleteKnowledgeBase: (id: string) => Promise<void>
   loadKnowledgeDocuments: (kbId: string) => Promise<void>
   createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) => Promise<KnowledgeDocument>
-  importKnowledgeDocumentsFromDialog: (kbId: string) => Promise<KnowledgeDocument[]>
+  importKnowledgeDocumentFiles: (
+    kbId: string,
+    filePaths: string[],
+    options?: ImportDocumentOptions
+  ) => Promise<KnowledgeDocument[]>
   updateKnowledgeDocument: (
     kbId: string,
     id: string,
@@ -254,6 +282,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   asrConfig: DEFAULT_ASR_CONFIG,
   voiceprintProfile: DEFAULT_VOICEPRINT_PROFILE_SUMMARY,
   voiceprintDownloadProgress: null,
+  phoneMicStatus: DEFAULT_PHONE_MIC_STATUS,
+  phoneMicDialogOpen: false,
+  phoneMicNotice: null,
   audioCaptureStatus: DEFAULT_AUDIO_CAPTURE_STATUS,
   turnPhase: 'listening',
   audioLevels: ZERO_AUDIO_LEVELS,
@@ -277,6 +308,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         llmConfig,
         asrConfig,
         voiceprintProfile,
+        phoneMicStatus,
         audioCaptureStatus,
         activeQaStream,
         sessions,
@@ -288,6 +320,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.interviewAssist.getLlmConfig(),
         window.interviewAssist.getAsrConfig(),
         window.interviewAssist.getVoiceprintProfile(),
+        window.interviewAssist.getPhoneMicStatus(),
         window.interviewAssist.getAudioCaptureStatus(),
         window.interviewAssist.getActiveQaStream(),
         window.interviewAssist.listSessions(),
@@ -308,6 +341,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         llmConfig,
         asrConfig,
         voiceprintProfile,
+        phoneMicStatus,
         audioCaptureStatus,
         streamingQa: activeQaStream,
         sessions,
@@ -336,6 +370,78 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   clearShortcutNotice: () => {
     set({ shortcutNotice: null })
+  },
+
+  setPhoneMicDialogOpen: (open) => {
+    set({ phoneMicDialogOpen: open })
+  },
+
+  clearPhoneMicNotice: () => {
+    set({ phoneMicNotice: null })
+  },
+
+  handlePhoneMicEvent: (event) => {
+    if (event.type === 'status') {
+      set({ phoneMicStatus: event.status })
+      return
+    }
+    if (event.type === 'level') {
+      set((state) => ({
+        phoneMicStatus: {
+          ...state.phoneMicStatus,
+          level: event.level
+        }
+      }))
+      return
+    }
+    if (event.type === 'notice') {
+      set({
+        phoneMicNotice: {
+          kind: event.kind,
+          message: event.message
+        }
+      })
+    }
+  },
+
+  selectPhoneMicAddress: async (address) => {
+    try {
+      set({ error: null })
+      const phoneMicStatus = await window.interviewAssist.selectPhoneMicAddress(address)
+      set({ phoneMicStatus })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  refreshPhoneMicNetworks: async () => {
+    try {
+      set({ error: null })
+      const phoneMicStatus = await window.interviewAssist.refreshPhoneMicNetworks()
+      set({ phoneMicStatus })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  resetPhoneMicToken: async () => {
+    try {
+      set({ error: null })
+      const phoneMicStatus = await window.interviewAssist.resetPhoneMicToken()
+      set({ phoneMicStatus })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
+  },
+
+  disconnectPhoneMicClient: async () => {
+    try {
+      set({ error: null })
+      const phoneMicStatus = await window.interviewAssist.disconnectPhoneMicClient()
+      set({ phoneMicStatus })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    }
   },
 
   updateSettings: async (patch) => {
@@ -413,7 +519,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'settingsChanged') {
+      const prevMicDeviceId = get().settings.micDeviceId
       set({ settings: event.settings })
+      if (prevMicDeviceId !== event.settings.micDeviceId) {
+        const status = get().audioCaptureStatus
+        if (status.active) {
+          void syncMainWindowAudioCapture(status, event.settings.micDeviceId, (audioLevels) =>
+            set({ audioLevels })
+          ).catch((err) => {
+            set({ error: formatErrorMessage(err) })
+          })
+        }
+      }
       return
     }
 
@@ -468,8 +585,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  testLlmConnection: async (override) => {
-    return window.interviewAssist.testLlmConnection(override)
+  testLlmConnection: async (override, target) => {
+    return window.interviewAssist.testLlmConnection(override, target)
   },
 
   testOfflineCli: async (input) => {
@@ -945,6 +1062,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  pickAndInspectDocumentFiles: async (options) => {
+    set({ error: null })
+    try {
+      const paths = await window.interviewAssist.pickDocumentFiles(options)
+      if (paths.length === 0) return []
+      return await Promise.all(
+        paths.map((filePath) => window.interviewAssist.inspectDocumentFile(filePath))
+      )
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+      throw err
+    }
+  },
+
   createResume: async (input) => {
     set({ busy: true, error: null })
     try {
@@ -958,17 +1089,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  importResumeFromDialog: async () => {
-    set({ error: null })
-    const paths = await window.interviewAssist.pickDocumentFiles({
-      title: '导入简历（PDF / Markdown）',
-      multi: false
-    })
-    if (paths.length === 0) return null
-
+  importResumeFile: async (filePath, options) => {
     set({ busy: true, error: null })
     try {
-      const imported = await window.interviewAssist.importResumeFile(paths[0])
+      const imported = await window.interviewAssist.importResumeFile(filePath, options)
       const resumes = await window.interviewAssist.listResumes()
       set({ resumes, busy: false })
       return imported
@@ -1090,19 +1214,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  importKnowledgeDocumentsFromDialog: async (kbId) => {
-    set({ error: null })
-    const paths = await window.interviewAssist.pickDocumentFiles({
-      title: '导入知识文档（PDF / Markdown）',
-      multi: true
-    })
-    if (paths.length === 0) return []
-
+  importKnowledgeDocumentFiles: async (kbId, filePaths, options) => {
+    if (filePaths.length === 0) return []
     set({ busy: true, error: null })
     const imported: KnowledgeDocument[] = []
     try {
-      for (const filePath of paths) {
-        imported.push(await window.interviewAssist.importKnowledgeDocumentFile(kbId, filePath))
+      for (const filePath of filePaths) {
+        imported.push(
+          await window.interviewAssist.importKnowledgeDocumentFile(kbId, filePath, options)
+        )
       }
       await refreshKnowledgeBaseDocs(set, kbId)
       set({ busy: false })

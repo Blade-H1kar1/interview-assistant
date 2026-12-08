@@ -21,6 +21,7 @@ import {
   Send,
   Settings,
   SlidersHorizontal,
+  Smartphone,
   Square,
   Trash2,
   Volume2,
@@ -32,6 +33,8 @@ import {
   isAsrConfigReady,
   isLlmConfigReady,
   isMicTranscriptionRequired,
+  isPhoneMicDeviceId,
+  PHONE_MIC_DEVICE_ID,
   SPEAKER_LABEL,
   type AppSettings,
   type AskQuestionInput,
@@ -49,11 +52,12 @@ import {
   type Speaker,
   type UpdateInterviewSessionInput
 } from '@shared/domain'
-import type {
-  AsrErrorState,
-  AsrReconnectNotice,
-  InterimTranscriptState,
-  StreamingQaState
+import {
+  useAppStore,
+  type AsrErrorState,
+  type AsrReconnectNotice,
+  type InterimTranscriptState,
+  type StreamingQaState
 } from '@renderer/store/use-app-store'
 import {
   runAudioSelfCheck,
@@ -170,6 +174,9 @@ function saveColumnWidths(widths: WorkbenchColumnWidths): void {
   }
 }
 
+const MIC_ERROR_PATTERN =
+  /麦克风|Requested device not found|NotFoundError|NotAllowedError|audioinput/i
+
 function renderSelfCheckBadge(result?: AudioSelfCheckChannelResult): React.JSX.Element | null {
   if (!result) return null
   if (result.status === 'detected') {
@@ -211,6 +218,11 @@ export function SessionWorkbenchView({
   onClearAsrError
 }: SessionWorkbenchViewProps): React.JSX.Element {
   const { session, transcriptSegments, qaRecords } = detail
+  const phoneMicStatus = useAppStore((s) => s.phoneMicStatus)
+  const setPhoneMicDialogOpen = useAppStore((s) => s.setPhoneMicDialogOpen)
+  const isPhoneMicSelected = isPhoneMicDeviceId(settings.micDeviceId)
+  const isPhoneMicStreaming =
+    isPhoneMicSelected && phoneMicStatus.clientStreaming && !phoneMicStatus.clientMuted
   const [prefsOpen, setPrefsOpen] = React.useState(false)
   const [selfCheckOpen, setSelfCheckOpen] = React.useState(false)
   const [selfChecking, setSelfChecking] = React.useState(false)
@@ -1023,6 +1035,21 @@ export function SessionWorkbenchView({
               )}
             </div>
             <div className="flex items-center gap-1.5">
+              <SimpleTooltip label="手机麦克风（扫码连接）">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setPhoneMicDialogOpen(true)}
+                  className="h-6 px-1.5 text-[11px]"
+                >
+                  <Smartphone className="h-3 w-3" />
+                  <span>手机麦</span>
+                  {isPhoneMicStreaming && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-active-text)]" />
+                  )}
+                </Button>
+              </SimpleTooltip>
               {!isCapturingThisSession && (
                 <Popover
                   open={selfCheckOpen}
@@ -1088,8 +1115,12 @@ export function SessionWorkbenchView({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-                            <Mic className="h-3 w-3 text-[var(--text-muted)]" />
-                            <span>麦克风</span>
+                            {isPhoneMicSelected ? (
+                              <Smartphone className="h-3 w-3 text-[var(--text-muted)]" />
+                            ) : (
+                              <Mic className="h-3 w-3 text-[var(--text-muted)]" />
+                            )}
+                            <span>{isPhoneMicSelected ? '手机麦' : '麦克风'}</span>
                           </span>
                           {renderSelfCheckBadge(selfCheckResult?.mic)}
                         </div>
@@ -1132,8 +1163,14 @@ export function SessionWorkbenchView({
               )}
               {showMicLiveBar && (
                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                  <Mic className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">麦克风</span>
+                  {isPhoneMicSelected ? (
+                    <Smartphone className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  ) : (
+                    <Mic className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  )}
+                  <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+                    {isPhoneMicSelected ? '手机麦' : '麦克风'}
+                  </span>
                   <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--bg-surface-hover)]">
                     <div
                       className="h-full rounded-full bg-[var(--status-active-text)] transition-all duration-[120ms]"
@@ -1158,10 +1195,27 @@ export function SessionWorkbenchView({
           {activeAsrError && !activeReconnectNotice && (
             <div
               role="alert"
-              className="flex items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2 text-[11px] text-[var(--danger)]"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2 text-[11px] text-[var(--danger)]"
             >
               <span className="min-w-0 flex-1 truncate">{activeAsrError.message}</span>
               <div className="flex shrink-0 items-center gap-1">
+                {MIC_ERROR_PATTERN.test(activeAsrError.message) && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      if (!isPhoneMicSelected) {
+                        void onUpdateSettings({ micDeviceId: PHONE_MIC_DEVICE_ID })
+                      }
+                      setPhoneMicDialogOpen(true)
+                    }}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    <Smartphone className="h-3 w-3" />
+                    <span>扫码用手机当麦克风</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="secondary"

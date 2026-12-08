@@ -9,7 +9,10 @@ import type {
   DesktopEvent,
   ExportSessionMarkdownInput,
   ExtractHotwordsInput,
+  ImportDocumentOptions,
+  LlmConnectionTarget,
   ManualSpeaker,
+  PhoneMicEvent,
   QaStreamEvent,
   TestOfflineCliInput,
   TranscriptStreamEvent,
@@ -54,8 +57,8 @@ const interviewAssistApi: InterviewAssistApi = {
   getLlmConfig: () => ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_GET),
   updateLlmConfig: (input: UpdateLlmConfigInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.LLM_CONFIG_UPDATE, input),
-  testLlmConnection: (override?: UpdateLlmConfigInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_CONNECTION, override),
+  testLlmConnection: (override?: UpdateLlmConfigInput, target?: LlmConnectionTarget) =>
+    ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_CONNECTION, override, target),
   testOfflineCli: (input: TestOfflineCliInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.LLM_TEST_OFFLINE_CLI, input),
   getAsrConfig: () => ipcRenderer.invoke(IPC_CHANNELS.ASR_CONFIG_GET),
@@ -115,11 +118,13 @@ const interviewAssistApi: InterviewAssistApi = {
   },
   pickDocumentFiles: (options?: { title?: string; multi?: boolean }) =>
     ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_DOCUMENT_FILES, options),
+  inspectDocumentFile: (filePath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.DOCUMENTS_INSPECT_FILE, filePath),
   listResumes: () => ipcRenderer.invoke(IPC_CHANNELS.RESUMES_LIST),
   createResume: (input: CreateResumeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.RESUMES_CREATE, input),
-  importResumeFile: (filePath: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.RESUMES_IMPORT_FILE, filePath),
+  importResumeFile: (filePath: string, options?: ImportDocumentOptions) =>
+    ipcRenderer.invoke(IPC_CHANNELS.RESUMES_IMPORT_FILE, filePath, options),
   updateResume: (id: string, input: UpdateResumeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.RESUMES_UPDATE, id, input),
   deleteResume: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.RESUMES_DELETE, id),
@@ -133,8 +138,11 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_LIST, kbId),
   createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_CREATE, input),
-  importKnowledgeDocumentFile: (kbId: string, filePath: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, kbId, filePath),
+  importKnowledgeDocumentFile: (
+    kbId: string,
+    filePath: string,
+    options?: ImportDocumentOptions
+  ) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, kbId, filePath, options),
   updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
   deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),
@@ -164,6 +172,33 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.on(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_PROGRESS, handler)
     return () => {
       ipcRenderer.removeListener(IPC_CHANNELS.VOICEPRINT_DOWNLOAD_PROGRESS, handler)
+    }
+  },
+  getPhoneMicStatus: () => ipcRenderer.invoke(IPC_CHANNELS.PHONE_MIC_GET_STATUS),
+  selectPhoneMicAddress: (address: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PHONE_MIC_SELECT_ADDRESS, address),
+  refreshPhoneMicNetworks: () => ipcRenderer.invoke(IPC_CHANNELS.PHONE_MIC_REFRESH_NETWORKS),
+  resetPhoneMicToken: () => ipcRenderer.invoke(IPC_CHANNELS.PHONE_MIC_RESET_TOKEN),
+  disconnectPhoneMicClient: () => ipcRenderer.invoke(IPC_CHANNELS.PHONE_MIC_DISCONNECT_CLIENT),
+  setPhoneMicPcmMirror: (enabled: boolean) => {
+    ipcRenderer.send(IPC_CHANNELS.PHONE_MIC_SET_PCM_MIRROR, enabled)
+  },
+  onPhoneMicEvent: (listener: (event: PhoneMicEvent) => void) => {
+    const handler = (_ipcEvent: IpcRendererEvent, payload: PhoneMicEvent): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(IPC_CHANNELS.PHONE_MIC_EVENT, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PHONE_MIC_EVENT, handler)
+    }
+  },
+  onPhoneMicPcm: (listener: (pcmData: Uint8Array) => void) => {
+    const handler = (_ipcEvent: IpcRendererEvent, payload: Uint8Array): void => {
+      listener(payload)
+    }
+    ipcRenderer.on(IPC_CHANNELS.PHONE_MIC_PCM, handler)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.PHONE_MIC_PCM, handler)
     }
   }
 }

@@ -1,5 +1,6 @@
 import { computePcm16RmsLevel } from '@shared/audio-level'
 import {
+  isPhoneMicDeviceId,
   resolveDesiredAudioChannels,
   type AudioChannel,
   type CaptureMode
@@ -231,10 +232,41 @@ export class RendererAudioCaptureController {
   private readonly pipelines = new Map<AudioChannel, ActiveChannelPipeline>()
   private activeMicDeviceId = ''
   private activeMicProcessingDisabled: boolean | null = null
+  private unsubscribePhoneMic: (() => void) | null = null
   private syncQueue: Promise<void> = Promise.resolve()
   private levels: AudioLevels = { system: 0, mic: 0 }
   private lastLevelEmitAt = 0
   private onLevelCallback: ((levels: AudioLevels) => void) | null = null
+
+  private stopPhoneMicLevelSubscription(): void {
+    if (!this.unsubscribePhoneMic) return
+    this.unsubscribePhoneMic()
+    this.unsubscribePhoneMic = null
+  }
+
+  private ensurePhoneMicLevelSubscription(): void {
+    if (this.unsubscribePhoneMic || !window.interviewAssist?.onPhoneMicEvent) {
+      return
+    }
+    this.unsubscribePhoneMic = window.interviewAssist.onPhoneMicEvent((event) => {
+      if (event.type === 'level') {
+        this.levels.mic = event.level
+        this.emitLevels(false)
+      } else if (event.type === 'status') {
+        this.levels.mic =
+          event.status.clientStreaming && !event.status.clientMuted ? event.status.level : 0
+        this.emitLevels(true)
+      }
+    })
+    void window.interviewAssist
+      .getPhoneMicStatus()
+      .then((status) => {
+        if (!this.unsubscribePhoneMic) return
+        this.levels.mic = status.clientStreaming && !status.clientMuted ? status.level : 0
+        this.emitLevels(true)
+      })
+      .catch(() => {})
+  }
 
   sync(
     active: boolean,
@@ -279,6 +311,7 @@ export class RendererAudioCaptureController {
     const desired =
       captureMode === 'dual' ? new Set<AudioChannel>(['system', 'mic']) : requiredChannels
     const disableMicProcessing = false
+    const usePhoneMic = desired.has('mic') && isPhoneMicDeviceId(micDeviceId)
 
     const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array): void => {
       this.levels[channel] = computePcm16RmsLevel(pcmBytes)
@@ -286,19 +319,33 @@ export class RendererAudioCaptureController {
       onPcm(channel, pcmBytes)
     }
 
-    // Restart mic pipeline if selected device or processing mode changed while capturing
-    if (
-      desired.has('mic') &&
-      this.pipelines.has('mic') &&
-      (this.activeMicDeviceId !== micDeviceId ||
-        this.activeMicProcessingDisabled !== disableMicProcessing)
-    ) {
-      const existingMic = this.pipelines.get('mic')!
-      this.pipelines.delete('mic')
-      stopChannelPipeline(existingMic)
-      this.activeMicProcessingDisabled = null
-      this.levels.mic = 0
-      this.emitLevels(true)
+    if (usePhoneMic) {
+      if (this.pipelines.has('mic')) {
+        const existingMic = this.pipelines.get('mic')!
+        this.pipelines.delete('mic')
+        stopChannelPipeline(existingMic)
+        this.activeMicProcessingDisabled = null
+        this.levels.mic = 0
+        this.emitLevels(true)
+      }
+      this.activeMicDeviceId = micDeviceId
+      this.ensurePhoneMicLevelSubscription()
+    } else {
+      this.stopPhoneMicLevelSubscription()
+      // Restart mic pipeline if selected device or processing mode changed while capturing
+      if (
+        desired.has('mic') &&
+        this.pipelines.has('mic') &&
+        (this.activeMicDeviceId !== micDeviceId ||
+          this.activeMicProcessingDisabled !== disableMicProcessing)
+      ) {
+        const existingMic = this.pipelines.get('mic')!
+        this.pipelines.delete('mic')
+        stopChannelPipeline(existingMic)
+        this.activeMicProcessingDisabled = null
+        this.levels.mic = 0
+        this.emitLevels(true)
+      }
     }
 
     for (const [channel, pipeline] of Array.from(this.pipelines.entries())) {
@@ -314,6 +361,9 @@ export class RendererAudioCaptureController {
     }
 
     for (const channel of desired) {
+      if (channel === 'mic' && usePhoneMic) {
+        continue
+      }
       if (!this.pipelines.has(channel)) {
         try {
           const pipeline = await startChannelPipeline(
@@ -338,6 +388,7 @@ export class RendererAudioCaptureController {
   }
 
   stopAll(): void {
+    this.stopPhoneMicLevelSubscription()
     for (const pipeline of this.pipelines.values()) {
       stopChannelPipeline(pipeline)
     }
@@ -363,7 +414,12 @@ export async function runAudioSelfCheck(
 ): Promise<AudioSelfCheckResult> {
   const durationMs = options.durationMs ?? 3000
   const channels: AudioChannel[] = options.captureMode === 'dual' ? ['system', 'mic'] : ['mic']
+  const usePhoneMic = isPhoneMicDeviceId(options.micDeviceId)
   const pipelines: ActiveChannelPipeline[] = []
+  const phoneMicState: { unsubscribe: (() => void) | null; active: boolean } = {
+    unsubscribe: null,
+    active: false
+  }
   const levels: AudioLevels = { system: 0, mic: 0 }
   const peaks: Record<AudioChannel, number> = { system: 0, mic: 0 }
   const errors: Partial<Record<AudioChannel, string>> = {}
@@ -382,6 +438,53 @@ export async function runAudioSelfCheck(
   try {
     await Promise.all(
       channels.map(async (channel) => {
+        if (channel === 'mic' && usePhoneMic) {
+          try {
+            const phoneStatus = await window.interviewAssist?.getPhoneMicStatus()
+            if (!phoneStatus || !phoneStatus.clientConnected || !phoneStatus.clientStreaming) {
+              errors.mic = '手机麦克风未连接或未开始收音，请先扫码并在手机端点击「开始收音」'
+              return
+            }
+            if (options.signal?.aborted) {
+              return
+            }
+            const initialLevel = phoneStatus.clientMuted ? 0 : phoneStatus.level
+            levels.mic = initialLevel
+            if (initialLevel > peaks.mic) {
+              peaks.mic = initialLevel
+            }
+            emitLevels(true)
+            if (window.interviewAssist?.onPhoneMicEvent) {
+              phoneMicState.unsubscribe = window.interviewAssist.onPhoneMicEvent((event) => {
+                if (event.type === 'level') {
+                  levels.mic = event.level
+                  if (event.level > peaks.mic) {
+                    peaks.mic = event.level
+                  }
+                  emitLevels(false)
+                } else if (event.type === 'status') {
+                  const lv =
+                    event.status.clientStreaming && !event.status.clientMuted
+                      ? event.status.level
+                      : 0
+                  levels.mic = lv
+                  if (lv > peaks.mic) {
+                    peaks.mic = lv
+                  }
+                  emitLevels(false)
+                }
+              })
+            }
+            phoneMicState.active = true
+          } catch (err) {
+            errors.mic =
+              err instanceof Error
+                ? err.message
+                : '手机麦克风未连接或未开始收音，请先扫码并在手机端点击「开始收音」'
+          }
+          return
+        }
+
         try {
           const pipeline = await startChannelPipeline(
             channel,
@@ -408,7 +511,7 @@ export async function runAudioSelfCheck(
       })
     )
 
-    if (pipelines.length > 0 && !options.signal?.aborted) {
+    if ((pipelines.length > 0 || phoneMicState.active) && !options.signal?.aborted) {
       await new Promise<void>((resolve) => {
         const timer = window.setTimeout(() => {
           options.signal?.removeEventListener('abort', onAbort)
@@ -430,6 +533,8 @@ export async function runAudioSelfCheck(
       })
     }
   } finally {
+    phoneMicState.unsubscribe?.()
+    phoneMicState.unsubscribe = null
     for (const pipeline of pipelines) {
       stopChannelPipeline(pipeline)
     }
@@ -477,6 +582,22 @@ export async function startMicPcmCapture(
   onPcm: (pcmBytes: Uint8Array) => void,
   micDeviceId = ''
 ): Promise<() => void> {
+  if (isPhoneMicDeviceId(micDeviceId)) {
+    const status = await window.interviewAssist?.getPhoneMicStatus()
+    if (!status || !status.clientConnected || !status.clientStreaming) {
+      throw new Error('手机麦克风未连接或未开始收音，请先在手机端点击「开始收音」')
+    }
+    window.interviewAssist.setPhoneMicPcmMirror(true)
+    const unsubscribe = window.interviewAssist.onPhoneMicPcm(onPcm)
+    let stopped = false
+    return () => {
+      if (stopped) return
+      stopped = true
+      unsubscribe()
+      window.interviewAssist?.setPhoneMicPcmMirror(false)
+    }
+  }
+
   const pipeline = await startChannelPipeline(
     'mic',
     (_channel, pcmBytes) => onPcm(pcmBytes),

@@ -5,6 +5,7 @@ import type {
   ChatCompletionMessageParam
 } from 'openai/resources/chat/completions'
 import type { LlmConnectionTestResult, ReasoningEffort } from '@shared/domain'
+import { isVisionUnsupportedMessage } from '@shared/llm-errors'
 import type {
   LlmChatMessage,
   LlmClientPort,
@@ -61,24 +62,6 @@ function isReasoningParamUnsupportedError(err: unknown): boolean {
 const VISION_UNSUPPORTED_ERROR_MESSAGE =
   '当前配置的模型不支持图片输入，请更换支持视觉的多模态模型（如 GPT-4o、Qwen-VL 等），或继续使用语音与文字提问'
 
-const VISION_UNSUPPORTED_PATTERNS = [
-  /image_url/i,
-  /multimodal/i,
-  /vision/i,
-  /does not support image/i,
-  /not support(?:ed)?.*image/i,
-  /image.*not support/i,
-  /invalid.*content.*type/i,
-  /unknown variant.*image/i,
-  /untagged enum/i,
-  /deserialize.*content/i,
-  /content must be a string/i,
-  /expected.*string.*content/i,
-  /不支持图片/,
-  /不支持多模态/,
-  /不支持视觉/
-]
-
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '')
 }
@@ -87,10 +70,6 @@ function requestContainsImage(messages: LlmChatMessage[]): boolean {
   return messages.some(
     (msg) => Array.isArray(msg.content) && msg.content.some((part) => part.type === 'image_url')
   )
-}
-
-function isVisionUnsupportedMessage(message: string): boolean {
-  return VISION_UNSUPPORTED_PATTERNS.some((pattern) => pattern.test(message))
 }
 
 function flattenMessageText(content: LlmChatMessage['content']): string {
@@ -254,6 +233,7 @@ export class OpenAiLlmClient implements LlmClientPort {
 
   async completeChat(request: LlmCompleteRequest): Promise<string> {
     const client = this.getClient(request)
+    const hasImage = requestContainsImage(request.messages)
     const reasoningParams = buildReasoningParams(
       request.reasoningEffort,
       request.baseUrl,
@@ -266,10 +246,10 @@ export class OpenAiLlmClient implements LlmClientPort {
         try {
           return await this.runCompleteAttempt(client, request, {})
         } catch (retryErr) {
-          throw new Error(formatLlmError(retryErr))
+          throw new Error(formatLlmError(retryErr, hasImage))
         }
       }
-      throw new Error(formatLlmError(err))
+      throw new Error(formatLlmError(err, hasImage))
     }
   }
 

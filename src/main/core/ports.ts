@@ -3,6 +3,7 @@ import type {
   AsrProviderType,
   AudioChannel,
   DashscopeAsrModel,
+  DocumentFileInspection,
   DocumentSourceType,
   FloatingWindowBounds,
   GlobalShortcuts,
@@ -65,8 +66,15 @@ export interface ParsedDocument {
   content: string
 }
 
+export interface RenderedPdfPage {
+  pageNumber: number
+  dataUrl: string
+}
+
 export interface DocumentParserPort {
   parseFile(filePath: string): Promise<ParsedDocument>
+  inspectFile?(filePath: string): Promise<DocumentFileInspection>
+  renderPdfPages?(filePath: string): Promise<RenderedPdfPage[]>
 }
 
 export type LlmMessageContentPart =

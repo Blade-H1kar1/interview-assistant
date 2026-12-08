@@ -36,3 +36,4 @@ win:
   signAndEditExecutable: false
   target:
     - dir
+afterPack: scripts/after-pack.cjs

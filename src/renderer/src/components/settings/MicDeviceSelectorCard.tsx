@@ -1,5 +1,15 @@
 import * as React from 'react'
-import { Activity, Check, ChevronDown, Mic, RefreshCw, Square, Volume2 } from 'lucide-react'
+import {
+  Activity,
+  Check,
+  ChevronDown,
+  Mic,
+  RefreshCw,
+  Smartphone,
+  Square,
+  Volume2
+} from 'lucide-react'
+import { isPhoneMicDeviceId, PHONE_MIC_DEVICE_ID, type PhoneMicStatus } from '@shared/domain'
 import {
   listAudioInputDevices,
   runAudioSelfCheck,
@@ -8,6 +18,7 @@ import {
   type AudioSelfCheckChannelResult,
   type AudioSelfCheckResult
 } from '@renderer/lib/audio-capture'
+import { useAppStore } from '@renderer/store/use-app-store'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -17,6 +28,19 @@ import { SettingsGroup, SettingsPageHeader } from './SettingsGroup'
 interface MicDeviceSelectorCardProps {
   selectedDeviceId: string
   onSelectDevice: (deviceId: string) => Promise<void>
+}
+
+function getPhoneMicLabel(status: PhoneMicStatus): string {
+  if (status.clientStreaming && !status.clientMuted) {
+    return '手机麦克风（收音中）'
+  }
+  if (status.clientMuted) {
+    return '手机麦克风（已静音）'
+  }
+  if (status.clientConnected) {
+    return '手机麦克风（已连接）'
+  }
+  return '手机麦克风（等待扫码）'
 }
 
 function renderChannelStatusBadge(result?: AudioSelfCheckChannelResult): React.JSX.Element | null {
@@ -34,6 +58,8 @@ export function MicDeviceSelectorCard({
   selectedDeviceId,
   onSelectDevice
 }: MicDeviceSelectorCardProps): React.JSX.Element {
+  const phoneMicStatus = useAppStore((s) => s.phoneMicStatus)
+  const setPhoneMicDialogOpen = useAppStore((s) => s.setPhoneMicDialogOpen)
   const [devices, setDevices] = React.useState<AudioInputDeviceOption[]>([])
   const [open, setOpen] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
@@ -99,18 +125,31 @@ export function MicDeviceSelectorCard({
     }
   }, [loadDevices])
 
+  const isPhoneSelected = isPhoneMicDeviceId(selectedDeviceId)
   const selectedDevice = devices.find((d) => d.deviceId === selectedDeviceId)
-  const currentLabel = !selectedDeviceId
-    ? '跟随系统默认麦克风'
-    : selectedDevice
-      ? selectedDevice.label
-      : '已保存设备（当前未连接，自动回退默认）'
+  const currentLabel = isPhoneSelected
+    ? getPhoneMicLabel(phoneMicStatus)
+    : !selectedDeviceId
+      ? '跟随系统默认麦克风'
+      : selectedDevice
+        ? selectedDevice.label
+        : '已保存设备（当前未连接，自动回退默认）'
 
   async function handleSelect(deviceId: string): Promise<void> {
     setOpen(false)
     if (deviceId !== selectedDeviceId) {
       await onSelectDevice(deviceId)
     }
+    if (isPhoneMicDeviceId(deviceId) && !phoneMicStatus.clientStreaming) {
+      setPhoneMicDialogOpen(true)
+    }
+  }
+
+  async function handleUsePhoneMic(): Promise<void> {
+    if (!isPhoneSelected) {
+      await onSelectDevice(PHONE_MIC_DEVICE_ID)
+    }
+    setPhoneMicDialogOpen(true)
   }
 
   function handleOpenChange(nextOpen: boolean): void {
@@ -126,17 +165,38 @@ export function MicDeviceSelectorCard({
         title="麦克风"
         description="选择采集「我」通道或单麦模式使用的输入设备，切换后即时生效"
         action={
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={loading}
-            onClick={() => void loadDevices(true)}
-            title="重新扫描麦克风设备"
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
-            <span>刷新设备</span>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setPhoneMicDialogOpen(true)}
+              title="扫码将手机作为无线麦克风"
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>手机扫码收音</span>
+              {phoneMicStatus.clientStreaming && !phoneMicStatus.clientMuted ? (
+                <Badge tone="active" className="h-4 px-1.5 text-[10px]">
+                  收音中
+                </Badge>
+              ) : phoneMicStatus.clientConnected ? (
+                <Badge tone="accent" className="h-4 px-1.5 text-[10px]">
+                  已连接
+                </Badge>
+              ) : null}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={loading}
+              onClick={() => void loadDevices(true)}
+              title="重新扫描麦克风设备"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+              <span>刷新设备</span>
+            </Button>
+          </div>
         }
       />
 
@@ -149,7 +209,11 @@ export function MicDeviceSelectorCard({
               className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 text-left text-[13px] text-[var(--text-primary)] transition-colors duration-[120ms] hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 cursor-pointer"
             >
               <span className="flex min-w-0 items-center gap-2">
-                <Mic className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                {isPhoneSelected ? (
+                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                )}
                 <span className="truncate">{currentLabel}</span>
               </span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
@@ -191,6 +255,34 @@ export function MicDeviceSelectorCard({
                 </button>
               ))}
 
+              <button
+                type="button"
+                onClick={() => void handleSelect(PHONE_MIC_DEVICE_ID)}
+                className={cn(
+                  'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-[120ms] cursor-pointer',
+                  isPhoneSelected
+                    ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">手机麦克风（扫码连接）</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  {phoneMicStatus.clientStreaming && !phoneMicStatus.clientMuted ? (
+                    <Badge tone="active" className="h-4 px-1.5 text-[10px]">
+                      收音中
+                    </Badge>
+                  ) : phoneMicStatus.clientConnected ? (
+                    <Badge tone="accent" className="h-4 px-1.5 text-[10px]">
+                      已连接
+                    </Badge>
+                  ) : null}
+                  {isPhoneSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                </span>
+              </button>
+
               {devices.length === 0 && (
                 <div className="px-2.5 py-2 text-[11px] text-[var(--text-muted)]">
                   未检测到其他独立麦克风设备，点击「刷新设备」重新扫描
@@ -199,6 +291,24 @@ export function MicDeviceSelectorCard({
             </div>
           </PopoverContent>
         </Popover>
+
+        {devices.length === 0 && !isPhoneSelected && (
+          <div className="mt-2.5 flex items-center justify-between gap-3 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              未检测到本机麦克风，可直接扫码用手机作为无线麦克风
+            </span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleUsePhoneMic()}
+              className="shrink-0"
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>扫码使用手机麦克风</span>
+            </Button>
+          </div>
+        )}
       </SettingsGroup>
 
       {/* Dual-channel Audio Self-Check */}
@@ -238,7 +348,7 @@ export function MicDeviceSelectorCard({
               },
               {
                 key: 'mic',
-                label: '麦克风（我）',
+                label: isPhoneSelected ? '手机麦克风（我）' : '麦克风（我）',
                 level: selfCheckLevels.mic,
                 result: selfCheckResult?.mic
               }

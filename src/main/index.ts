@@ -1,37 +1,44 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, desktopCapturer, ipcMain, nativeImage, session } from 'electron'
-import type {
-  AskQuestionInput,
-  AudioChannel,
-  CreateInterviewSessionInput,
-  CreateKnowledgeBaseInput,
-  CreateKnowledgeDocumentInput,
-  CreateResumeInput,
-  DesktopEvent,
-  ExportSessionMarkdownInput,
-  ExtractHotwordsInput,
-  FloatingWindowBounds,
-  ManualSpeaker,
-  QaStreamEvent,
-  TestOfflineCliInput,
-  TranscriptStreamEvent,
-  UpdateAppSettingsInput,
-  UpdateAsrConfigInput,
-  UpdateInterviewSessionInput,
-  UpdateKnowledgeBaseInput,
-  UpdateKnowledgeDocumentInput,
-  UpdateLlmConfigInput,
-  UpdateResumeInput,
-  VoiceprintDownloadProgress,
-  VoiceprintEnrollOptions,
-  WindowMode
+import {
+  DEFAULT_PHONE_MIC_STATUS,
+  isPhoneMicDeviceId,
+  PHONE_MIC_DEVICE_ID,
+  type AskQuestionInput,
+  type AudioChannel,
+  type CreateInterviewSessionInput,
+  type CreateKnowledgeBaseInput,
+  type CreateKnowledgeDocumentInput,
+  type CreateResumeInput,
+  type DesktopEvent,
+  type ExportSessionMarkdownInput,
+  type ExtractHotwordsInput,
+  type FloatingWindowBounds,
+  type ImportDocumentOptions,
+  type LlmConnectionTarget,
+  type ManualSpeaker,
+  type PhoneMicEvent,
+  type QaStreamEvent,
+  type TestOfflineCliInput,
+  type TranscriptStreamEvent,
+  type UpdateAppSettingsInput,
+  type UpdateAsrConfigInput,
+  type UpdateInterviewSessionInput,
+  type UpdateKnowledgeBaseInput,
+  type UpdateKnowledgeDocumentInput,
+  type UpdateLlmConfigInput,
+  type UpdateResumeInput,
+  type VoiceprintDownloadProgress,
+  type VoiceprintEnrollOptions,
+  type WindowMode
 } from '@shared/domain'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { ElectronDesktopHost } from './adapters/electron-desktop-host'
 import { LocalDocumentParser } from './adapters/local-document-parser'
 import { OfflineCliRunner } from './adapters/offline-cli-runner'
 import { OpenAiLlmClient } from './adapters/openai-llm-client'
+import { PhoneMicServer } from './adapters/phone-mic-server'
 import { RealtimeAsrProvider } from './adapters/realtime-asr-provider'
 import { SherpaOnnxVoiceprintMatcher } from './adapters/sherpa-voiceprint-matcher'
 import { createApplicationCore, type ApplicationCore } from './core/app-core'
@@ -40,6 +47,9 @@ import { decodeBundledSharePayload } from './core/share-config'
 declare const __BUNDLED_SHARE_PAYLOAD__: string | undefined
 
 let core: ApplicationCore | null = null
+let phoneMicServer: PhoneMicServer | null = null
+let pcmMirrorEnabled = false
+let previousMicDeviceId = ''
 let isQuitting = false
 let unsubscribeQaStream: (() => void) | null = null
 let unsubscribeTranscriptStream: (() => void) | null = null
@@ -107,6 +117,22 @@ function broadcastVoiceprintDownloadProgress(progress: VoiceprintDownloadProgres
   }
 }
 
+function broadcastPhoneMicEvent(event: PhoneMicEvent): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.PHONE_MIC_EVENT, event)
+    }
+  }
+}
+
+function broadcastPhoneMicPcm(pcmData: Uint8Array): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.PHONE_MIC_PCM, pcmData)
+    }
+  }
+}
+
 function configureSystemAudioLoopback(): void {
   session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
     desktopCapturer
@@ -150,8 +176,10 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.LLM_CONFIG_UPDATE, (_event, input: UpdateLlmConfigInput) =>
     appCore.updateLlmConfig(input)
   )
-  ipcMain.handle(IPC_CHANNELS.LLM_TEST_CONNECTION, (_event, override?: UpdateLlmConfigInput) =>
-    appCore.testLlmConnection(override)
+  ipcMain.handle(
+    IPC_CHANNELS.LLM_TEST_CONNECTION,
+    (_event, override?: UpdateLlmConfigInput, target?: LlmConnectionTarget) =>
+      appCore.testLlmConnection(override, target)
   )
   ipcMain.handle(IPC_CHANNELS.LLM_TEST_OFFLINE_CLI, (_event, input: TestOfflineCliInput) =>
     appCore.testOfflineCli(input)
@@ -171,6 +199,9 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.on(
     IPC_CHANNELS.AUDIO_PUSH_PCM,
     (_event, channel: AudioChannel, pcmData: Uint8Array) => {
+      if (channel === 'mic' && isPhoneMicDeviceId(appCore.getSettings().micDeviceId)) {
+        return
+      }
       appCore.pushAudioPcm(channel, pcmData)
     }
   )
@@ -219,12 +250,17 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     (_event, options?: { title?: string; multi?: boolean }) =>
       desktopHost.pickDocumentFiles(options)
   )
+  ipcMain.handle(IPC_CHANNELS.DOCUMENTS_INSPECT_FILE, (_event, filePath: string) =>
+    appCore.inspectDocumentFile(filePath)
+  )
   ipcMain.handle(IPC_CHANNELS.RESUMES_LIST, () => appCore.listResumes())
   ipcMain.handle(IPC_CHANNELS.RESUMES_CREATE, (_event, input: CreateResumeInput) =>
     appCore.createResume(input)
   )
-  ipcMain.handle(IPC_CHANNELS.RESUMES_IMPORT_FILE, (_event, filePath: string) =>
-    appCore.importResumeFile(filePath)
+  ipcMain.handle(
+    IPC_CHANNELS.RESUMES_IMPORT_FILE,
+    (_event, filePath: string, options?: ImportDocumentOptions) =>
+      appCore.importResumeFile(filePath, options)
   )
   ipcMain.handle(IPC_CHANNELS.RESUMES_UPDATE, (_event, id: string, input: UpdateResumeInput) =>
     appCore.updateResume(id, input)
@@ -247,7 +283,8 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   )
   ipcMain.handle(
     IPC_CHANNELS.KB_DOCS_IMPORT_FILE,
-    (_event, kbId: string, filePath: string) => appCore.importKnowledgeDocumentFile(kbId, filePath)
+    (_event, kbId: string, filePath: string, options?: ImportDocumentOptions) =>
+      appCore.importKnowledgeDocumentFile(kbId, filePath, options)
   )
   ipcMain.handle(
     IPC_CHANNELS.KB_DOCS_UPDATE,
@@ -293,6 +330,25 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     appCore.downloadVoiceprintModel(broadcastVoiceprintDownloadProgress)
   )
   ipcMain.handle(IPC_CHANNELS.VOICEPRINT_DELETE_MODEL, () => appCore.deleteVoiceprintModel())
+  ipcMain.handle(
+    IPC_CHANNELS.PHONE_MIC_GET_STATUS,
+    () => phoneMicServer?.getStatus() ?? { ...DEFAULT_PHONE_MIC_STATUS }
+  )
+  ipcMain.handle(IPC_CHANNELS.PHONE_MIC_SELECT_ADDRESS, (_event, address: string) =>
+    phoneMicServer ? phoneMicServer.selectAddress(address) : { ...DEFAULT_PHONE_MIC_STATUS }
+  )
+  ipcMain.handle(IPC_CHANNELS.PHONE_MIC_REFRESH_NETWORKS, () =>
+    phoneMicServer ? phoneMicServer.refreshNetworks() : { ...DEFAULT_PHONE_MIC_STATUS }
+  )
+  ipcMain.handle(IPC_CHANNELS.PHONE_MIC_RESET_TOKEN, () =>
+    phoneMicServer ? phoneMicServer.resetToken() : { ...DEFAULT_PHONE_MIC_STATUS }
+  )
+  ipcMain.handle(IPC_CHANNELS.PHONE_MIC_DISCONNECT_CLIENT, () =>
+    phoneMicServer ? phoneMicServer.disconnectClient() : { ...DEFAULT_PHONE_MIC_STATUS }
+  )
+  ipcMain.on(IPC_CHANNELS.PHONE_MIC_SET_PCM_MIRROR, (_event, enabled: boolean) => {
+    pcmMirrorEnabled = Boolean(enabled)
+  })
 }
 
 function createFloatingWindow(options: {
@@ -422,6 +478,56 @@ app.whenReady().then(() => {
     ports: { desktopHost, llmClient, offlineLlmRunner, asrProvider, documentParser, voiceprintMatcher }
   })
 
+  phoneMicServer = new PhoneMicServer({
+    storageDir: app.getPath('userData'),
+    onStatusChange: (status) => {
+      broadcastPhoneMicEvent({ type: 'status', status })
+    },
+    onLevel: (level) => {
+      broadcastPhoneMicEvent({ type: 'level', level })
+    },
+    onPcm: (pcm) => {
+      if (
+        core &&
+        isPhoneMicDeviceId(core.getSettings().micDeviceId) &&
+        core.getAudioCaptureStatus().active
+      ) {
+        core.pushAudioPcm('mic', pcm)
+      }
+      if (pcmMirrorEnabled) {
+        broadcastPhoneMicPcm(pcm)
+      }
+    },
+    onStreamingStarted: () => {
+      if (!core) return
+      const currentMicDeviceId = core.getSettings().micDeviceId
+      if (!isPhoneMicDeviceId(currentMicDeviceId)) {
+        previousMicDeviceId = currentMicDeviceId
+        core.updateSettings({ micDeviceId: PHONE_MIC_DEVICE_ID })
+        broadcastPhoneMicEvent({
+          type: 'notice',
+          kind: 'autoSwitched',
+          message: '手机麦克风已连接，已自动切换为手机收音'
+        })
+      }
+    },
+    onClientDisconnected: () => {
+      if (!core) return
+      if (isPhoneMicDeviceId(core.getSettings().micDeviceId)) {
+        const restoreDeviceId = isPhoneMicDeviceId(previousMicDeviceId) ? '' : previousMicDeviceId
+        core.updateSettings({ micDeviceId: restoreDeviceId })
+        broadcastPhoneMicEvent({
+          type: 'notice',
+          kind: 'disconnectedFallback',
+          message: core.getAudioCaptureStatus().active
+            ? '手机麦克风已断开，已切回本机默认麦克风，请检查收音或重新连接'
+            : '手机麦克风已断开，已切回本机默认麦克风'
+        })
+      }
+    }
+  })
+  void phoneMicServer.start()
+
   registerIpcHandlers(core)
   unsubscribeQaStream = core.onQaStreamEvent(broadcastQaStreamEvent)
   unsubscribeTranscriptStream = core.onTranscriptStreamEvent(broadcastTranscriptStreamEvent)
@@ -443,6 +549,8 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  void phoneMicServer?.stop()
+  phoneMicServer = null
   unsubscribeQaStream?.()
   unsubscribeQaStream = null
   unsubscribeTranscriptStream?.()

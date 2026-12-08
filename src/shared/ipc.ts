@@ -11,18 +11,23 @@ import type {
   CreateResumeInput,
   DesktopEvent,
   DesktopWindowState,
+  DocumentFileInspection,
   ExportSessionMarkdownInput,
   ExportSessionMarkdownResult,
   ExtractHotwordsInput,
   ExtractHotwordsResult,
+  ImportDocumentOptions,
   InterviewSession,
   InterviewSessionDetail,
   KnowledgeBase,
   KnowledgeDocument,
   LlmConfigSummary,
+  LlmConnectionTarget,
   LlmConnectionTestResult,
   ManualSpeaker,
   OfflineCliTestResult,
+  PhoneMicEvent,
+  PhoneMicStatus,
   QaRecord,
   QaStreamEvent,
   Resume,
@@ -83,6 +88,7 @@ export const IPC_CHANNELS = {
   QA_READ_IMAGE_DATA_URL: 'qa:readImageDataUrl',
   QA_STREAM_EVENT: 'qa:streamEvent',
   DIALOG_PICK_DOCUMENT_FILES: 'dialog:pickDocumentFiles',
+  DOCUMENTS_INSPECT_FILE: 'documents:inspectFile',
   RESUMES_LIST: 'resumes:list',
   RESUMES_CREATE: 'resumes:create',
   RESUMES_IMPORT_FILE: 'resumes:importFile',
@@ -109,7 +115,15 @@ export const IPC_CHANNELS = {
   VOICEPRINT_IMPORT_MODEL: 'voiceprint:importModel',
   VOICEPRINT_DOWNLOAD_MODEL: 'voiceprint:downloadModel',
   VOICEPRINT_DELETE_MODEL: 'voiceprint:deleteModel',
-  VOICEPRINT_DOWNLOAD_PROGRESS: 'voiceprint:downloadProgress'
+  VOICEPRINT_DOWNLOAD_PROGRESS: 'voiceprint:downloadProgress',
+  PHONE_MIC_GET_STATUS: 'phoneMic:getStatus',
+  PHONE_MIC_SELECT_ADDRESS: 'phoneMic:selectAddress',
+  PHONE_MIC_REFRESH_NETWORKS: 'phoneMic:refreshNetworks',
+  PHONE_MIC_RESET_TOKEN: 'phoneMic:resetToken',
+  PHONE_MIC_DISCONNECT_CLIENT: 'phoneMic:disconnectClient',
+  PHONE_MIC_SET_PCM_MIRROR: 'phoneMic:setPcmMirror',
+  PHONE_MIC_EVENT: 'phoneMic:event',
+  PHONE_MIC_PCM: 'phoneMic:pcm'
 } as const
 
 export interface InterviewAssistApi {
@@ -124,7 +138,10 @@ export interface InterviewAssistApi {
   onDesktopEvent(listener: (event: DesktopEvent) => void): () => void
   getLlmConfig(): Promise<LlmConfigSummary>
   updateLlmConfig(input: UpdateLlmConfigInput): Promise<LlmConfigSummary>
-  testLlmConnection(override?: UpdateLlmConfigInput): Promise<LlmConnectionTestResult>
+  testLlmConnection(
+    override?: UpdateLlmConfigInput,
+    target?: LlmConnectionTarget
+  ): Promise<LlmConnectionTestResult>
   testOfflineCli(input: TestOfflineCliInput): Promise<OfflineCliTestResult>
   getAsrConfig(): Promise<AsrConfigSummary>
   updateAsrConfig(input: UpdateAsrConfigInput): Promise<AsrConfigSummary>
@@ -155,9 +172,10 @@ export interface InterviewAssistApi {
   readQaImageDataUrl(imagePath: string): Promise<string | null>
   onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void
   pickDocumentFiles(options?: { title?: string; multi?: boolean }): Promise<string[]>
+  inspectDocumentFile(filePath: string): Promise<DocumentFileInspection>
   listResumes(): Promise<Resume[]>
   createResume(input: CreateResumeInput): Promise<Resume>
-  importResumeFile(filePath: string): Promise<Resume>
+  importResumeFile(filePath: string, options?: ImportDocumentOptions): Promise<Resume>
   updateResume(id: string, input: UpdateResumeInput): Promise<Resume>
   deleteResume(id: string): Promise<void>
   listKnowledgeBases(): Promise<KnowledgeBase[]>
@@ -166,7 +184,11 @@ export interface InterviewAssistApi {
   deleteKnowledgeBase(id: string): Promise<void>
   listKnowledgeDocuments(kbId: string): Promise<KnowledgeDocument[]>
   createKnowledgeDocument(input: CreateKnowledgeDocumentInput): Promise<KnowledgeDocument>
-  importKnowledgeDocumentFile(kbId: string, filePath: string): Promise<KnowledgeDocument>
+  importKnowledgeDocumentFile(
+    kbId: string,
+    filePath: string,
+    options?: ImportDocumentOptions
+  ): Promise<KnowledgeDocument>
   updateKnowledgeDocument(id: string, input: UpdateKnowledgeDocumentInput): Promise<KnowledgeDocument>
   deleteKnowledgeDocument(id: string): Promise<void>
   enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument>
@@ -185,4 +207,12 @@ export interface InterviewAssistApi {
   downloadVoiceprintModel(): Promise<VoiceprintProfileSummary>
   deleteVoiceprintModel(): Promise<VoiceprintProfileSummary>
   onVoiceprintDownloadProgress(listener: (progress: VoiceprintDownloadProgress) => void): () => void
+  getPhoneMicStatus(): Promise<PhoneMicStatus>
+  selectPhoneMicAddress(address: string): Promise<PhoneMicStatus>
+  refreshPhoneMicNetworks(): Promise<PhoneMicStatus>
+  resetPhoneMicToken(): Promise<PhoneMicStatus>
+  disconnectPhoneMicClient(): Promise<PhoneMicStatus>
+  setPhoneMicPcmMirror(enabled: boolean): void
+  onPhoneMicEvent(listener: (event: PhoneMicEvent) => void): () => void
+  onPhoneMicPcm(listener: (pcmData: Uint8Array) => void): () => void
 }

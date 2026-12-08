@@ -66,7 +66,25 @@ describe('ApplicationCore — Bundled Share Config Fallback & Override', () => {
         baseUrl: 'https://llm.example.com/v1',
         model: 'gpt-4o-mini',
         hasApiKey: true,
-        apiKeyMask: BUNDLED_SECRET_PLACEHOLDER
+        apiKeyMask: BUNDLED_SECRET_PLACEHOLDER,
+        vision: {
+          baseUrl: '',
+          model: '',
+          hasApiKey: false,
+          apiKeyMask: ''
+        },
+        offline: {
+          baseUrl: '',
+          model: '',
+          hasApiKey: false,
+          apiKeyMask: ''
+        },
+        refine: {
+          baseUrl: '',
+          model: '',
+          hasApiKey: false,
+          apiKeyMask: ''
+        }
       })
       expect(isLlmConfigReady(llmSummary)).toBe(true)
 

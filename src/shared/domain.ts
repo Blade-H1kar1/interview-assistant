@@ -51,6 +51,23 @@ export const KNOWLEDGE_PINNED_HARD_CAP = 8000
 export const DocumentSourceTypeSchema = z.enum(['pdf', 'markdown', 'manual'])
 export type DocumentSourceType = z.infer<typeof DocumentSourceTypeSchema>
 
+export const PdfParseModeSchema = z.enum(['smart', 'local'])
+export type PdfParseMode = z.infer<typeof PdfParseModeSchema>
+
+export type PdfParseEffectiveMethod = 'vision' | 'local-llm' | 'local'
+
+export interface DocumentFileInspection {
+  filePath: string
+  fileName: string
+  sourceType: Exclude<DocumentSourceType, 'manual'>
+  pageCount?: number
+}
+
+export const ImportDocumentOptionsSchema = z.object({
+  pdfParseMode: PdfParseModeSchema.optional()
+})
+export type ImportDocumentOptions = z.infer<typeof ImportDocumentOptionsSchema>
+
 export interface Resume {
   id: string
   title: string
@@ -59,6 +76,7 @@ export interface Resume {
   hotwords: string[]
   createdAt: string
   updatedAt: string
+  importNotice?: string
 }
 
 export const CreateResumeInputSchema = z.object({
@@ -116,6 +134,7 @@ export interface KnowledgeDocument {
   enrichedChunks?: number
   createdAt: string
   updatedAt: string
+  importNotice?: string
 }
 
 export const CreateKnowledgeDocumentInputSchema = z.object({
@@ -458,11 +477,36 @@ export function isMicTranscriptionRequired(
   return settings.transcribeMyVoice || settings.keywordTriggerEnabled
 }
 
+export const LLM_OVERRIDE_ROLES = ['vision', 'offline', 'refine'] as const
+export type LlmOverrideRole = (typeof LLM_OVERRIDE_ROLES)[number]
+export type LlmConnectionTarget = 'primary' | LlmOverrideRole
+
+export interface LlmRoleConfigSummary {
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  apiKeyMask: string
+}
+
+export type LlmVisionConfigSummary = LlmRoleConfigSummary
+
+export const DEFAULT_LLM_ROLE_CONFIG: LlmRoleConfigSummary = {
+  baseUrl: '',
+  model: '',
+  hasApiKey: false,
+  apiKeyMask: ''
+}
+
+export const DEFAULT_LLM_VISION_CONFIG: LlmRoleConfigSummary = DEFAULT_LLM_ROLE_CONFIG
+
 export interface LlmConfigSummary {
   baseUrl: string
   model: string
   hasApiKey: boolean
   apiKeyMask: string
+  vision: LlmRoleConfigSummary
+  offline: LlmRoleConfigSummary
+  refine: LlmRoleConfigSummary
 }
 
 export const DEFAULT_LLM_BASE_URL = 'https://api.openai.com/v1'
@@ -471,7 +515,10 @@ export const DEFAULT_LLM_CONFIG: LlmConfigSummary = {
   baseUrl: DEFAULT_LLM_BASE_URL,
   model: '',
   hasApiKey: false,
-  apiKeyMask: ''
+  apiKeyMask: '',
+  vision: { ...DEFAULT_LLM_ROLE_CONFIG },
+  offline: { ...DEFAULT_LLM_ROLE_CONFIG },
+  refine: { ...DEFAULT_LLM_ROLE_CONFIG }
 }
 
 export function isLocalLlmBaseUrl(baseUrl: string): boolean {
@@ -487,10 +534,23 @@ export function isLlmConfigReady(config: LlmConfigSummary): boolean {
   return Boolean(config.model.trim()) && (config.hasApiKey || isLocalLlmBaseUrl(config.baseUrl))
 }
 
-export const UpdateLlmConfigInputSchema = z.object({
+export const UpdateLlmRoleConfigInputSchema = z.object({
   baseUrl: z.string().optional(),
   model: z.string().optional(),
   apiKey: z.string().optional()
+})
+export type UpdateLlmRoleConfigInput = z.infer<typeof UpdateLlmRoleConfigInputSchema>
+
+export const UpdateLlmVisionConfigInputSchema = UpdateLlmRoleConfigInputSchema
+export type UpdateLlmVisionConfigInput = UpdateLlmRoleConfigInput
+
+export const UpdateLlmConfigInputSchema = z.object({
+  baseUrl: z.string().optional(),
+  model: z.string().optional(),
+  apiKey: z.string().optional(),
+  vision: UpdateLlmRoleConfigInputSchema.optional(),
+  offline: UpdateLlmRoleConfigInputSchema.optional(),
+  refine: UpdateLlmRoleConfigInputSchema.optional()
 })
 
 export type UpdateLlmConfigInput = z.infer<typeof UpdateLlmConfigInputSchema>
@@ -825,3 +885,76 @@ export const UpdateVoiceprintThresholdInputSchema = z.object({
   threshold: z.number().min(MIN_VOICEPRINT_THRESHOLD).max(MAX_VOICEPRINT_THRESHOLD)
 })
 export type UpdateVoiceprintThresholdInput = z.infer<typeof UpdateVoiceprintThresholdInputSchema>
+
+export const PHONE_MIC_DEVICE_ID = '__phone_mic__'
+
+export function isPhoneMicDeviceId(deviceId: string | null | undefined): boolean {
+  return deviceId === PHONE_MIC_DEVICE_ID
+}
+
+export const PHONE_MIC_CANDIDATE_PORTS = [18443, 18444, 18445, 19443, 28443, 28444] as const
+
+export type PhoneMicConnectionState =
+  | 'starting'
+  | 'listening'
+  | 'connected'
+  | 'streaming'
+  | 'muted'
+  | 'error'
+  | 'stopped'
+
+export interface PhoneMicNetworkOption {
+  address: string
+  interfaceName: string
+}
+
+export interface PhoneMicStatus {
+  state: PhoneMicConnectionState
+  port: number | null
+  primaryPort: number
+  portFallbackUsed: boolean
+  selectedAddress: string | null
+  availableAddresses: PhoneMicNetworkOption[]
+  connectUrl: string | null
+  qrCodeDataUrl: string | null
+  clientConnected: boolean
+  clientStreaming: boolean
+  clientMuted: boolean
+  clientLabel: string | null
+  level: number
+  errorMessage: string | null
+}
+
+export const DEFAULT_PHONE_MIC_STATUS: PhoneMicStatus = {
+  state: 'starting',
+  port: null,
+  primaryPort: PHONE_MIC_CANDIDATE_PORTS[0],
+  portFallbackUsed: false,
+  selectedAddress: null,
+  availableAddresses: [],
+  connectUrl: null,
+  qrCodeDataUrl: null,
+  clientConnected: false,
+  clientStreaming: false,
+  clientMuted: false,
+  clientLabel: null,
+  level: 0,
+  errorMessage: null
+}
+
+export type PhoneMicNoticeKind = 'autoSwitched' | 'disconnectedFallback'
+
+export type PhoneMicEvent =
+  | {
+      type: 'status'
+      status: PhoneMicStatus
+    }
+  | {
+      type: 'level'
+      level: number
+    }
+  | {
+      type: 'notice'
+      kind: PhoneMicNoticeKind
+      message: string
+    }

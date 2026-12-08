@@ -1,12 +1,16 @@
 import * as React from 'react'
-import { FileText, FileUp, Plus, Save, Trash2 } from 'lucide-react'
+import { FileText, FileUp, Plus, Save, Trash2, X } from 'lucide-react'
 import type {
   CreateResumeInput,
+  DocumentFileInspection,
   DocumentSourceType,
+  ImportDocumentOptions,
+  PdfParseMode,
   Resume,
   UpdateResumeInput
 } from '@shared/domain'
 import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
+import { PdfImportModeDialog } from '@renderer/components/common/PdfImportModeDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import {
   AlertDialog,
@@ -33,7 +37,11 @@ interface ResumesViewProps {
   resumes: Resume[]
   busy: boolean
   onCreateResume: (input: CreateResumeInput) => Promise<Resume>
-  onImportResume: () => Promise<Resume | null>
+  onPickAndInspectFiles: (options?: {
+    title?: string
+    multi?: boolean
+  }) => Promise<DocumentFileInspection[]>
+  onImportResumeFile: (filePath: string, options?: ImportDocumentOptions) => Promise<Resume>
   onUpdateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
   onDeleteResume: (id: string) => Promise<void>
   onExtractHotwords: (resumeId: string) => Promise<string[]>
@@ -49,7 +57,8 @@ export function ResumesView({
   resumes,
   busy,
   onCreateResume,
-  onImportResume,
+  onPickAndInspectFiles,
+  onImportResumeFile,
   onUpdateResume,
   onDeleteResume,
   onExtractHotwords
@@ -65,6 +74,10 @@ export function ResumesView({
   const [newTitle, setNewTitle] = React.useState('')
   const [newContent, setNewContent] = React.useState('')
   const [deletingResume, setDeletingResume] = React.useState<Resume | null>(null)
+  const [pendingImportFiles, setPendingImportFiles] = React.useState<
+    DocumentFileInspection[] | null
+  >(null)
+  const [importNotice, setImportNotice] = React.useState<string | null>(null)
 
   const selectedResume = resumes.find((item) => item.id === selectedId) ?? resumes[0] ?? null
 
@@ -87,14 +100,45 @@ export function ResumesView({
     selectedResume !== null &&
     (draftTitle.trim() !== selectedResume.title || draftContent.trim() !== selectedResume.content)
 
-  async function handleImport(): Promise<void> {
+  async function executeImportResume(
+    filePath: string,
+    options?: ImportDocumentOptions
+  ): Promise<void> {
     try {
-      const imported = await onImportResume()
-      if (imported) {
-        setSelectedId(imported.id)
-      }
+      const imported = await onImportResumeFile(filePath, options)
+      setSelectedId(imported.id)
+      setImportNotice(imported.importNotice?.trim() || null)
     } catch {
       // Error banner is handled by store
+    }
+  }
+
+  async function handleImport(): Promise<void> {
+    try {
+      const files = await onPickAndInspectFiles({
+        title: '导入简历（PDF / Markdown）',
+        multi: false
+      })
+      if (files.length === 0) return
+
+      if (files.some((file) => file.sourceType === 'pdf')) {
+        setPendingImportFiles(files)
+        return
+      }
+
+      await executeImportResume(files[0].filePath)
+    } catch {
+      // Error banner is handled by store
+    }
+  }
+
+  async function handleConfirmPdfImport(mode: PdfParseMode): Promise<void> {
+    if (!pendingImportFiles || pendingImportFiles.length === 0) return
+    const targetFile = pendingImportFiles[0]
+    try {
+      await executeImportResume(targetFile.filePath, { pdfParseMode: mode })
+    } finally {
+      setPendingImportFiles(null)
     }
   }
 
@@ -156,6 +200,25 @@ export function ResumesView({
           </Button>
         </div>
       </header>
+
+      {importNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-5 py-2 text-xs text-[var(--text-secondary)]"
+        >
+          <span>{importNotice}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="关闭提示"
+            onClick={() => setImportNotice(null)}
+            className="h-6 w-6 shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Left: Linear Row-Style Resume List */}
@@ -394,6 +457,14 @@ export function ResumesView({
           </form>
         </DialogContent>
       </Dialog>
+
+      <PdfImportModeDialog
+        open={Boolean(pendingImportFiles)}
+        files={pendingImportFiles ?? []}
+        busy={busy}
+        onConfirm={(mode) => void handleConfirmPdfImport(mode)}
+        onCancel={() => setPendingImportFiles(null)}
+      />
 
       {/* Delete Resume Confirm */}
       <AlertDialog

@@ -6,6 +6,7 @@ import { KnowledgeBasesView } from '@renderer/components/knowledge/KnowledgeBase
 import { ResumesView } from '@renderer/components/resumes/ResumesView'
 import { SessionListView } from '@renderer/components/sessions/SessionListView'
 import { SessionWorkbenchView } from '@renderer/components/sessions/SessionWorkbenchView'
+import { PhoneMicDialog } from '@renderer/components/settings/PhoneMicDialog'
 import { SettingsView } from '@renderer/components/settings/SettingsView'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 
@@ -30,6 +31,9 @@ export function App(): React.JSX.Element {
     asrConfig,
     voiceprintProfile,
     voiceprintDownloadProgress,
+    phoneMicStatus,
+    phoneMicDialogOpen,
+    phoneMicNotice,
     audioCaptureStatus,
     turnPhase,
     audioLevels,
@@ -48,6 +52,13 @@ export function App(): React.JSX.Element {
     clearError,
     clearAsrError,
     clearShortcutNotice,
+    setPhoneMicDialogOpen,
+    clearPhoneMicNotice,
+    handlePhoneMicEvent,
+    selectPhoneMicAddress,
+    refreshPhoneMicNetworks,
+    resetPhoneMicToken,
+    disconnectPhoneMicClient,
     updateSettings,
     setWindowMode,
     setFloatingClickThrough,
@@ -82,8 +93,9 @@ export function App(): React.JSX.Element {
     deleteTranscriptSegment,
     updateTranscriptSegmentSpeaker,
     handleQaStreamEvent,
+    pickAndInspectDocumentFiles,
     createResume,
-    importResumeFromDialog,
+    importResumeFile,
     updateResume,
     deleteResume,
     createKnowledgeBase,
@@ -91,7 +103,7 @@ export function App(): React.JSX.Element {
     deleteKnowledgeBase,
     loadKnowledgeDocuments,
     createKnowledgeDocument,
-    importKnowledgeDocumentsFromDialog,
+    importKnowledgeDocumentFiles,
     updateKnowledgeDocument,
     toggleDocumentPin,
     deleteKnowledgeDocument,
@@ -123,6 +135,19 @@ export function App(): React.JSX.Element {
     if (!window.interviewAssist) return
     return window.interviewAssist.onVoiceprintDownloadProgress(handleVoiceprintDownloadProgress)
   }, [handleVoiceprintDownloadProgress])
+
+  React.useEffect(() => {
+    if (!window.interviewAssist) return
+    return window.interviewAssist.onPhoneMicEvent(handlePhoneMicEvent)
+  }, [handlePhoneMicEvent])
+
+  React.useEffect(() => {
+    if (phoneMicNotice?.kind !== 'autoSwitched') return
+    const timer = window.setTimeout(() => {
+      clearPhoneMicNotice()
+    }, 5000)
+    return () => window.clearTimeout(timer)
+  }, [phoneMicNotice, clearPhoneMicNotice])
 
   React.useEffect(() => {
     const root = document.documentElement
@@ -282,7 +307,8 @@ export function App(): React.JSX.Element {
           resumes={resumes}
           busy={busy}
           onCreateResume={createResume}
-          onImportResume={importResumeFromDialog}
+          onPickAndInspectFiles={pickAndInspectDocumentFiles}
+          onImportResumeFile={importResumeFile}
           onUpdateResume={updateResume}
           onDeleteResume={deleteResume}
           onExtractHotwords={(resumeId) => extractHotwords('resume', resumeId)}
@@ -301,7 +327,8 @@ export function App(): React.JSX.Element {
           onUpdateKnowledgeBase={updateKnowledgeBase}
           onDeleteKnowledgeBase={deleteKnowledgeBase}
           onCreateDocument={createKnowledgeDocument}
-          onImportDocuments={importKnowledgeDocumentsFromDialog}
+          onPickAndInspectFiles={pickAndInspectDocumentFiles}
+          onImportDocumentFiles={importKnowledgeDocumentFiles}
           onUpdateDocument={updateKnowledgeDocument}
           onToggleDocumentPin={toggleDocumentPin}
           onDeleteDocument={deleteKnowledgeDocument}
@@ -376,10 +403,53 @@ export function App(): React.JSX.Element {
                 </button>
               </div>
             )}
+            {phoneMicNotice && (
+              <div
+                role={phoneMicNotice.kind === 'disconnectedFallback' ? 'alert' : 'status'}
+                className={
+                  phoneMicNotice.kind === 'disconnectedFallback'
+                    ? 'flex items-center justify-between gap-3 border-b border-[var(--danger)]/30 bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]'
+                    : 'flex items-center justify-between gap-3 border-b border-[var(--accent)]/25 bg-[var(--accent-soft)] px-5 py-2 text-xs text-[var(--accent)]'
+                }
+              >
+                <span>{phoneMicNotice.message}</span>
+                <div className="flex shrink-0 items-center gap-3">
+                  {phoneMicNotice.kind === 'disconnectedFallback' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearPhoneMicNotice()
+                        setPhoneMicDialogOpen(true)
+                      }}
+                      className="font-medium underline cursor-pointer"
+                    >
+                      重新连接
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearPhoneMicNotice}
+                    className="font-medium underline cursor-pointer"
+                  >
+                    {phoneMicNotice.kind === 'disconnectedFallback' ? '关闭' : '知道了'}
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="min-h-0 flex-1 overflow-hidden">{renderMainContent()}</div>
           </div>
         </div>
       </div>
+
+      <PhoneMicDialog
+        open={phoneMicDialogOpen}
+        status={phoneMicStatus}
+        onOpenChange={setPhoneMicDialogOpen}
+        onSelectAddress={selectPhoneMicAddress}
+        onRefreshNetworks={refreshPhoneMicNetworks}
+        onResetToken={resetPhoneMicToken}
+        onDisconnectClient={disconnectPhoneMicClient}
+      />
     </TooltipProvider>
   )
 }
