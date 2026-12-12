@@ -9,6 +9,7 @@ import {
 import type { LlmChatMessage, LlmClientPort, LlmResolvedConfig } from './ports'
 import type { VoiceprintScoreResult } from './voiceprint-service'
 
+const MAX_BACKGROUND_TASKS = 8
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 const SPEAKER_CONTEXT_LIMIT = 8
 const POLISH_CONTEXT_LIMIT = 3
@@ -24,13 +25,13 @@ export interface PostProcessTask {
 export interface TranscriptPostProcessorDeps {
   getLlmClient: () => LlmClientPort | undefined
   resolveLlmConfig: () => LlmResolvedConfig
-  getSessionSegments: (sessionId: string) => TranscriptSegment[]
+  getSessionSegments: (sessionId: string, segmentId: string, limit: number) => TranscriptSegment[]
   getSessionHotwords: (sessionId: string) => string[]
   segmentExists: (sessionId: string, segmentId: string) => boolean
   applySegmentUpdate: (
     sessionId: string,
     segmentId: string,
-    patch: { speaker?: Speaker; text?: string }
+    patch: { speaker?: Speaker; text?: string; rawText?: string }
   ) => void
   timeoutMs?: number
 }
@@ -245,7 +246,7 @@ export class TranscriptPostProcessor {
   }
 
   markManualSpeakerOverride(segmentId: string): void {
-    this.manualOverrideIds.add(segmentId)
+    if (this.pendingSpeakerIds.has(segmentId)) this.manualOverrideIds.add(segmentId)
     this.resolveSpeakerPending(segmentId)
   }
 
@@ -263,20 +264,30 @@ export class TranscriptPostProcessor {
       return false
     }
 
+    const controllers = this.sessionControllers.get(task.sessionId) ?? new Set<AbortController>()
+    if (controllers.size >= MAX_BACKGROUND_TASKS) return false
+    const controller = new AbortController()
+    controllers.add(controller)
+    this.sessionControllers.set(task.sessionId, controllers)
     if (task.needsSpeaker) {
       this.pendingSpeakerIds.add(task.segment.id)
     }
 
     const prev = this.sessionQueues.get(task.sessionId) ?? Promise.resolve()
     const next = prev
+      .then(() => {
+        if (!controller.signal.aborted) return this.runTask(client, config, task, controller)
+      })
       .catch(() => {})
-      .then(() => this.runTask(client, config, task))
       .finally(() => {
+        controllers.delete(controller)
+        this.manualOverrideIds.delete(task.segment.id)
         if (task.needsSpeaker) {
           this.resolveSpeakerPending(task.segment.id)
         }
         if (this.sessionQueues.get(task.sessionId) === next) {
           this.sessionQueues.delete(task.sessionId)
+          this.sessionControllers.delete(task.sessionId)
         }
       })
 
@@ -374,7 +385,8 @@ export class TranscriptPostProcessor {
   private async runTask(
     client: LlmClientPort,
     config: LlmResolvedConfig,
-    task: PostProcessTask
+    task: PostProcessTask,
+    controller: AbortController
   ): Promise<void> {
     if (!this.deps.segmentExists(task.sessionId, task.segment.id)) {
       return
@@ -387,7 +399,7 @@ export class TranscriptPostProcessor {
       return
     }
 
-    const segments = this.deps.getSessionSegments(task.sessionId)
+    const segments = this.deps.getSessionSegments(task.sessionId, task.segment.id, SPEAKER_CONTEXT_LIMIT)
     const hotwords = needsPolish ? this.deps.getSessionHotwords(task.sessionId) : []
     const hotwordsHint = formatHotwordsHint(hotwords)
 
@@ -421,14 +433,6 @@ export class TranscriptPostProcessor {
       maxTokens = 360
     }
 
-    const controller = new AbortController()
-    let sessionSet = this.sessionControllers.get(task.sessionId)
-    if (!sessionSet) {
-      sessionSet = new Set()
-      this.sessionControllers.set(task.sessionId, sessionSet)
-    }
-    sessionSet.add(controller)
-
     const timeoutHandle = setTimeout(() => {
       controller.abort()
     }, this.timeoutMs)
@@ -459,10 +463,6 @@ export class TranscriptPostProcessor {
       return
     } finally {
       clearTimeout(timeoutHandle)
-      sessionSet.delete(controller)
-      if (sessionSet.size === 0) {
-        this.sessionControllers.delete(task.sessionId)
-      }
     }
 
     if (controller.signal.aborted) {
@@ -496,7 +496,9 @@ export class TranscriptPostProcessor {
     }
 
     if (patch.speaker !== undefined || patch.text !== undefined) {
-      this.deps.applySegmentUpdate(task.sessionId, task.segment.id, patch)
+      this.deps.applySegmentUpdate(task.sessionId, task.segment.id, {
+        ...patch, ...(patch.text ? { rawText: task.segment.text } : {})
+      })
     }
   }
 }

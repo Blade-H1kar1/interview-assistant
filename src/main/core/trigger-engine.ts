@@ -46,13 +46,14 @@ export interface TriggerEngineDeps {
     activeSpeechMs: number
   } | null
   clock: Clock
-  cooldownMs?: number
 }
 
 export interface InFlightQaInfo {
   sessionId: string
   triggerType: QaTriggerType
   startedAtMs: number
+  questionText: string
+  segmentIds: string[]
 }
 
 interface InterimSnapshot {
@@ -71,10 +72,8 @@ interface ConsumedInterimRef {
   normalizedText: string
 }
 
-const DEFAULT_COOLDOWN_MS = 2500
 const MIN_POST_FINAL_SILENCE_BUFFER_MS = 0
 const CONTINUATION_MERGE_WINDOW_MS = 10_000
-const MIN_CONTINUATION_EFFECTIVE_CHARS = 2
 const CONTEXT_PREFIX_WINDOW_MS = 15_000
 const USER_SPEAKING_IDLE_UNLOCK_MS = 2_500
 const MIC_BARGE_IN_ACTIVE_FRAMES = 3
@@ -196,6 +195,11 @@ const CHINESE_QUESTION_CUES = [
   '谈谈',
   '解释一下',
   '解释下',
+  '举例',
+  '举个例',
+  '举一个例',
+  '换一种',
+  '换个方案',
   '聊聊',
   '能不能',
   '可以不',
@@ -254,6 +258,26 @@ export function hasQuestionFeature(text: string): boolean {
   return ENGLISH_QUESTION_REGEX.test(trimmed)
 }
 
+type SilenceCandidate = 'ignore' | 'context' | 'preamble' | 'complete'
+
+function classifySilenceCandidate(text: string, minChars: number): SilenceCandidate {
+  if (isPureSmallTalk(text)) return 'ignore'
+  const normalized = normalizeForFilter(text)
+  if (hasQuestionFeature(text) && normalized.length >= 2) return 'complete'
+  if (/^(?:我(?:在|们这边|之前|以前|主要|负责|用过|没|做过)|没用过|没做过|没接触过)|^(?:用过|做过|接触过|没有|是的)$/u.test(normalized)) {
+    return 'context'
+  }
+  if (/^(?:假设|假如|比如|现在有)|[，,：:]\s*$|(?:的话|假设|比如说)$/u.test(text)) return 'preamble'
+  if (/^[a-z][a-z0-9]+$|(?:锁|并发|缓存|超卖|事务|索引|队列|协议|排序|算法|架构|优化)$/u.test(normalized)) {
+    return 'complete'
+  }
+  return normalized.length >= minChars ? 'complete' : 'preamble'
+}
+
+function isAdditionalCondition(text: string): boolean {
+  return /^(?:特别是|尤其是|还要|并且|再加上|补充|要求|条件是|限制是|假设|其中|同时)/u.test(text.trim())
+}
+
 function findMatchedTriggerPhrase(
   text: string,
   phrases: string[]
@@ -293,16 +317,17 @@ function scheduleWithClock(clock: Clock, callback: () => void, delayMs: number):
 
 export class TriggerEngine {
   private readonly deps: TriggerEngineDeps
-  private readonly cooldownMs: number
 
   private activeSessionId: string | null = null
   private consumedSegmentIds = new Set<string>()
-  private silenceSkippedSegmentIds = new Set<string>()
-  private deferredContextSegmentIds = new Set<string>()
+  private pending = new Map<string, TranscriptSegment>()
+  private queued: TranscriptSegment[][] = []
+  private manualFallback: TranscriptSegment[] = []
+  private queueTimer: TimerHandle | null = null
+  private recentContext: TranscriptSegment[] = []
   private latestInterims: Partial<Record<AudioChannel, InterimSnapshot>> = {}
   private silenceTimer: TimerHandle | null = null
-  private lastTriggerAtMs: number | null = null
-  private suppressMicKeywordFinalUntilMs: number | null = null
+  private consumedMicInterimStartMs: number | null = null
   private consumedSystemInterimStartMs: number | null = null
   private lastManualConsumedInterim: ConsumedInterimRef | null = null
   private turnPhase: TurnPhase = 'listening'
@@ -313,7 +338,6 @@ export class TriggerEngine {
 
   constructor(deps: TriggerEngineDeps) {
     this.deps = deps
-    this.cooldownMs = deps.cooldownMs ?? DEFAULT_COOLDOWN_MS
   }
 
   getTurnPhase(): TurnPhase {
@@ -345,7 +369,7 @@ export class TriggerEngine {
       this.micActiveStreak += 1
       if (this.micActiveStreak >= MIC_BARGE_IN_ACTIVE_FRAMES) {
         this.systemUnlockStreak = 0
-        this.handleUserStartedSpeaking(this.activeSessionId, captureMode, policy, ts, null)
+        this.handleUserStartedSpeaking(this.activeSessionId, policy, ts, null)
       }
       return
     }
@@ -371,18 +395,18 @@ export class TriggerEngine {
       if (!event.status.active || nextSessionId !== this.activeSessionId) {
         this.clearTransientState()
         this.activeSessionId = nextSessionId
-        // Mark pre-existing historical segments as consumed when starting/resuming capture
-        if (nextSessionId) {
-          for (const seg of this.deps.getSessionSegments(nextSessionId)) {
-            this.consumedSegmentIds.add(seg.id)
-          }
-        }
       }
       return
     }
 
     if (event.type === 'interimCleared') {
+      const hadInterim = Boolean(this.latestInterims[event.channel])
       delete this.latestInterims[event.channel]
+      const policy = this.deps.getPolicy()
+      if (hadInterim && this.pending.size && policy.silenceTriggerEnabled &&
+          this.isSilenceEligibleChannel(this.deps.getCaptureMode(), event.channel)) {
+        this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+      }
       return
     }
 
@@ -397,13 +421,14 @@ export class TriggerEngine {
         this.deps.getCaptureMode() === 'mic' &&
         event.speaker === 'me'
       ) {
-        this.consumedSegmentIds.add(event.segmentId)
-        this.deferredContextSegmentIds.delete(event.segmentId)
-        const nowMs = this.deps.clock.now().getTime()
-        this.userSpeakingLastAtMs = nowMs
-        this.userSpeakingTriggerSegmentId = event.segmentId
-        this.setTurnPhase('user_speaking')
-        this.cancelSilenceTimer()
+        const current = this.pending.has(event.segmentId)
+        this.removeSegment(event.segmentId)
+        if (current && this.pending.size === 0) {
+          this.userSpeakingLastAtMs = this.deps.clock.now().getTime()
+          this.userSpeakingTriggerSegmentId = event.segmentId
+          this.setTurnPhase('user_speaking')
+          this.cancelSilenceTimer()
+        }
         this.deps.onCandidateSegmentCorrectedToMe?.(event.sessionId, event.segmentId)
       }
       return
@@ -429,36 +454,46 @@ export class TriggerEngine {
     }
   }
 
+  onSilencePolicyChanged(): void {
+    this.cancelSilenceTimer()
+    this.queueTimer?.cancel()
+    this.queueTimer = null
+    this.manualFallback = this.currentQuestion()
+    this.pending.clear()
+    this.queued = []
+  }
+
   recordManualTrigger(
     sessionId: string,
-    consumedUpToSegmentId?: string,
+    segmentIds: string[] = [],
     consumedInterim?: { channel: AudioChannel; startMs: number; normalizedText: string }
-  ): void {
-    this.cancelSilenceTimer()
-    this.lastTriggerAtMs = this.deps.clock.now().getTime()
-    this.lastManualConsumedInterim = consumedInterim ?? null
-    this.setTurnPhase('answering')
-
-    const segments = this.deps.getSessionSegments(sessionId)
-    if (consumedUpToSegmentId) {
-      for (const seg of segments) {
-        this.consumedSegmentIds.add(seg.id)
-        this.deferredContextSegmentIds.delete(seg.id)
-        if (seg.id === consumedUpToSegmentId) break
-      }
-      return
+  ): () => void {
+    const selected = this.currentQuestion().filter((s) => segmentIds.includes(s.id))
+    const fresh = segmentIds.filter((id) => !this.consumedSegmentIds.has(id))
+    for (const id of fresh) this.consumedSegmentIds.add(id)
+    if (this.activeSessionId === sessionId) {
+      this.lastManualConsumedInterim = consumedInterim ?? null
+      this.setTurnPhase('answering')
+      for (const id of segmentIds) this.pending.delete(id)
+      this.manualFallback = this.manualFallback.filter((s) => !segmentIds.includes(s.id))
+      this.queued = this.queued.filter((turn) => !turn.some((s) => segmentIds.includes(s.id)))
+      if (!this.pending.size) this.cancelSilenceTimer()
     }
-
-    for (const seg of segments) {
-      this.consumedSegmentIds.add(seg.id)
-      this.deferredContextSegmentIds.delete(seg.id)
+    return () => {
+      for (const id of fresh) this.consumedSegmentIds.delete(id)
+      if (this.activeSessionId !== sessionId || this.currentQuestion().length) return
+      this.lastManualConsumedInterim = null
+      this.manualFallback = selected
     }
   }
 
   removeSegment(segmentId: string): void {
-    this.consumedSegmentIds.delete(segmentId)
-    this.silenceSkippedSegmentIds.delete(segmentId)
-    this.deferredContextSegmentIds.delete(segmentId)
+    this.pending.delete(segmentId)
+    this.manualFallback = this.manualFallback.filter((s) => s.id !== segmentId)
+    this.queued = this.queued
+      .map((turn) => turn.filter((s) => s.id !== segmentId))
+      .filter((turn) => turn.length > 0)
+    this.recentContext = this.recentContext.filter((s) => s.id !== segmentId)
     if (this.userSpeakingTriggerSegmentId === segmentId && this.turnPhase === 'user_speaking') {
       this.userSpeakingTriggerSegmentId = null
       this.setTurnPhase('listening')
@@ -473,18 +508,12 @@ export class TriggerEngine {
     segmentIds: string[]
     consumedInterim?: { channel: AudioChannel; startMs: number; normalizedText: string }
   } | null {
-    const segments = this.deps.getSessionSegments(sessionId)
-    const eligible =
-      captureMode === 'dual'
-        ? segments.filter((s) => s.speaker === 'interviewer')
-        : segments
-
-    const unconsumed = eligible.filter(
-      (s) =>
-        !this.consumedSegmentIds.has(s.id) &&
-        !this.silenceSkippedSegmentIds.has(s.id) &&
-        !this.deferredContextSegmentIds.has(s.id)
-    )
+    const current = this.activeSessionId === sessionId
+    const unconsumed = current
+      ? this.currentQuestion()
+      : this.deps.getSessionSegments(sessionId).filter(
+          (s) => s.speaker !== 'me' && !this.consumedSegmentIds.has(s.id)
+        )
     if (unconsumed.length > 0) {
       return {
         questionText: unconsumed.map((s) => s.text.trim()).filter(Boolean).join(' '),
@@ -492,6 +521,7 @@ export class TriggerEngine {
       }
     }
 
+    if (!current) return null
     const interimChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
     const interim = this.latestInterims[interimChannel]
     if (interim && interim.text.trim()) {
@@ -517,15 +547,18 @@ export class TriggerEngine {
     this.clearTransientState()
     this.activeSessionId = null
     this.consumedSegmentIds.clear()
-    this.silenceSkippedSegmentIds.clear()
-    this.deferredContextSegmentIds.clear()
-    this.lastTriggerAtMs = null
   }
 
   private clearTransientState(): void {
     this.cancelSilenceTimer()
+    this.queueTimer?.cancel()
+    this.queueTimer = null
+    this.pending.clear()
+    this.queued = []
+    this.manualFallback = []
+    this.recentContext = []
     this.latestInterims = {}
-    this.suppressMicKeywordFinalUntilMs = null
+    this.consumedMicInterimStartMs = null
     this.consumedSystemInterimStartMs = null
     this.lastManualConsumedInterim = null
     this.userSpeakingLastAtMs = null
@@ -542,9 +575,9 @@ export class TriggerEngine {
     }
   }
 
-  private isInCooldown(): boolean {
-    if (this.lastTriggerAtMs === null) return false
-    return this.deps.clock.now().getTime() - this.lastTriggerAtMs < this.cooldownMs
+  private currentQuestion(): TranscriptSegment[] {
+    if (this.pending.size) return Array.from(this.pending.values())
+    return this.queued.at(-1) ?? this.manualFallback
   }
 
   private handleInterim(event: Extract<TranscriptStreamEvent, { type: 'interim' }>): void {
@@ -566,6 +599,7 @@ export class TriggerEngine {
     const policy = this.deps.getPolicy()
     const captureMode = this.deps.getCaptureMode()
 
+    if (event.channel === 'mic' && this.consumedMicInterimStartMs === event.startMs) return
     if (policy.keywordTriggerEnabled && event.channel === 'mic') {
       const triggered = this.tryKeywordTrigger({
         sessionId: event.sessionId,
@@ -576,7 +610,7 @@ export class TriggerEngine {
         triggerPhrases: policy.triggerPhrases
       })
       if (triggered) {
-        this.suppressMicKeywordFinalUntilMs = nowMs + this.cooldownMs
+        this.consumedMicInterimStartMs = event.startMs
         return
       }
     }
@@ -599,7 +633,7 @@ export class TriggerEngine {
       // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
       this.cancelSilenceTimer()
     } else if (captureMode === 'dual' && event.channel === 'mic') {
-      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, null)
+      this.handleUserStartedSpeaking(event.sessionId, policy, nowMs, null)
     }
   }
 
@@ -624,17 +658,10 @@ export class TriggerEngine {
     const captureMode = this.deps.getCaptureMode()
     const nowMs = this.deps.clock.now().getTime()
 
-    if (
-      event.channel === 'mic' &&
-      this.suppressMicKeywordFinalUntilMs !== null &&
-      nowMs <= this.suppressMicKeywordFinalUntilMs
-    ) {
-      const match = findMatchedTriggerPhrase(event.segment.text, policy.triggerPhrases)
-      if (match) {
-        this.consumedSegmentIds.add(event.segment.id)
-        this.suppressMicKeywordFinalUntilMs = null
-        return
-      }
+    if (event.channel === 'mic' && this.consumedMicInterimStartMs === event.segment.startMs) {
+      this.consumedMicInterimStartMs = null
+      this.consumedSegmentIds.add(event.segment.id)
+      return
     }
 
     if (
@@ -661,62 +688,59 @@ export class TriggerEngine {
       }
     }
 
-    if (captureMode === 'dual' && event.channel === 'mic') {
-      this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, event.segment.id)
+    if (event.segment.speaker === 'me') {
+      this.handleUserStartedSpeaking(event.sessionId, policy, nowMs, event.segment.id)
       return
     }
+    if (!this.isSilenceEligibleChannel(captureMode, event.channel)) return
 
-    if (
-      policy.silenceTriggerEnabled &&
-      this.isSilenceEligibleChannel(captureMode, event.channel)
-    ) {
-      if (captureMode === 'mic' && event.segment.speaker === 'me') {
-        this.handleUserStartedSpeaking(event.sessionId, captureMode, policy, nowMs, event.segment.id)
-        this.cancelSilenceTimer()
+    const kind = classifySilenceCandidate(event.segment.text, policy.minTriggerCharCount)
+    const previous = Array.from(this.pending.values()).at(-1)
+    if (!previous && kind === 'preamble' && event.segment.speaker === 'unknown' &&
+        /的话[，,]?$/u.test(event.segment.text.trim()) && this.deps.getInFlightQa()) {
+      this.recentContext = [...this.recentContext, event.segment].slice(-2)
+      return
+    }
+    if (kind === 'ignore' || kind === 'context') {
+      this.consumedSegmentIds.add(event.segment.id)
+      if (kind === 'context') this.recentContext = [...this.recentContext, event.segment].slice(-2)
+      if (previous && policy.silenceTriggerEnabled) this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
+      return
+    }
+    if (this.turnPhase === 'user_speaking') {
+      const stillSpeaking =
+        event.segment.speaker === 'unknown' &&
+        this.userSpeakingLastAtMs !== null &&
+        nowMs - this.userSpeakingLastAtMs < USER_SPEAKING_IDLE_UNLOCK_MS
+      if (stillSpeaking && kind === 'preamble') {
+        this.recentContext = [...this.recentContext, event.segment].slice(-2)
         return
       }
-      if (this.turnPhase === 'user_speaking') {
-        const isDualRealSystemFinal =
-          captureMode === 'dual' && !isPureSmallTalk(event.segment.text)
-        const isSingleMicInterviewerFinal =
-          captureMode === 'mic' && event.segment.speaker === 'interviewer'
-        const isSingleMicQuestionPenetration =
-          captureMode === 'mic' &&
-          hasQuestionFeature(event.segment.text) &&
-          !isPureSmallTalk(event.segment.text) &&
-          countEffectiveChars(event.segment.text) >= policy.minTriggerCharCount
-        if (
-          isDualRealSystemFinal ||
-          isSingleMicInterviewerFinal ||
-          isSingleMicQuestionPenetration ||
-          (captureMode === 'mic' &&
-            (this.userSpeakingLastAtMs === null ||
-              nowMs - this.userSpeakingLastAtMs >= USER_SPEAKING_IDLE_UNLOCK_MS))
-        ) {
-          this.setTurnPhase('listening')
-        } else {
-          // Candidate is still speaking in single-mic mode (or interviewer only gave a brief backchannel in dual mode)
-          if (captureMode === 'mic') {
-            this.deferredContextSegmentIds.add(event.segment.id)
-          }
-          return
-        }
-      }
-      const sameUtteranceAsInterim =
-        prevInterim !== undefined &&
-        (prevInterim.startMs === event.segment.startMs ||
-          prevInterim.normalizedText === finalNormalizedText)
-      const elapsedMs = sameUtteranceAsInterim
-        ? Math.max(0, nowMs - prevInterim.lastChangedAtMs)
-        : 0
-      const minBufferMs = Math.min(MIN_POST_FINAL_SILENCE_BUFFER_MS, policy.silenceTimeoutMs)
-      const remainingMs = Math.max(minBufferMs, policy.silenceTimeoutMs - elapsedMs)
-      if (remainingMs <= 0) {
-        this.cancelSilenceTimer()
-        this.handleSilenceTimeout(event.sessionId)
-      } else {
-        this.armSilenceTimer(event.sessionId, remainingMs)
-      }
+      this.setTurnPhase('listening')
+    }
+
+    if (previous && classifySilenceCandidate(previous.text, policy.minTriggerCharCount) === 'complete' &&
+        kind === 'complete' &&
+        !isAdditionalCondition(event.segment.text)) {
+      if (policy.silenceTriggerEnabled) this.tryDispatchSilenceCandidates(event.sessionId)
+      else this.consumePending()
+    }
+    this.manualFallback = []
+    this.pending.set(event.segment.id, event.segment)
+    if (!policy.silenceTriggerEnabled) return
+
+    const sameUtteranceAsInterim =
+      prevInterim !== undefined &&
+      (prevInterim.startMs === event.segment.startMs ||
+        prevInterim.normalizedText === finalNormalizedText)
+    const elapsedMs = sameUtteranceAsInterim ? Math.max(0, nowMs - prevInterim.lastChangedAtMs) : 0
+    const waitMs = policy.silenceTimeoutMs * (kind === 'preamble' ? 2 : 1)
+    const remainingMs = Math.max(MIN_POST_FINAL_SILENCE_BUFFER_MS, waitMs - elapsedMs)
+    if (remainingMs <= 0) {
+      this.cancelSilenceTimer()
+      this.handleSilenceTimeout(event.sessionId)
+    } else {
+      this.armSilenceTimer(event.sessionId, remainingMs)
     }
   }
 
@@ -737,107 +761,55 @@ export class TriggerEngine {
   }): boolean {
     const match = findMatchedTriggerPhrase(params.text, params.triggerPhrases)
     if (!match) return false
-    if (this.isInCooldown()) return false
+    const segments = this.currentQuestion()
+    const parts = segments.map((s) => s.text.trim())
+    if (params.captureMode === 'dual' && !parts.length) {
+      const interim = this.latestInterims.system
+      if (!interim || this.consumedSystemInterimStartMs === interim.startMs) return false
+      this.consumedSystemInterimStartMs = interim.startMs
+      parts.push(interim.text.trim())
+    }
+    if (params.captureMode === 'mic') {
+      const me = params.currentSpeaker === 'me' ||
+        (params.currentSegmentId === null && this.deps.scoreRecentMicSpeech?.()?.decision === 'me')
+      const prefix = stripTriggerPrefix(params.text, match.index)
+      const kind = classifySilenceCandidate(prefix, this.deps.getPolicy().minTriggerCharCount)
+      if (!me && kind !== 'ignore' && kind !== 'context') parts.push(prefix)
+    }
+    const questionText = parts.join(' ').trim()
+    if (!questionText) return false
 
-    const extracted =
-      params.captureMode === 'dual'
-        ? this.extractDualModeKeywordQuestion(params.sessionId, params.currentSegmentId)
-        : this.extractMicModeKeywordQuestion(
-            params.sessionId,
-            params.text,
-            match.index,
-            params.currentSegmentId,
-            params.currentSpeaker
-          )
-    if (!extracted) return false
-
+    if (this.pending.size) this.consumePending()
+    else if (this.queued.length) this.queued.pop()
+    else {
+      for (const segment of this.manualFallback) this.consumedSegmentIds.add(segment.id)
+      this.manualFallback = []
+    }
     this.cancelSilenceTimer()
     this.setTurnPhase('answering')
-    for (const id of extracted.consumedIds) {
-      this.consumedSegmentIds.add(id)
-      this.deferredContextSegmentIds.delete(id)
+    const segmentIds = segments.map((s) => s.id)
+    if (params.currentSegmentId) {
+      this.consumedSegmentIds.add(params.currentSegmentId)
+      segmentIds.push(params.currentSegmentId)
     }
-
     void this.dispatchTrigger({
       sessionId: params.sessionId,
-      questionText: extracted.questionText,
+      questionText,
+      segmentIds,
       triggerType: 'keyword',
       enableSkipGate: false
     })
-
     return true
   }
 
-  private extractDualModeKeywordQuestion(
-    sessionId: string,
-    currentSegmentId: string | null
-  ): { questionText: string; consumedIds: string[] } | null {
-    const segments = this.deps.getSessionSegments(sessionId)
-    const unconsumedInterviewer = segments.filter(
-      (s) =>
-        s.speaker === 'interviewer' &&
-        !this.consumedSegmentIds.has(s.id) &&
-        !this.silenceSkippedSegmentIds.has(s.id) &&
-        !this.deferredContextSegmentIds.has(s.id)
-    )
-    const parts = unconsumedInterviewer.map((s) => s.text.trim()).filter(Boolean)
-    const consumedIds = unconsumedInterviewer.map((s) => s.id)
-    if (currentSegmentId) consumedIds.push(currentSegmentId)
-
-    if (parts.length > 0) {
-      return { questionText: parts.join(' '), consumedIds }
-    }
-
-    const systemInterim = this.latestInterims.system
-    if (!systemInterim || !systemInterim.text.trim()) {
-      return null
-    }
-    this.consumedSystemInterimStartMs = systemInterim.startMs
-    return { questionText: systemInterim.text.trim(), consumedIds }
-  }
-
-  private extractMicModeKeywordQuestion(
-    sessionId: string,
-    currentText: string,
-    matchIndex: number,
-    currentSegmentId: string | null,
-    currentSpeaker: Speaker
-  ): { questionText: string; consumedIds: string[] } | null {
-    const segments = this.deps.getSessionSegments(sessionId)
-    const preceding = segments.filter(
-      (s) =>
-        s.id !== currentSegmentId &&
-        s.speaker !== 'me' &&
-        !this.consumedSegmentIds.has(s.id) &&
-        !this.silenceSkippedSegmentIds.has(s.id) &&
-        !this.deferredContextSegmentIds.has(s.id)
-    )
-    const parts = preceding.map((s) => s.text.trim()).filter(Boolean)
-    const consumedIds = preceding.map((s) => s.id)
-    if (currentSegmentId) consumedIds.push(currentSegmentId)
-
-    const isCurrentUtteranceMe =
-      currentSpeaker === 'me' ||
-      (currentSegmentId === null && this.deps.scoreRecentMicSpeech?.()?.decision === 'me')
-
-    if (!isCurrentUtteranceMe) {
-      const prefix = stripTriggerPrefix(currentText, matchIndex)
-      if (prefix && (parts.length === 0 || !isPureSmallTalk(prefix))) {
-        parts.push(prefix)
-      }
-    }
-
-    const questionText = parts.join(' ').trim()
-    if (!questionText) return null
-    return { questionText, consumedIds }
+  private consumePending(): void {
+    for (const id of this.pending.keys()) this.consumedSegmentIds.add(id)
+    this.pending.clear()
   }
 
   private async dispatchTrigger(request: TriggerQaRequest): Promise<void> {
     try {
-      const triggered = await this.deps.onTrigger(request)
-      if (triggered) {
-        this.lastTriggerAtMs = this.deps.clock.now().getTime()
-      }
+      await this.deps.onTrigger(request)
     } catch {
       // Errors are surfaced via QaStreamEvent by ApplicationCore
     }
@@ -857,7 +829,6 @@ export class TriggerEngine {
 
   private handleUserStartedSpeaking(
     sessionId: string,
-    captureMode: CaptureMode,
     policy: TriggerPolicyConfig,
     nowMs: number,
     triggerSegmentId: string | null
@@ -866,7 +837,7 @@ export class TriggerEngine {
 
     // Accelerate pending finalized interviewer question if candidate starts responding before silence timeout expires
     if (policy.silenceTriggerEnabled && this.turnPhase !== 'user_speaking') {
-      this.tryDispatchSilenceCandidates(sessionId, captureMode, policy)
+      this.tryDispatchSilenceCandidates(sessionId)
     }
 
     // Lock current answer card while candidate is speaking (never abort an in-flight interviewer question)
@@ -877,125 +848,67 @@ export class TriggerEngine {
     this.cancelSilenceTimer()
   }
 
-  private getEligibleUnconsumedCandidates(
-    segments: TranscriptSegment[],
-    captureMode: CaptureMode
-  ): TranscriptSegment[] {
-    return segments.filter((seg) => {
-      if (this.consumedSegmentIds.has(seg.id)) return false
-      if (this.silenceSkippedSegmentIds.has(seg.id)) return false
-      if (this.deferredContextSegmentIds.has(seg.id)) return false
-      if (captureMode === 'dual') {
-        return seg.speaker === 'interviewer'
-      }
-      return seg.speaker !== 'me'
-    })
-  }
-
-  private collectAdjacentContextSegments(
-    segments: TranscriptSegment[],
-    captureMode: CaptureMode,
-    nowMs: number
-  ): string[] {
-    if (this.deferredContextSegmentIds.size === 0) return []
-    const recentContext: string[] = []
-    for (const seg of segments) {
-      if (!this.deferredContextSegmentIds.has(seg.id)) continue
-      if (captureMode === 'dual' && seg.speaker !== 'interviewer') continue
-      if (captureMode === 'mic' && seg.speaker === 'me') continue
-      const createdAtMs = Date.parse(seg.createdAt)
-      if (Number.isFinite(createdAtMs) && nowMs - createdAtMs > CONTEXT_PREFIX_WINDOW_MS) {
-        continue
-      }
-      const trimmed = seg.text.trim()
-      if (trimmed) {
-        recentContext.push(trimmed)
-      }
-    }
-    return recentContext.slice(-2)
-  }
-
   private handleSilenceTimeout(sessionId: string): void {
-    void this.handleSilenceTimeoutAsync(sessionId)
+    if (this.activeSessionId !== sessionId || !this.deps.getPolicy().silenceTriggerEnabled) return
+    const channel = this.deps.getCaptureMode() === 'dual' ? 'system' : 'mic'
+    if (this.latestInterims[channel]?.text.trim()) return
+    this.tryDispatchSilenceCandidates(sessionId)
   }
 
-  private async handleSilenceTimeoutAsync(sessionId: string): Promise<void> {
-    if (this.activeSessionId !== sessionId) return
-    const policy = this.deps.getPolicy()
-    const captureMode = this.deps.getCaptureMode()
-    if (!policy.silenceTriggerEnabled) return
-
-    const eligibleChannel: AudioChannel = captureMode === 'dual' ? 'system' : 'mic'
-    if (this.latestInterims[eligibleChannel]?.text.trim()) {
+  private tryDispatchSilenceCandidates(sessionId: string): void {
+    if (!this.pending.size) return
+    const candidates = Array.from(this.pending.values())
+    this.consumePending()
+    this.cancelSilenceTimer()
+    const inFlight = this.deps.getInFlightQa()
+    const first = candidates[0]
+    if (inFlight && !this.queued.length && inFlight.sessionId === sessionId &&
+        inFlight.triggerType === 'silence' && isAdditionalCondition(first.text) &&
+        this.deps.clock.now().getTime() - inFlight.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS) {
+      this.sendQuestion(sessionId, candidates, inFlight)
       return
     }
-
-    this.tryDispatchSilenceCandidates(sessionId, this.deps.getCaptureMode(), this.deps.getPolicy())
+    this.queued.push(candidates)
+    this.onQaSettled(sessionId)
   }
 
-  private isInterruptibleSilenceContinuation(sessionId: string): boolean {
+  onQaSettled(sessionId: string): void {
+    if (this.activeSessionId !== sessionId || !this.queued.length) return
+    if (!this.deps.getPolicy().silenceTriggerEnabled) {
+      this.queued = []
+      return
+    }
     const inFlight = this.deps.getInFlightQa()
-    if (!inFlight) return false
-    if (inFlight.triggerType !== 'silence') return false
-    if (inFlight.sessionId !== sessionId) return false
-    return this.deps.clock.now().getTime() - inFlight.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS
+    if (inFlight) {
+      if (!this.queueTimer && inFlight.triggerType === 'silence') {
+        this.queueTimer = scheduleWithClock(this.deps.clock, () => {
+          this.queueTimer = null
+          const active = this.deps.getInFlightQa()
+          if (active?.sessionId === sessionId && active.triggerType === 'silence' && this.queued.length &&
+              this.deps.getPolicy().silenceTriggerEnabled) {
+            this.sendQuestion(sessionId, this.queued.shift()!)
+          }
+        }, CONTINUATION_MERGE_WINDOW_MS)
+      }
+      return
+    }
+    this.queueTimer?.cancel()
+    this.queueTimer = null
+    this.sendQuestion(sessionId, this.queued.shift()!)
   }
 
-  private tryDispatchSilenceCandidates(
+  private sendQuestion(
     sessionId: string,
-    captureMode: CaptureMode,
-    policy: TriggerPolicyConfig
-  ): boolean {
-    if (!policy.silenceTriggerEnabled) return false
-
-    const inFlight = this.deps.getInFlightQa()
-    const isContinuation = this.isInterruptibleSilenceContinuation(sessionId)
-    if (inFlight !== null && !isContinuation) return false
-    if (!isContinuation && this.isInCooldown()) return false
-
-    const segments = this.deps.getSessionSegments(sessionId)
-    const candidates = this.getEligibleUnconsumedCandidates(segments, captureMode)
-
-    if (candidates.length === 0) return false
-
-    const questionText = candidates.map((s) => s.text.trim()).filter(Boolean).join(' ')
-    if (isPureSmallTalk(questionText)) {
-      for (const seg of candidates) {
-        this.silenceSkippedSegmentIds.add(seg.id)
-      }
-      return false
-    }
-
-    const effectiveChars = countEffectiveChars(questionText)
-    if (isContinuation) {
-      if (effectiveChars < MIN_CONTINUATION_EFFECTIVE_CHARS) {
-        return false
-      }
-      if (
-        captureMode === 'mic' &&
-        !candidates.some((seg) => seg.speaker === 'interviewer') &&
-        (effectiveChars < policy.minTriggerCharCount || !hasQuestionFeature(questionText))
-      ) {
-        for (const seg of candidates) {
-          this.deferredContextSegmentIds.add(seg.id)
-        }
-        return false
-      }
-    } else {
-      if (effectiveChars < policy.minTriggerCharCount) {
-        return false
-      }
-      if (!hasQuestionFeature(questionText)) {
-        // Retain non-question declarative setup as adjacent context instead of discarding permanently
-        for (const seg of candidates) {
-          this.deferredContextSegmentIds.add(seg.id)
-        }
-        return false
-      }
-    }
-
+    candidates: TranscriptSegment[],
+    continuation?: InFlightQaInfo
+  ): void {
+    const captureMode = this.deps.getCaptureMode()
+    const questionText = [continuation?.questionText, ...candidates.map((s) => s.text.trim())]
+      .filter(Boolean).join(' ')
     const nowMs = this.deps.clock.now().getTime()
-    const contextSegments = this.collectAdjacentContextSegments(segments, captureMode, nowMs)
+    const contextSegments = this.recentContext
+      .filter((s) => nowMs - Date.parse(s.createdAt) <= CONTEXT_PREFIX_WINDOW_MS)
+      .map((s) => s.text)
 
     let voiceprintHint: string | undefined
     if (
@@ -1009,22 +922,15 @@ export class TriggerEngine {
       }
     }
 
-    this.cancelSilenceTimer()
     this.setTurnPhase('answering')
-    for (const seg of candidates) {
-      this.consumedSegmentIds.add(seg.id)
-      this.deferredContextSegmentIds.delete(seg.id)
-    }
-
     void this.dispatchTrigger({
       sessionId,
       questionText,
       triggerType: 'silence',
       enableSkipGate: true,
-      segmentIds: candidates.map((seg) => seg.id),
+      segmentIds: [...(continuation?.segmentIds ?? []), ...candidates.map((seg) => seg.id)],
       ...(contextSegments.length > 0 ? { contextSegments } : {}),
       ...(voiceprintHint ? { voiceprintHint } : {})
     })
-    return true
   }
 }

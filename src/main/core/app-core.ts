@@ -104,7 +104,7 @@ import {
   deleteTranscriptSegmentById,
   openDatabase,
   updateTranscriptSegmentSpeaker,
-  updateTranscriptSegmentText,
+  updateTranscriptDisplay,
   type SqliteDb
 } from './db'
 import {
@@ -147,6 +147,7 @@ import {
   LEGACY_SKIP_GATE_TOKEN,
   maskApiKey,
   SKIP_GATE_TOKEN,
+  MAX_HISTORY_TURNS,
   splitTwoSectionAnswer
 } from './prompt-builder'
 import { BUNDLED_SECRET_PLACEHOLDER, type BundledShareConfig } from './share-config'
@@ -260,7 +261,6 @@ const ASR_DASHSCOPE_SECRET_KEY = 'asr_dashscope_api_key_enc'
 const DEFAULT_SCREENSHOT_QUESTION_TEXT = '请结合截图内容解答这道面试题'
 const DEFAULT_IMAGE_QUESTION_TEXT = '请结合图片内容解答这道面试题'
 const RECENT_TRANSCRIPT_WINDOW_MS = 180_000
-const CONTINUATION_MERGE_WINDOW_MS = 10_000
 const MAX_EXTRACTED_HOTWORDS = 80
 const MAX_HOTWORD_SOURCE_CHARS = 12_000
 const ENRICHMENT_BATCH_SIZE = 16
@@ -326,6 +326,8 @@ interface SessionRow {
 }
 
 interface TranscriptRow {
+  display_text?: string | null
+  display_speaker?: Speaker | null
   id: string
   session_id: string
   speaker: Speaker
@@ -434,8 +436,9 @@ function mapTranscriptRow(row: TranscriptRow): TranscriptSegment {
   return {
     id: row.id,
     sessionId: row.session_id,
-    speaker: row.speaker,
-    text: row.text,
+    speaker: row.display_speaker ?? row.speaker,
+    text: row.display_text ?? row.text,
+    ...(row.display_text ? { rawText: row.text } : {}),
     startMs: row.start_ms,
     endMs: row.end_ms,
     isFinal: row.is_final === 1,
@@ -523,9 +526,9 @@ function isSkipTokenMatch(upperText: string): boolean {
   return upperText.startsWith(SKIP_GATE_TOKEN) || upperText.startsWith(LEGACY_SKIP_GATE_TOKEN)
 }
 
-function isPotentialSkipTokenPrefix(upperText: string, rawLength: number): boolean {
+function isPotentialSkipTokenPrefix(upperText: string): boolean {
   if (upperText.length === 0) {
-    return rawLength < MAX_LEGACY_SKIP_PREFIX_CHARS
+    return true
   }
   // Single-char sentinel `~` matches immediately above; only buffer when starting with `[` for legacy `[SKIP]`
   if (upperText.startsWith('[') && upperText.length < MAX_LEGACY_SKIP_PREFIX_CHARS) {
@@ -564,7 +567,8 @@ function createSkipGateStreamController(params: {
           params.abortController.abort()
           return
         }
-        if (isPotentialSkipTokenPrefix(upper, buffer.length)) {
+        if (isPotentialSkipTokenPrefix(upper)) {
+          if (!upper) buffer = ''
           return
         }
         state = 'passing'
@@ -594,7 +598,8 @@ function createSkipGateStreamController(params: {
         return rawAnswer
       }
 
-      return rawAnswer || streamedResult
+      const result = rawAnswer || streamedResult
+      return result.trim() ? result : null
     }
   }
 }
@@ -742,6 +747,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   let activeQaExecution: ActiveQaExecution | null = null
   let screenshotCaptureInFlight = false
   let activeQaStream: StreamingQaSnapshot | null = null
+  let interruptedAnswer: StreamingQaSnapshot | null = null
   let windowMode: WindowMode = 'main'
   let activeSessionId: string | null = null
   let shortcutErrors: Partial<Record<ShortcutAction, string>> = {}
@@ -767,6 +773,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     } else if (event.type === 'delta') {
       if (activeQaStream && activeQaStream.requestId === event.requestId) {
+        if (event.briefAnswer || event.detailedAnswer) interruptedAnswer = null
         activeQaStream = {
           ...activeQaStream,
           rawAnswer: event.rawAnswer,
@@ -776,8 +783,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     } else if (event.type === 'done' || event.type === 'error' || event.type === 'aborted') {
       if (activeQaStream && activeQaStream.requestId === event.requestId) {
+        if (event.type === 'done') {
+          interruptedAnswer = null
+        } else if (activeQaStream.briefAnswer || activeQaStream.detailedAnswer) {
+          interruptedAnswer = { ...activeQaStream, interrupted: true }
+        }
         activeQaStream = null
       }
+    } else if (event.type === 'skipped' && activeQaStream?.requestId === event.requestId) {
+      activeQaStream = null
     }
 
     for (const listener of qaListeners) {
@@ -1195,7 +1209,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     }
 
-    return normalizeHotwords(merged)
+    const job = [session.position, session.jd].join(' ').toLowerCase()
+    const relevant = (term: string) => Number(job.includes(term.split('|')[0].toLowerCase()))
+    return normalizeHotwords(merged).sort((a, b) => relevant(b) - relevant(a))
   }
 
   function transcriptSegmentExists(sessionId: string, segmentId: string): boolean {
@@ -1208,16 +1224,18 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   const transcriptPostProcessor = new TranscriptPostProcessor({
     getLlmClient: () => llmClient,
     resolveLlmConfig: () => resolveRoleLlmConfig('refine'),
-    getSessionSegments: listTranscriptSegments,
+    getSessionSegments: (sessionId, segmentId, limit) => {
+      const rows = db.prepare(
+        `SELECT * FROM transcript_segments WHERE session_id = ?
+         AND rowid <= (SELECT rowid FROM transcript_segments WHERE id = ?)
+         ORDER BY rowid DESC LIMIT ?`
+      ).all(sessionId, segmentId, limit + 1) as unknown as TranscriptRow[]
+      return rows.reverse().map(mapRawTranscript)
+    },
     getSessionHotwords: resolveSessionHotwords,
     segmentExists: transcriptSegmentExists,
     applySegmentUpdate: (sessionId, segmentId, patch) => {
-      if (patch.speaker !== undefined) {
-        updateTranscriptSegmentSpeaker(db, sessionId, segmentId, patch.speaker)
-      }
-      if (patch.text !== undefined) {
-        updateTranscriptSegmentText(db, sessionId, segmentId, patch.text)
-      }
+      updateTranscriptDisplay(db, sessionId, segmentId, patch)
       asrSessionManager.emitSegmentUpdated(sessionId, segmentId, patch)
     }
   })
@@ -1357,7 +1375,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   function listTranscriptSegments(sessionId: string): TranscriptSegment[] {
     const rows = db
       .prepare(
-        'SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY created_at ASC, start_ms ASC'
+        'SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY rowid'
       )
       .all(sessionId) as unknown as TranscriptRow[]
     return rows.map(mapTranscriptRow)
@@ -1367,14 +1385,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     sessionId: string,
     windowMs = RECENT_TRANSCRIPT_WINDOW_MS
   ): TranscriptSegment[] {
-    const allSegments = listTranscriptSegments(sessionId)
-    if (allSegments.length === 0) return []
-    const nowMs = clock.now().getTime()
-    return allSegments.filter((seg) => {
-      const createdAtMs = Date.parse(seg.createdAt)
-      if (!Number.isFinite(createdAtMs)) return true
-      return nowMs - createdAtMs <= windowMs
-    })
+    const since = new Date(clock.now().getTime() - windowMs).toISOString()
+    const rows = db.prepare(
+      'SELECT * FROM transcript_segments WHERE session_id = ? AND created_at >= ? ORDER BY rowid'
+    ).all(sessionId, since) as unknown as TranscriptRow[]
+    return rows.map(mapRawTranscript)
+  }
+
+  function mapRawTranscript(row: TranscriptRow): TranscriptSegment {
+    return mapTranscriptRow({ ...row, display_text: null, display_speaker: null })
   }
 
   function resequenceQaRecords(sessionId: string): void {
@@ -1751,6 +1770,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     enableSkipGate: boolean
     segmentIds?: string[]
     contextSegments?: string[]
+    consumedInterim?: { channel: AudioChannel; startMs: number; normalizedText: string }
     voiceprintHint?: string
   }): Promise<QaRecord | null> {
     const session = requireSessionById(params.sessionId)
@@ -1768,21 +1788,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       throw new Error('请先在设置中配置大模型的 Model 名称与 API Key')
     }
 
-    const nowMs = clock.now().getTime()
-    const isContinuationMerge =
-      activeQaExecution !== null &&
-      params.triggerType === 'silence' &&
-      activeQaExecution.triggerType === 'silence' &&
-      activeQaExecution.sessionId === session.id &&
-      nowMs - activeQaExecution.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS
-
-    const effectiveQuestionText = isContinuationMerge
-      ? `${activeQaExecution!.questionText} ${params.questionText}`.trim()
-      : params.questionText
-    const effectiveSegmentIds = isContinuationMerge
-      ? Array.from(new Set([...activeQaExecution!.segmentIds, ...(params.segmentIds ?? [])]))
-      : [...(params.segmentIds ?? [])]
-
     if (activeQaExecution !== null) {
       abortActiveQaExecution()
     }
@@ -1790,7 +1795,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const myGeneration = ++qaGeneration
     const abortController = new AbortController()
     const settings = readSettings()
-    const existingRecords = listQaRecords(session.id)
+    const recentRows = db.prepare(
+      'SELECT * FROM qa_records WHERE session_id = ? ORDER BY sequence_no DESC LIMIT ?'
+    ).all(session.id, MAX_HISTORY_TURNS) as unknown as QaRecordRow[]
+    const existingRecords = recentRows.reverse().map(mapQaRecordRow)
     const sequenceNo =
       existingRecords.length > 0
         ? existingRecords[existingRecords.length - 1].sequenceNo + 1
@@ -1816,7 +1824,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const retrievedKnowledge = retrieveKnowledgeContext(
       db,
       session.mountedKbIds,
-      effectiveQuestionText,
+      params.questionText,
       { recentContextTexts }
     )
     sourceBadges.push(...retrievedKnowledge.sourceBadges)
@@ -1826,7 +1834,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       session,
       recentQaRecords: existingRecords,
       settings,
-      questionText: effectiveQuestionText,
+      questionText: params.questionText,
       imageDataUrl: normalizedImageDataUrl,
       resume: linkedResume,
       hotwords: sessionHotwords,
@@ -1870,7 +1878,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         requestId,
         sessionId: session.id,
         sequenceNo,
-        questionText: effectiveQuestionText,
+        questionText: params.questionText,
         triggerType: params.triggerType,
         sourceBadges
       })
@@ -1926,14 +1934,16 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     }
 
+    const waitForBody = params.enableSkipGate || interruptedAnswer?.sessionId === session.id ||
+      params.triggerType === 'keyword'
     const streamController = createSkipGateStreamController({
-      enableSkipGate: params.enableSkipGate,
+      enableSkipGate: waitForBody,
       abortController,
       onStart: emitStart,
       onDelta: emitDelta
     })
 
-    if (params.enableSkipGate) {
+    if (waitForBody) {
       emitQaEvent({
         type: 'checking',
         requestId,
@@ -1941,15 +1951,15 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       })
     }
 
-    const requestStartedAtMs = nowMs
+    const requestStartedAtMs = clock.now().getTime()
     activeQaExecution = {
       generation: myGeneration,
       requestId,
       sessionId: session.id,
       triggerType: params.triggerType,
       abortController,
-      segmentIds: effectiveSegmentIds,
-      questionText: effectiveQuestionText,
+      segmentIds: params.segmentIds ?? [],
+      questionText: params.questionText,
       startedAtMs: requestStartedAtMs
     }
 
@@ -1976,7 +1986,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     }
 
+    const releaseManual = params.triggerType === 'manual' || (params.triggerType === 'text' && params.segmentIds?.length)
+      ? triggerEngine.recordManualTrigger(session.id, params.segmentIds, params.consumedInterim)
+      : undefined
     const finalizeSkipped = (): null => {
+      releaseManual?.()
       appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
       emitQaEvent({
         type: 'skipped',
@@ -2024,6 +2038,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         return finalizeSkipped()
       }
       rawAnswer = finalized
+      const sections = splitTwoSectionAnswer(rawAnswer, settings.answerMode)
+      if (!sections.briefAnswer && !sections.detailedAnswer) return finalizeSkipped()
       appendLlmResponseLog(debugLogFilePath, {
         status: 'done',
         rawAnswer,
@@ -2037,6 +2053,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (streamController.skipped) {
         return finalizeSkipped()
       }
+      releaseManual?.()
       const message = err instanceof Error ? err.message : '大模型请求失败'
       appendLlmResponseLog(debugLogFilePath, {
         status: 'error',
@@ -2054,6 +2071,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       clearDeltaFlushTimer()
       if (activeQaExecution?.generation === myGeneration) {
         activeQaExecution = null
+        queueMicrotask(() => triggerEngine.onQaSettled(session.id))
       }
     }
 
@@ -2083,7 +2101,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       recordId,
       session.id,
       sequenceNo,
-      effectiveQuestionText,
+      params.questionText,
       params.triggerType,
       persistedImagePath,
       finalSections.briefAnswer,
@@ -2099,7 +2117,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       id: recordId,
       sessionId: session.id,
       sequenceNo,
-      questionText: effectiveQuestionText,
+      questionText: params.questionText,
       triggerType: params.triggerType,
       imagePath: persistedImagePath,
       briefAnswer: finalSections.briefAnswer,
@@ -2131,7 +2149,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     },
     getCaptureMode: () => asrSessionManager.getStatus().captureMode,
-    getSessionSegments: listTranscriptSegments,
+    getSessionSegments: (sessionId) => {
+      const rows = db.prepare('SELECT * FROM transcript_segments WHERE session_id = ? ORDER BY rowid')
+        .all(sessionId) as unknown as TranscriptRow[]
+      return rows.map(mapRawTranscript)
+    },
     onTrigger: async (request) => {
       const record = await executeQaRequest({
         sessionId: request.sessionId,
@@ -2149,6 +2171,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         ? {
             sessionId: activeQaExecution.sessionId,
             triggerType: activeQaExecution.triggerType,
+            questionText: activeQaExecution.questionText,
+            segmentIds: activeQaExecution.segmentIds,
             startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
@@ -2162,6 +2186,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         activeQaExecution.segmentIds.includes(segmentId)
       ) {
         abortActiveQaExecution()
+        triggerEngine.onQaSettled(sessionId)
       }
     },
     onTurnPhaseChanged: (sessionId, phase) => {
@@ -2172,7 +2197,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   })
 
   const unsubscribeTriggerEngine = asrSessionManager.onEvent((event) => {
-    triggerEngine.handleTranscriptEvent(event)
+    if (event.type !== 'segmentUpdated') triggerEngine.handleTranscriptEvent(event)
   })
 
   function resolveTargetSessionId(explicitSessionId?: string): string | null {
@@ -2229,20 +2254,14 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     if (!extracted) {
       return null
     }
-    const record = await executeQaRequest({
+    return executeQaRequest({
       sessionId: session.id,
       questionText: extracted.questionText,
+      segmentIds: extracted.segmentIds,
+      consumedInterim: extracted.consumedInterim,
       triggerType: 'manual',
       enableSkipGate: false
     })
-    if (record) {
-      triggerEngine.recordManualTrigger(
-        session.id,
-        extracted.segmentIds[extracted.segmentIds.length - 1],
-        extracted.consumedInterim
-      )
-    }
-    return record
   }
 
   async function performScreenshotQa(
@@ -2468,6 +2487,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
             : currentSettings.triggerPhrases
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
+      if (currentSettings.silenceTriggerEnabled !== nextSettings.silenceTriggerEnabled) {
+        triggerEngine.onSilencePolicyChanged()
+      }
       syncDesktopHost(nextSettings, validatedPatch.floatingBounds !== undefined)
       if (validatedPatch.shortcuts !== undefined) {
         registerShortcuts(nextSettings.shortcuts)
@@ -2494,6 +2516,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     setActiveSession(sessionId: string | null): DesktopWindowState {
       if (sessionId !== null) {
         requireSessionById(sessionId)
+      }
+      const capturing = asrSessionManager.getActiveSessionId()
+      if (capturing && capturing !== sessionId) {
+        transcriptPostProcessor.cancelSession(capturing)
+        void asrSessionManager.stop()
       }
       activeSessionId = sessionId
       const state = buildDesktopWindowState()
@@ -2702,6 +2729,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     async startAudioCapture(sessionId: string): Promise<AudioCaptureStatus> {
       const session = requireSessionById(sessionId)
       const settings = readSettings()
+      const previous = asrSessionManager.getActiveSessionId()
+      if (previous) transcriptPostProcessor.cancelSession(previous)
       captureTargetSessionId = session.id
       try {
         const status = await asrSessionManager.start(
@@ -2858,6 +2887,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     endSession(id: string): InterviewSession {
+      if (activeQaExecution?.sessionId === id) abortActiveQaExecution()
+      if (interruptedAnswer?.sessionId === id) interruptedAnswer = null
       transcriptPostProcessor.cancelSession(id)
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
@@ -2878,6 +2909,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
 
     deleteSession(id: string): void {
       requireSessionById(id)
+      if (activeQaExecution?.sessionId === id) abortActiveQaExecution()
+      if (interruptedAnswer?.sessionId === id) interruptedAnswer = null
       transcriptPostProcessor.cancelSession(id)
       if (asrSessionManager.getActiveSessionId() === id) {
         void asrSessionManager.stop()
@@ -2927,8 +2960,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         (parsed.questionText ?? '').trim() ||
         (hasImage ? DEFAULT_IMAGE_QUESTION_TEXT : '')
       const triggerType: QaTriggerType = parsed.triggerType ?? (hasImage ? 'screenshot' : 'text')
+      const segmentIds = parsed.segmentId ? [parsed.segmentId] : []
       const record = await executeQaRequest({
         sessionId: parsed.sessionId,
+        segmentIds,
         questionText,
         imageDataUrl: parsed.imageDataUrl,
         triggerType,
@@ -2937,9 +2972,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       if (!record) {
         throw new Error('未能生成问答记录')
       }
-      if (triggerType === 'manual' || triggerType === 'text' || triggerType === 'screenshot') {
-        triggerEngine.recordManualTrigger(parsed.sessionId, parsed.segmentId)
-      }
+
       return record
     },
 
@@ -3009,6 +3042,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         throw new Error(`Transcript segment not found: ${parsed.segmentId}`)
       }
       transcriptPostProcessor.markManualSpeakerOverride(parsed.segmentId)
+      triggerEngine.handleTranscriptEvent({ type: 'segmentUpdated', ...parsed })
       asrSessionManager.emitSegmentUpdated(parsed.sessionId, parsed.segmentId, {
         speaker: parsed.speaker
       })
@@ -3022,7 +3056,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     },
 
     getActiveQaStream(): StreamingQaSnapshot | null {
-      return activeQaStream ? { ...activeQaStream, sourceBadges: [...activeQaStream.sourceBadges] } : null
+      const snapshot = activeQaStream?.briefAnswer || activeQaStream?.detailedAnswer
+        ? activeQaStream
+        : interruptedAnswer ?? activeQaStream
+      return snapshot ? { ...snapshot, sourceBadges: [...snapshot.sourceBadges] } : null
     },
 
     onQaStreamEvent(listener: (event: QaStreamEvent) => void): () => void {

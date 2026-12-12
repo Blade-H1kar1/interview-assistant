@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DesktopEvent, QaStreamEvent, TranscriptStreamEvent } from '../../src/shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
@@ -59,6 +59,139 @@ function setupConfiguredCore(options?: {
 }
 
 describe('ApplicationCore — Floating Overlay, Stealth & Global Shortcuts', () => {
+  it.each(['early', 'late', 'error', 'timeout', 'off'])('uses original negation and numbers with %s polish', async (timing) => {
+    const { core, asrProvider, llmClient, clock, desktopHost } = setupConfiguredCore()
+    const original = '没有使用 Redis 时，一万并发怎么处理？'
+    const edited = '使用 Redis 时，十万并发怎么处理？'
+    const session = core.createSession({ title: '原文', captureMode: 'dual' })
+    core.updateSettings({
+      transcriptPolishLevel: timing === 'off' ? 'off' : 'standard',
+      silenceTriggerEnabled: true, silenceTimeoutMs: 600
+    })
+    await core.startAudioCapture(session.id)
+    vi.useFakeTimers()
+    try {
+      let release!: (answer: string) => void
+      llmClient.nextCompleteHandlers.push(async () => {
+        if (timing === 'error') throw new Error('offline')
+        if (timing === 'early') return edited
+        return new Promise(resolve => { release = resolve })
+      })
+      asrProvider.emitTranscript('system', { text: original, startMs: 0, endMs: 1800, isFinal: true })
+      await vi.advanceTimersByTimeAsync(0)
+      clock.advanceMs(600)
+      await vi.advanceTimersByTimeAsync(0)
+      if (timing === 'timeout') {
+        await vi.advanceTimersByTimeAsync(5001)
+        expect(llmClient.completeRequests[0].signal?.aborted).toBe(true)
+      }
+      if (timing === 'late' || timing === 'timeout') release(edited)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(llmClient.completeRequests).toHaveLength(timing === 'off' ? 0 : 1)
+      expect(llmClient.streamRequests).toHaveLength(1)
+      const prompt = JSON.stringify(llmClient.streamRequests[0].messages)
+      expect(prompt).toContain(original)
+      expect(prompt).not.toContain(edited)
+      const detail = core.getSessionDetail(session.id)!
+      expect(detail.qaRecords[0].questionText).toBe(original)
+      const polished = timing === 'early' || timing === 'late'
+      expect(detail.transcriptSegments[0].text).toBe(polished ? edited : original)
+      expect(detail.transcriptSegments[0].rawText).toBe(polished ? original : undefined)
+      await core.exportSessionMarkdown({ sessionId: session.id, includeTranscripts: true })
+      expect(desktopHost.savedMarkdownFiles[0].content).toContain(polished ? edited : original)
+    } finally {
+      vi.useRealTimers()
+      core.close()
+    }
+  })
+
+  it.each(['end', 'switch', 'delete', 'close'])('cancels pending and running polish on %s', async (action) => {
+    const { core, asrProvider, llmClient } = setupConfiguredCore()
+    const session = core.createSession({ title: '精修取消', captureMode: 'dual' })
+    core.updateSettings({ transcriptPolishLevel: 'standard' })
+    core.setActiveSession(session.id)
+    await core.startAudioCapture(session.id)
+    let release!: (result: string) => void
+    llmClient.nextCompleteHandlers.push(() => new Promise(resolve => { release = resolve }))
+    for (const [i, text] of ['没有使用一万', '另一个问题'].entries()) {
+      asrProvider.emitTranscript('system', { text, startMs: i * 1000, endMs: i * 1000 + 900, isFinal: true })
+    }
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const request = llmClient.completeRequests[0]
+    if (action === 'end') {
+      core.endSession(session.id)
+      core.resumeSession(session.id)
+      await core.startAudioCapture(session.id)
+    }
+    if (action === 'switch') core.setActiveSession(core.createSession({ title: '下一场' }).id)
+    if (action === 'delete') core.deleteSession(session.id)
+    if (action === 'close') core.close()
+    release('使用十万')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    try {
+      expect(request.signal?.aborted).toBe(true)
+      expect(llmClient.completeRequests).toHaveLength(1)
+      expect(JSON.stringify(request.messages)).not.toContain('另一个问题')
+      if (action === 'end' || action === 'switch') {
+        expect(core.getSessionDetail(session.id)?.transcriptSegments.map(s => s.text))
+          .toEqual(['没有使用一万', '另一个问题'])
+      }
+    } finally {
+      if (action !== 'close') core.close()
+    }
+  })
+
+  it.each(['mic', 'system'] as const)('keeps distinct answers when %s finishes first', async (first) => {
+    const { core, asrProvider } = setupConfiguredCore()
+    try {
+      core.updateSettings({ transcribeMyVoice: true })
+      const session = core.createSession({ title: '回声', captureMode: 'dual' })
+      await core.startAudioCapture(session.id)
+      const pairs = [
+        ['用过Redis吗', '没用过Redis'],
+        ['并发量是1000吗', '并发量是10000'],
+        ['怎么保证消息顺序', '怎么保证消息顺序']
+      ]
+      for (const [i, [question, answer]] of pairs.entries()) {
+        for (const channel of [first, first === 'mic' ? 'system' : 'mic'] as const) {
+          asrProvider.emitTranscript(channel, {
+            text: channel === 'mic' ? answer : question,
+            startMs: i * 2000, endMs: i * 2000 + 1500, isFinal: true
+          })
+        }
+      }
+      const kept = core.getSessionDetail(session.id)!.transcriptSegments.filter(s => s.speaker === 'me')
+      expect(kept.map(s => s.text)).toEqual(['没用过Redis', '并发量是10000'])
+    } finally {
+      core.close()
+    }
+  })
+
+  it.each([['        ', '~'], ['\n\n      '], ['   ', '   ', '[SK', 'IP]']])(
+    'keeps a silent result invisible even after whitespace %j',
+    async (...chunks) => {
+      const { core, asrProvider, llmClient, clock } = setupConfiguredCore()
+      try {
+        const session = core.createSession({ title: '空流', captureMode: 'dual' })
+        core.updateSettings({ silenceTriggerEnabled: true, silenceTimeoutMs: 600 })
+        core.setActiveSession(session.id)
+        await core.startAudioCapture(session.id)
+        const events: string[] = []
+        core.onQaStreamEvent((event) => events.push(event.type))
+        llmClient.nextChunks = chunks
+        asrProvider.emitTranscript('system', {
+          text: '消息队列怎么保证消息不丢失？', startMs: 100, endMs: 2000, isFinal: true
+        })
+        clock.advanceMs(5000)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        expect(events).toEqual(['checking', 'skipped'])
+        expect(core.getSessionDetail(session.id)?.qaRecords).toEqual([])
+      } finally {
+        core.close()
+      }
+    }
+  )
+
   it('switches seamlessly between main and floating mode without interrupting audio capture or in-flight LLM streaming', async () => {
     const { core, desktopHost, asrProvider, llmClient } = setupConfiguredCore()
 

@@ -307,6 +307,7 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     })
     const session = core.createSession({
       title: '基础架构面',
+      jd: '熟悉 Kafka 和 Redis',
       resumeId: resume.id,
       mountedKbIds: [kb.id],
       hotwords: ['TiDB', 'GRPC']
@@ -315,11 +316,11 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
     await core.startAudioCapture(session.id)
     expect(asrProvider.openedStreams).toHaveLength(1)
     expect(asrProvider.openedStreams[0].config.hotwords).toEqual([
-      'Kubernetes',
       'Redis',
+      'Kafka',
+      'Kubernetes',
       'TiDB',
       'GRPC',
-      'Kafka',
       'ClickHouse'
     ])
 

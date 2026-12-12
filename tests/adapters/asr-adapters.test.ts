@@ -26,6 +26,17 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
     }
   })
 
+  it('limits inline vocabulary to provider-supported terms', () => {
+    const many = Array.from({ length: 140 }, (_, i) => 'word' + i)
+    const terms = formatTencentHotwordList(['a b', 'Redis|7', 'redis', 'x|12', '中'.repeat(11), ...many])
+    expect(terms.split(',')).toEqual(['Redis|7', ...many.slice(0, 127).map(t => t + '|10')])
+    const params = { taskId: 'a', hotwords: ['Redis|9', 'Kafka', ...many] }
+    const input = buildDashscopeRunTaskFrame({ ...params, model: 'fun-asr-realtime' }).payload.input
+    expect(JSON.stringify(input)).toContain('Redis、Kafka')
+    expect(JSON.stringify(input)).not.toContain('word139')
+    expect(buildDashscopeRunTaskFrame({ ...params, model: 'paraformer-realtime-v2' }).payload.input).toEqual({})
+  })
+
   it('builds deterministic HMAC-SHA1 signed URL with sorted query parameters and hotword_list', () => {
     const hotwordList = formatTencentHotwordList(['React', 'TypeScript|8', '  ', 'Electron'])
     expect(hotwordList).toBe('React|10,TypeScript|8,Electron|10')

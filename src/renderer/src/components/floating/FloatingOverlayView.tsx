@@ -31,7 +31,7 @@ import {
   type Speaker,
   type TurnPhase
 } from '@shared/domain'
-import type { InterimTranscriptState, StreamingQaState } from '@renderer/store/use-app-store'
+import { selectQaDisplay, type InterimTranscriptState, type StreamingQaState } from '@renderer/store/use-app-store'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -224,7 +224,7 @@ export function FloatingOverlayView({
   onUpdateSettings
 }: FloatingOverlayViewProps): React.JSX.Element {
   const session = detail?.session ?? null
-  const qaRecords = detail?.qaRecords ?? []
+  const { qaRecords, activeStreaming } = selectQaDisplay(detail, streamingQa)
   const transcriptSegments = detail?.transcriptSegments ?? []
   const [selectedIndex, setSelectedIndex] = React.useState(Math.max(0, qaRecords.length - 1))
   const [togglingCapture, setTogglingCapture] = React.useState(false)
@@ -237,8 +237,6 @@ export function FloatingOverlayView({
   const emptyContentRef = React.useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = React.useRef(true)
 
-  const activeStreaming =
-    streamingQa && session && streamingQa.sessionId === session.id ? streamingQa : null
   const isCheckingQa = Boolean(session && qaCheckingSessionId === session.id && !activeStreaming)
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
@@ -284,7 +282,7 @@ export function FloatingOverlayView({
   const qaRecordsCountRef = React.useRef(qaRecords.length)
   qaRecordsCountRef.current = qaRecords.length
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setSelectedIndex(Math.max(0, qaRecords.length - 1))
   }, [session?.id, qaRecords.length])
 

@@ -24,6 +24,26 @@ import {
   type VoiceprintScoreResult
 } from './voiceprint-service'
 
+const PCM_BYTES_PER_MS = 32
+const MAX_BACKLOG_MS = 2_000
+
+interface AudioBacklog {
+  data: Buffer
+  since: number
+  timer?: TimerHandle
+}
+
+interface StreamTime {
+  origin: number
+  sentMs: number
+  silence: { start: number; duration: number }[]
+}
+
+function audioTime(stream: StreamTime, ms: number): number {
+  return ms - stream.silence.reduce((total, gap) =>
+    total + Math.min(gap.duration, Math.max(0, ms - gap.start)), 0)
+}
+
 const TAIL_ROUNDING_TOLERANCE_MS = 250
 const SYSTEM_SPEECH_ACTIVE_RMS = 0.008
 const MIC_SPEECH_ACTIVE_RMS = 0.012
@@ -88,8 +108,10 @@ export class AsrSessionManager {
   private transcribeMyVoice = false
   private active = false
   private nextStreamToken = 0
+  private readonly recentFinals = new Set<string>()
+  private readonly streamTimes = new Map<AudioChannel, StreamTime>()
+  private readonly backlogs = new Map<AudioChannel, AudioBacklog>()
   private micStreamBaseMs = 0
-  private micKeepaliveOffsetMs = 0
 
   constructor(deps: AsrSessionManagerDeps) {
     this.deps = deps
@@ -136,7 +158,6 @@ export class AsrSessionManager {
     this.echoGate.reset()
     this.echoDedup.clear()
     this.micStreamBaseMs = 0
-    this.micKeepaliveOffsetMs = 0
 
     const desiredChannels = resolveDesiredAudioChannels(captureMode, transcribeMyVoice)
     try {
@@ -169,6 +190,8 @@ export class AsrSessionManager {
     if (modeChanged) {
       this.echoGate.reset()
       this.echoDedup.clear()
+      for (const queue of this.backlogs.values()) queue.timer?.cancel()
+      this.backlogs.clear()
     }
     const desired = new Set(resolveDesiredAudioChannels(captureMode, transcribeMyVoice))
 
@@ -193,7 +216,6 @@ export class AsrSessionManager {
         if (channel === 'mic') {
           this.micRingBuffer.clear()
           this.micStreamBaseMs = 0
-          this.micKeepaliveOffsetMs = 0
         }
         try {
           await this.openChannel(provider, config, channel)
@@ -212,7 +234,11 @@ export class AsrSessionManager {
   async stop(): Promise<AudioCaptureStatus> {
     this.cancelAllReconnects()
     this.clearAllInterimStaleTimers()
+    this.streamTimes.clear()
+    for (const queue of this.backlogs.values()) queue.timer?.cancel()
+    this.backlogs.clear()
     this.channelTokens.clear()
+    this.recentFinals.clear()
     const streams = Array.from(this.activeStreams.values())
     this.activeStreams.clear()
 
@@ -221,12 +247,10 @@ export class AsrSessionManager {
     this.echoGate.reset()
     this.echoDedup.clear()
     this.micStreamBaseMs = 0
-    this.micKeepaliveOffsetMs = 0
-
-    await Promise.all(streams.map((stream) => stream.stop().catch(() => {})))
 
     const status = this.getStatus()
     this.emit({ type: 'status', status })
+    await Promise.all(streams.map((stream) => stream.stop().catch(() => {})))
     return status
   }
 
@@ -263,9 +287,54 @@ export class AsrSessionManager {
     }
 
     const stream = this.activeStreams.get(channel)
-    if (stream) {
-      stream.sendPcm(outgoingChunk)
+    if (this.backlogs.has(channel) || this.reconnectingChannels.has(channel)) {
+      this.bufferUnsent(channel, outgoingChunk, nowMs)
+    } else if (stream) {
+      this.sendAudio(channel, stream, outgoingChunk)
     }
+  }
+
+  private sendAudio(channel: AudioChannel, stream: AsrStreamSession, chunk: Buffer): void {
+    stream.sendPcm(chunk)
+    const time = this.streamTimes.get(channel)
+    if (time) time.sentMs += chunk.length / PCM_BYTES_PER_MS
+  }
+
+  private bufferUnsent(channel: AudioChannel, chunk: Buffer, now: number): void {
+    const queue = this.backlogs.get(channel) ?? { data: Buffer.alloc(0), since: now }
+    if (queue.data.length + chunk.length > MAX_BACKLOG_MS * PCM_BYTES_PER_MS) {
+      this.dropBacklog(channel)
+      return
+    }
+    queue.data = Buffer.concat([queue.data, chunk])
+    this.backlogs.set(channel, queue)
+  }
+
+  private dropBacklog(channel: AudioChannel): void {
+    this.backlogs.get(channel)?.timer?.cancel()
+    this.backlogs.delete(channel)
+    if (this.activeStreams.has(channel)) {
+      // Audio omitted mid-stream makes subsequent cross-channel time comparisons unreliable.
+      const time = this.streamTimes.get(channel)
+      if (time) time.origin = NaN
+      if (channel === 'mic') this.micStreamBaseMs = NaN
+    }
+    this.emit({ type: 'error', sessionId: this.activeSessionId, channel,
+      message: '断线期间部分语音未能恢复，转写可能有缺口' })
+  }
+
+  private replayAudio(channel: AudioChannel, frameMs: number): void {
+    const queue = this.backlogs.get(channel)
+    const stream = this.activeStreams.get(channel)
+    if (!queue || !stream) return
+    if (!queue.data.length) {
+      this.backlogs.delete(channel)
+      return
+    }
+    const frame = queue.data.subarray(0, frameMs * PCM_BYTES_PER_MS)
+    queue.data = queue.data.subarray(frame.length)
+    this.sendAudio(channel, stream, frame)
+    queue.timer = this.scheduleTimer(() => this.replayAudio(channel, frameMs), frame.length / PCM_BYTES_PER_MS)
   }
 
   sliceMicPcmBuffer(startMs: number, endMs: number): Buffer {
@@ -291,7 +360,7 @@ export class AsrSessionManager {
   emitSegmentUpdated(
     sessionId: string,
     segmentId: string,
-    patch: { speaker?: Speaker; text?: string }
+    patch: { speaker?: Speaker; text?: string; rawText?: string }
   ): void {
     if (patch.speaker === undefined && patch.text === undefined) return
     this.emit({
@@ -299,7 +368,7 @@ export class AsrSessionManager {
       sessionId,
       segmentId,
       ...(patch.speaker !== undefined ? { speaker: patch.speaker } : {}),
-      ...(patch.text !== undefined ? { text: patch.text } : {})
+      ...(patch.text !== undefined ? { text: patch.text, rawText: patch.rawText } : {})
     })
   }
 
@@ -328,6 +397,8 @@ export class AsrSessionManager {
       this.reconnectTimers.delete(channel)
     }
     this.reconnectingChannels.delete(channel)
+    this.backlogs.get(channel)?.timer?.cancel()
+    this.backlogs.delete(channel)
   }
 
   private cancelAllReconnects(): void {
@@ -378,10 +449,14 @@ export class AsrSessionManager {
     const token = ++this.nextStreamToken
     this.channelTokens.set(channel, token)
 
+    const time: StreamTime = { origin: this.deps.clock.now().getTime(), sentMs: 0, silence: [] }
+    this.streamTimes.set(channel, time)
     const stream = await provider.openStream(config, channel, {
       onTranscript: (ev) => {
         if (!this.active || this.channelTokens.get(channel) !== token) return
-        this.handleTranscript(channel, ev)
+        this.handleTranscript(channel, {
+          ...ev, startMs: audioTime(time, ev.startMs), endMs: audioTime(time, ev.endMs)
+        })
       },
       onError: (message) => {
         if (!this.active || this.channelTokens.get(channel) !== token) return
@@ -397,9 +472,11 @@ export class AsrSessionManager {
       },
       onKeepaliveSent: (durationMs) => {
         if (!this.active || this.channelTokens.get(channel) !== token) return
-        if (channel === 'mic' && durationMs > 0) {
-          this.micKeepaliveOffsetMs += durationMs
-        }
+        if (durationMs <= 0) return
+        const last = time.silence.at(-1)
+        if (last && last.start + last.duration === time.sentMs) last.duration += durationMs
+        else time.silence.push({ start: time.sentMs, duration: durationMs })
+        time.sentMs += durationMs
       }
     })
 
@@ -408,12 +485,17 @@ export class AsrSessionManager {
       return false
     }
 
+    const backlog = this.backlogs.get(channel)
+    const now = this.deps.clock.now().getTime()
+    if (backlog && now - backlog.since > MAX_BACKLOG_MS) this.dropBacklog(channel)
+    const bufferedMs = (this.backlogs.get(channel)?.data.length ?? 0) / PCM_BYTES_PER_MS
+    time.origin = now - bufferedMs
     if (channel === 'mic') {
-      this.micStreamBaseMs = this.micRingBuffer.getTotalDurationMs()
-      this.micKeepaliveOffsetMs = 0
+      this.micStreamBaseMs = this.micRingBuffer.getTotalDurationMs() - bufferedMs
     }
 
     this.activeStreams.set(channel, stream)
+    this.replayAudio(channel, config.provider === 'tencent' ? 40 : 100)
     return true
   }
 
@@ -422,6 +504,12 @@ export class AsrSessionManager {
     if (this.channelTokens.get(channel) !== token) return
 
     this.activeStreams.delete(channel)
+    this.channelTokens.delete(channel)
+    const queue = this.backlogs.get(channel)
+    if (queue) {
+      queue.timer?.cancel()
+      queue.since = this.deps.clock.now().getTime() - queue.data.length / PCM_BYTES_PER_MS
+    }
     this.reconnectingChannels.add(channel)
     this.scheduleReconnect(channel, 1, reason)
   }
@@ -466,7 +554,7 @@ export class AsrSessionManager {
 
     const desired = resolveDesiredAudioChannels(this.captureMode, this.transcribeMyVoice)
     if (!desired.includes(channel)) {
-      this.reconnectingChannels.delete(channel)
+      this.cancelReconnect(channel)
       this.emit({ type: 'status', status: this.getStatus() })
       return
     }
@@ -474,7 +562,7 @@ export class AsrSessionManager {
     const sessionId = this.activeSessionId
     const provider = this.deps.getAsrProvider()
     if (!provider) {
-      this.reconnectingChannels.delete(channel)
+      this.cancelReconnect(channel)
       this.emit({
         type: 'error',
         sessionId,
@@ -507,7 +595,7 @@ export class AsrSessionManager {
         const nextReason = err instanceof Error && err.message ? err.message : reason
         this.scheduleReconnect(channel, attempt + 1, nextReason)
       } else {
-        this.reconnectingChannels.delete(channel)
+        this.cancelReconnect(channel)
         this.emit({
           type: 'error',
           sessionId,
@@ -520,10 +608,11 @@ export class AsrSessionManager {
   }
 
   private sliceMicForAsrRange(asrStartMs: number, asrEndMs: number): Buffer {
-    const bufStartMs = Math.max(0, this.micStreamBaseMs + asrStartMs - this.micKeepaliveOffsetMs)
+    if (!Number.isFinite(this.micStreamBaseMs)) return Buffer.alloc(0)
+    const bufStartMs = Math.max(0, this.micStreamBaseMs + asrStartMs)
     const bufEndMs = Math.max(
       bufStartMs,
-      this.micStreamBaseMs + asrEndMs - this.micKeepaliveOffsetMs
+      this.micStreamBaseMs + asrEndMs
     )
     if (bufEndMs <= bufStartMs) {
       return Buffer.alloc(0)
@@ -633,6 +722,18 @@ export class AsrSessionManager {
       return
     }
 
+    if (event.isFinal && event.endMs > event.startMs) {
+      const key = JSON.stringify([this.channelTokens.get(channel), event.startMs, event.endMs, text])
+      if (this.recentFinals.has(key)) {
+        this.clearInterimStaleTimer(channel)
+        if (channel === 'system') this.echoDedup.clearSystemInterim()
+        this.emit({ type: 'interimCleared', sessionId: this.activeSessionId, channel })
+        return
+      }
+      this.recentFinals.add(key)
+      if (this.recentFinals.size > 128) this.recentFinals.delete(this.recentFinals.values().next().value!)
+    }
+
     if (this.captureMode === 'mic' && channel === 'mic') {
       this.handleSingleMicTranscript(event, text)
       return
@@ -675,8 +776,14 @@ export class AsrSessionManager {
     this.clearInterimStaleTimer(channel)
 
     if (this.captureMode === 'dual') {
+      const origin = this.streamTimes.get(channel)?.origin ?? NaN
+      const range = { startMs: origin + event.startMs, endMs: origin + event.endMs }
       if (channel === 'mic') {
-        if (this.echoDedup.isEcho(text, nowMs)) {
+        const decision = this.deps.isVoiceprintReady?.()
+          ? this.deps.scoreMicSegment?.(this.sliceMicForAsrRange(event.startMs, event.endMs)).decision
+          : undefined
+        const highConfidenceMe = decision === 'me'
+        if (!highConfidenceMe && this.echoDedup.isEcho(text, nowMs, range)) {
           this.emit({
             type: 'interimCleared',
             sessionId: this.activeSessionId,
@@ -687,12 +794,7 @@ export class AsrSessionManager {
         const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
         if (!segment) return
 
-        let highConfidenceMe = false
-        if (this.deps.isVoiceprintReady?.() && this.deps.scoreMicSegment) {
-          const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
-          highConfidenceMe = this.deps.scoreMicSegment(pcmSlice).decision === 'me'
-        }
-        this.echoDedup.recordMicSegment(segment.id, text, nowMs, highConfidenceMe)
+        this.echoDedup.recordMicSegment(segment.id, text, nowMs, highConfidenceMe, range)
         this.deps.onSegmentPersisted?.({
           sessionId: this.activeSessionId,
           channel,
@@ -712,7 +814,7 @@ export class AsrSessionManager {
             needsSpeaker: false
           })
         }
-        const retractedIds = this.echoDedup.recordInterviewerFinalAndFindRetractions(text, nowMs)
+        const retractedIds = this.echoDedup.recordInterviewerFinalAndFindRetractions(text, nowMs, range)
         for (const retractedId of retractedIds) {
           this.deps.retractMicSegment?.(this.activeSessionId, retractedId)
           this.emitSegmentRemoved(this.activeSessionId, retractedId)

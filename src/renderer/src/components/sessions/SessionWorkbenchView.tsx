@@ -53,6 +53,7 @@ import {
   type UpdateInterviewSessionInput
 } from '@shared/domain'
 import {
+  selectQaDisplay,
   useAppStore,
   type AsrErrorState,
   type AsrReconnectNotice,
@@ -217,7 +218,8 @@ export function SessionWorkbenchView({
   onStopAudioCapture,
   onClearAsrError
 }: SessionWorkbenchViewProps): React.JSX.Element {
-  const { session, transcriptSegments, qaRecords } = detail
+  const { session, transcriptSegments } = detail
+  const { qaRecords, activeStreaming } = selectQaDisplay(detail, streamingQa)
   const phoneMicStatus = useAppStore((s) => s.phoneMicStatus)
   const setPhoneMicDialogOpen = useAppStore((s) => s.setPhoneMicDialogOpen)
   const isPhoneMicSelected = isPhoneMicDeviceId(settings.micDeviceId)
@@ -250,7 +252,6 @@ export function SessionWorkbenchView({
   const prevQaCountRef = React.useRef(qaRecords.length)
   const prevSessionIdRef = React.useRef(session.id)
 
-  const activeStreaming = streamingQa && streamingQa.sessionId === session.id ? streamingQa : null
   const isCheckingQa = Boolean(qaCheckingSessionId === session.id && !activeStreaming)
   const llmReady = isLlmConfigReady(llmConfig)
   const asrReady = isAsrConfigReady(asrConfig)
@@ -318,7 +319,7 @@ export function SessionWorkbenchView({
 
   // Keep selectedIndex smooth: jump to newest when session switches or a new Q&A arrives;
   // clamp to adjacent valid item when records are deleted.
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const sessionChanged = prevSessionIdRef.current !== session.id
     const countIncreased = qaRecords.length > prevQaCountRef.current
 
@@ -545,8 +546,8 @@ export function SessionWorkbenchView({
   const showingStreaming = Boolean(activeStreaming)
   const safeSelectedIndex =
     qaRecords.length > 0 ? Math.max(0, Math.min(selectedIndex, qaRecords.length - 1)) : 0
-  const currentRecord = !showingStreaming && qaRecords.length > 0 ? qaRecords[safeSelectedIndex] : null
-  const displayQa = activeStreaming ?? currentRecord
+  const displayQa = activeStreaming ?? qaRecords[safeSelectedIndex]
+  const currentRecord = displayQa && 'id' in displayQa ? displayQa : null
 
   React.useEffect(() => {
     const imagePath = currentRecord?.imagePath ?? null
@@ -763,7 +764,7 @@ export function SessionWorkbenchView({
                   const selected = !showingStreaming && index === safeSelectedIndex
                   return (
                     <div
-                      key={record.id}
+                      key={'id' in record ? record.id : record.requestId}
                       className={cn(
                         'group flex items-start gap-2 rounded-md px-2.5 py-2 transition-colors duration-[120ms]',
                         selected
@@ -796,7 +797,7 @@ export function SessionWorkbenchView({
                         </p>
                       </button>
 
-                      <button
+                      {'id' in record && <button
                         type="button"
                         title="删除问答记录"
                         aria-label={`删除第 ${record.sequenceNo} 题`}
@@ -807,7 +808,7 @@ export function SessionWorkbenchView({
                         className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] group-hover:opacity-100 focus:opacity-100 cursor-pointer"
                       >
                         <Trash2 className="h-3 w-3" />
-                      </button>
+                      </button>}
                     </div>
                   )
                 })}
@@ -1310,7 +1311,7 @@ export function SessionWorkbenchView({
                           <button
                             type="button"
                             disabled={!llmReady || Boolean(activeStreaming)}
-                            onClick={() => void handleQuickAnswerSegment(segment.id, segment.text)}
+                            onClick={() => void handleQuickAnswerSegment(segment.id, segment.rawText ?? segment.text)}
                             title={!llmReady ? '请先在设置中配置大模型' : '基于该转写片段立即解答'}
                             className="inline-flex h-5 items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 text-[11px] font-medium text-[var(--accent)] transition-opacity hover:opacity-90 disabled:opacity-40 cursor-pointer"
                           >
@@ -1337,6 +1338,12 @@ export function SessionWorkbenchView({
                     <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-primary)]">
                       {segment.text}
                     </p>
+                    {segment.rawText && (
+                      <details className="mt-1 text-xs text-[var(--text-muted)]">
+                        <summary className="cursor-pointer">查看原文</summary>
+                        <p>{segment.rawText}</p>
+                      </details>
+                    )}
                   </div>
                 ))}
 

@@ -110,6 +110,20 @@ export interface InterimTranscriptState {
 }
 
 export type StreamingQaState = StreamingQaSnapshot
+type PendingQa = Extract<QaStreamEvent, { type: 'checking' | 'start' }>
+
+function hasAnswer(answer: Pick<StreamingQaState, 'briefAnswer' | 'detailedAnswer'>): boolean {
+  return Boolean(answer.briefAnswer.trim() || answer.detailedAnswer.trim())
+}
+
+export function selectQaDisplay(detail: InterviewSessionDetail | null, stream: StreamingQaState | null) {
+  const records = detail?.qaRecords ?? []
+  const current = stream?.sessionId === detail?.session.id ? stream : null
+  return {
+    qaRecords: current?.interrupted ? [...records, current] : records,
+    activeStreaming: current?.interrupted ? null : current
+  }
+}
 
 interface AppState {
   initialized: boolean
@@ -135,7 +149,7 @@ interface AppState {
   sessions: InterviewSession[]
   activeSessionDetail: InterviewSessionDetail | null
   streamingQa: StreamingQaState | null
-  qaCheckingSessionId: string | null
+  pendingQa: PendingQa | null
   resumes: Resume[]
   knowledgeBases: KnowledgeBase[]
   knowledgeDocumentsByKbId: Record<string, KnowledgeDocument[]>
@@ -264,7 +278,9 @@ async function runSessionTransition(
       window.interviewAssist.listSessions(),
       window.interviewAssist.getSessionDetail(id)
     ])
-    set({ sessions, activeSessionDetail: detail, busy: false })
+    set({ sessions, activeSessionDetail: detail, busy: false,
+      ...(detail?.session.status === 'ended' ? { streamingQa: null, pendingQa: null } : {})
+    })
   } catch (err) {
     set({ error: formatErrorMessage(err), busy: false })
   }
@@ -294,7 +310,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sessions: [],
   activeSessionDetail: null,
   streamingQa: null,
-  qaCheckingSessionId: null,
+  pendingQa: null,
   resumes: [],
   knowledgeBases: [],
   knowledgeDocumentsByKbId: {},
@@ -343,7 +359,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         voiceprintProfile,
         phoneMicStatus,
         audioCaptureStatus,
-        streamingQa: activeQaStream,
+        streamingQa: activeQaStream && hasAnswer(activeQaStream) ? activeQaStream : null,
+        pendingQa: activeQaStream && !activeQaStream.interrupted
+          ? { ...activeQaStream, type: 'start' }
+          : null,
         sessions,
         activeSessionDetail,
         resumes,
@@ -541,7 +560,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       const current = get().activeSessionDetail
       if (current && current.session.id === event.sessionId) {
         void window.interviewAssist.getSessionDetail(event.sessionId).then((detail) => {
-          set({ activeSessionDetail: detail })
+          if (get().activeSessionDetail?.session.id !== event.sessionId) return
+          set({ activeSessionDetail: detail,
+            ...(!detail || detail.session.status === 'ended' ? { streamingQa: null, pendingQa: null } : {})
+          })
         })
       }
       return
@@ -743,7 +765,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             return segment
           }
           changed = true
-          return { ...segment, speaker: nextSpeaker, text: nextText }
+          return { ...segment, speaker: nextSpeaker, text: nextText, rawText: event.rawText ?? segment.rawText }
         })
         if (!changed) return state
         return {
@@ -904,7 +926,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const sessions = await window.interviewAssist.listSessions()
       set({ sessions })
     } catch (err) {
-      set({ error: formatErrorMessage(err), streamingQa: null })
+      set({ error: formatErrorMessage(err) })
       throw err
     }
   },
@@ -920,7 +942,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ shortcutNotice: '当前没有未答的新转写片段' })
       }
     } catch (err) {
-      set({ error: formatErrorMessage(err), streamingQa: null })
+      set({ error: formatErrorMessage(err) })
       throw err
     }
   },
@@ -981,42 +1003,23 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleQaStreamEvent: (event) => {
-    if (event.type === 'checking') {
-      set({ qaCheckingSessionId: event.sessionId })
+    const { pendingQa, streamingQa, activeSessionDetail } = get()
+    if (event.type === 'checking' || event.type === 'start') {
+      set({ pendingQa: event })
       return
     }
 
-    if (event.type === 'skipped') {
-      set((state) =>
-        state.qaCheckingSessionId === event.sessionId ? { qaCheckingSessionId: null } : state
-      )
-      return
-    }
-
-    if (event.type === 'start') {
+    if (pendingQa?.requestId !== event.requestId || pendingQa.sessionId !== event.sessionId) return
+    if (event.type === 'delta') {
+      if (pendingQa.type !== 'start' || !hasAnswer(event)) return
       set({
-        qaCheckingSessionId: null,
         streamingQa: {
           requestId: event.requestId,
           sessionId: event.sessionId,
-          sequenceNo: event.sequenceNo,
-          questionText: event.questionText,
-          triggerType: event.triggerType,
-          sourceBadges: event.sourceBadges,
-          rawAnswer: '',
-          briefAnswer: '',
-          detailedAnswer: ''
-        }
-      })
-      return
-    }
-
-    if (event.type === 'delta') {
-      const current = get().streamingQa
-      if (!current || current.requestId !== event.requestId) return
-      set({
-        streamingQa: {
-          ...current,
+          sequenceNo: pendingQa.sequenceNo,
+          questionText: pendingQa.questionText,
+          triggerType: pendingQa.triggerType,
+          sourceBadges: pendingQa.sourceBadges,
           rawAnswer: event.rawAnswer,
           briefAnswer: event.briefAnswer,
           detailedAnswer: event.detailedAnswer
@@ -1025,41 +1028,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (event.type === 'done') {
-      const detail = get().activeSessionDetail
-      const nextDetail =
-        detail && detail.session.id === event.sessionId
-          ? {
-              ...detail,
-              qaRecords: detail.qaRecords.some((r) => r.id === event.record.id)
-                ? detail.qaRecords
-                : [...detail.qaRecords, event.record]
-            }
+    if (event.type === 'done' && hasAnswer(event.record)) {
+      const detail = activeSessionDetail
+      const append = detail?.session.id === event.sessionId &&
+        !detail.qaRecords.some((record) => record.id === event.record.id)
+      set({
+        pendingQa: null,
+        streamingQa: null,
+        activeSessionDetail: append
+          ? { ...detail, qaRecords: [...detail.qaRecords, event.record] }
           : detail
-
-      set({
-        activeSessionDetail: nextDetail,
-        streamingQa: null,
-        qaCheckingSessionId: null
       })
       return
     }
 
-    if (event.type === 'aborted') {
-      set({
-        streamingQa: null,
-        qaCheckingSessionId: null
-      })
-      return
-    }
-
-    if (event.type === 'error') {
-      set({
-        streamingQa: null,
-        qaCheckingSessionId: null,
-        error: event.message
-      })
-    }
+    set({
+      pendingQa: null,
+      streamingQa: streamingQa?.requestId === event.requestId
+        ? { ...streamingQa, interrupted: true }
+        : streamingQa,
+      ...(event.type === 'error' ? { error: event.message } : {})
+    })
   },
 
   pickAndInspectDocumentFiles: async (options) => {

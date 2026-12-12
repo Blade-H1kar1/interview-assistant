@@ -25,6 +25,7 @@ const MIN_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 200
 const MAX_DASHSCOPE_MAX_SENTENCE_SILENCE_MS = 6_000
 
 export interface DashscopeRunTaskParams {
+  hotwords?: string[]
   taskId: string
   model: DashscopeAsrModel
   vocabularyId?: string
@@ -48,7 +49,7 @@ export interface DashscopeRunTaskFrame {
       max_sentence_silence: number
       vocabulary_id?: string
     }
-    input: Record<string, never>
+    input: { context?: { role: 'user'; content: { type: 'input_text'; text: string }[] }[] }
   }
 }
 
@@ -81,6 +82,20 @@ export function buildDashscopeRunTaskFrame(params: DashscopeRunTaskParams): Dash
     sample_rate: 16000,
     max_sentence_silence: clampedSilence
   }
+  const input: DashscopeRunTaskFrame['payload']['input'] = {}
+  if (params.model === 'fun-asr-realtime' && params.hotwords?.length) {
+    const terms = new Map<string, string>()
+    let length = 0
+    for (const raw of params.hotwords) {
+      const term = raw.split('|')[0].trim()
+      const key = term.toLowerCase()
+      if (!term || terms.has(key) || length + term.length > 400) continue
+      terms.set(key, term)
+      length += term.length + 1
+    }
+    const text = Array.from(terms.values()).join('、')
+    if (text) input.context = [{ role: 'user', content: [{ type: 'input_text', text }] }]
+  }
   const vocab = params.vocabularyId?.trim()
   if (vocab) {
     parameters.vocabulary_id = vocab
@@ -98,7 +113,7 @@ export function buildDashscopeRunTaskFrame(params: DashscopeRunTaskParams): Dash
       function: 'recognition',
       model: params.model || DEFAULT_DASHSCOPE_ASR_MODEL,
       parameters,
-      input: {}
+      input
     }
   }
 }
@@ -275,6 +290,7 @@ export class DashscopeAsrAdapter implements AsrProviderPort {
             buildDashscopeRunTaskFrame({
               taskId,
               model,
+              hotwords: config.hotwords,
               vocabularyId
             })
           )
@@ -427,6 +443,7 @@ export class DashscopeAsrAdapter implements AsrProviderPort {
             buildDashscopeRunTaskFrame({
               taskId,
               model,
+              hotwords: config.hotwords,
               vocabularyId
             })
           )

@@ -154,13 +154,6 @@ export function resolveVoiceprintFallbackSpeaker(score: VoiceprintScoreResult): 
   if (score.decision === 'me' || score.decision === 'interviewer') {
     return score.decision
   }
-  if (
-    score.activeSpeechMs >= VOICEPRINT_HIGH_CONFIDENCE_MIN_SPEECH_MS &&
-    score.similarity !== null &&
-    score.threshold !== null
-  ) {
-    return score.similarity >= score.threshold ? 'me' : 'interviewer'
-  }
   return 'unknown'
 }
 

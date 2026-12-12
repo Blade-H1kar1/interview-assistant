@@ -153,6 +153,11 @@ export function openDatabase(dbPath: string): SqliteDb {
   ensureColumn(db, 'interview_sessions', 'hotwords_json', "TEXT NOT NULL DEFAULT '[]'")
   ensureColumn(db, 'knowledge_chunks', 'search_tags', "TEXT NOT NULL DEFAULT ''")
 
+  ensureColumn(db, 'transcript_segments', 'display_text', 'TEXT')
+  ensureColumn(db, 'transcript_segments', 'display_speaker', 'TEXT')
+  db.exec('CREATE INDEX IF NOT EXISTS qa_session_sequence ON qa_records(session_id, sequence_no)')
+  db.exec('CREATE INDEX IF NOT EXISTS transcript_time ON transcript_segments(session_id, created_at)')
+  db.exec('CREATE INDEX IF NOT EXISTS transcript_session ON transcript_segments(session_id)')
   return db
 }
 
@@ -196,26 +201,26 @@ export function updateTranscriptSegmentSpeaker(
   const result = db
     .prepare(
       `UPDATE transcript_segments
-       SET speaker = ?
+       SET speaker = ?, display_speaker = NULL
        WHERE session_id = ? AND id = ?`
     )
     .run(speaker, sessionId, segmentId) as { changes?: number } | undefined
   return Number(result?.changes ?? 0)
 }
 
-export function updateTranscriptSegmentText(
+export function updateTranscriptDisplay(
   db: SqliteDb,
   sessionId: string,
   segmentId: string,
-  text: string
+  patch: { speaker?: Speaker; text?: string }
 ): number {
   const result = db
     .prepare(
       `UPDATE transcript_segments
-       SET text = ?
+       SET display_text = COALESCE(?, display_text), display_speaker = COALESCE(?, display_speaker)
        WHERE session_id = ? AND id = ?`
     )
-    .run(text, sessionId, segmentId) as { changes?: number } | undefined
+    .run(patch.text ?? null, patch.speaker ?? null, sessionId, segmentId) as { changes?: number } | undefined
   return Number(result?.changes ?? 0)
 }
 

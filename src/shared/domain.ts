@@ -203,6 +203,7 @@ export const UpdateInterviewSessionInputSchema = SessionFieldsInputSchema
 export type UpdateInterviewSessionInput = z.infer<typeof UpdateInterviewSessionInputSchema>
 
 export interface TranscriptSegment {
+  rawText?: string
   id: string
   sessionId: string
   speaker: Speaker
@@ -346,6 +347,7 @@ export const DEFAULT_DESKTOP_WINDOW_STATE: DesktopWindowState = {
 }
 
 export interface StreamingQaSnapshot {
+  interrupted?: boolean
   requestId: string
   sessionId: string
   sequenceNo: number
@@ -781,6 +783,7 @@ export type TranscriptStreamEvent =
     }
   | {
       type: 'segmentUpdated'
+      rawText?: string
       sessionId: string
       segmentId: string
       speaker?: Speaker

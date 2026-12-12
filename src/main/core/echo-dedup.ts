@@ -4,15 +4,19 @@ export interface EchoDeduplicatorOptions {
   similarityThreshold?: number
 }
 
+interface AudioRange {
+  startMs: number
+  endMs: number
+}
+
 interface RecordedSegment {
+  range?: AudioRange
   normalized: string
   timestampMs: number
 }
 
-interface RecordedMicSegment {
+interface RecordedMicSegment extends RecordedSegment {
   segmentId: string
-  normalized: string
-  timestampMs: number
   highConfidenceMe: boolean
 }
 
@@ -101,6 +105,15 @@ export function calculateNormalizedSimilarity(textA: string, textB: string): num
   return Math.max(editSimilarity, overlap, coverage)
 }
 
+function overlaps(a?: AudioRange, b?: AudioRange): boolean {
+  if (!a || !b) return !a && !b
+  return Math.max(a.startMs, b.startMs) < Math.min(a.endMs, b.endMs)
+}
+
+function criticalTerms(text: string): string {
+  return text.match(/没有|没|不|无|未|否|非|[零一二三四五六七八九十百千万亿两\d]+/g)?.join('|') ?? ''
+}
+
 export class EchoDeduplicator {
   private readonly windowMs: number
   private readonly micRetractWindowMs: number
@@ -129,71 +142,64 @@ export class EchoDeduplicator {
     this.currentSystemInterim = null
   }
 
-  recordInterviewerSegment(text: string, timestampMs: number): void {
+  recordInterviewerSegment(text: string, timestampMs: number, range?: AudioRange): void {
     this.prune(timestampMs)
     this.currentSystemInterim = null
     const normalized = normalizeEchoText(text)
     if (!normalized) return
-    this.recentInterviewerSegments.push({ normalized, timestampMs })
+    this.recentInterviewerSegments.push({ normalized, timestampMs, range })
   }
 
   recordMicSegment(
     segmentId: string,
     text: string,
     timestampMs: number,
-    highConfidenceMe = false
+    highConfidenceMe = false,
+    range?: AudioRange
   ): void {
     this.prune(timestampMs)
     const normalized = normalizeEchoText(text)
     if (!normalized) return
     this.recentMicSegments.push({
       segmentId,
+      range,
       normalized,
       timestampMs,
       highConfidenceMe
     })
   }
 
-  recordInterviewerFinalAndFindRetractions(text: string, timestampMs: number): string[] {
-    this.recordInterviewerSegment(text, timestampMs)
-    const normalizedLatest = normalizeEchoText(text)
-    if (!normalizedLatest || this.recentMicSegments.length === 0) {
-      return []
-    }
-
-    const combinedInterviewer = this.recentInterviewerSegments.map((s) => s.normalized).join('')
+  recordInterviewerFinalAndFindRetractions(text: string, timestampMs: number, range?: AudioRange): string[] {
+    this.recordInterviewerSegment(text, timestampMs, range)
     const retractedIds: string[] = []
-    const remaining: RecordedMicSegment[] = []
-
-    for (const micSeg of this.recentMicSegments) {
-      if (micSeg.highConfidenceMe) {
-        remaining.push(micSeg)
-        continue
-      }
-      const matchesLatest =
-        calculateNormalizedSimilarity(micSeg.normalized, normalizedLatest) >=
-        this.similarityThreshold
-      const matchesCombined =
-        this.recentInterviewerSegments.length > 1 &&
-        calculateNormalizedSimilarity(micSeg.normalized, combinedInterviewer) >=
-          this.similarityThreshold
-      if (matchesLatest || matchesCombined) {
-        retractedIds.push(micSeg.segmentId)
-      } else {
-        remaining.push(micSeg)
-      }
-    }
-
-    this.recentMicSegments = remaining
+    this.recentMicSegments = this.recentMicSegments.filter((mic) => {
+      if (mic.highConfidenceMe || !this.matchesFinal(mic.normalized, mic.range)) return true
+      retractedIds.push(mic.segmentId)
+      return false
+    })
     return retractedIds
+  }
+
+  private matchesFinal(mic: string, range?: AudioRange): boolean {
+    if (!mic) return false
+    const candidates = this.recentInterviewerSegments.filter((s) => overlaps(s.range, range))
+    const terms = criticalTerms(mic)
+    const matches = (text: string): boolean =>
+      !(mic.startsWith('我') && !text.startsWith('我')) &&
+      !(text.endsWith('吗') && !mic.endsWith('吗') && mic.length < 12) &&
+      terms === criticalTerms(text) &&
+      calculateNormalizedSimilarity(mic, text) >= this.similarityThreshold
+    return candidates.some((s) => matches(s.normalized)) ||
+      (candidates.length > 1 && matches(candidates.map((s) => s.normalized).join('')))
   }
 
   shouldSuppressMicInterim(micText: string, timestampMs: number): boolean {
     return this.matchesInterviewerWindow(micText, timestampMs)
   }
 
-  isEcho(micText: string, timestampMs: number): boolean {
-    return this.matchesInterviewerWindow(micText, timestampMs)
+  isEcho(micText: string, timestampMs: number, range?: AudioRange): boolean {
+    this.prune(timestampMs)
+    return this.matchesFinal(normalizeEchoText(micText), range)
   }
 
   clear(): void {

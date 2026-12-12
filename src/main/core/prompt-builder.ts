@@ -14,7 +14,7 @@ import {
 } from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
-const MAX_HISTORY_TURNS = 6
+export const MAX_HISTORY_TURNS = 6
 const RECENT_FULL_HISTORY_TURNS = 2
 const MAX_RECENT_TRANSCRIPT_CHARS = 2400
 

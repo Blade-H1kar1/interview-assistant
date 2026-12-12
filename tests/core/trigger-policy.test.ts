@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_TRIGGER_PHRASES, type QaStreamEvent } from '@shared/domain'
 import { createApplicationCore, type ApplicationCore } from '../../src/main/core/app-core'
 import { SKIP_GATE_TOKEN } from '../../src/main/core/prompt-builder'
@@ -71,6 +71,281 @@ afterEach(() => {
 })
 
 describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () => {
+  describe('question turns', () => {
+    async function setupTurns(captureMode: 'mic' | 'dual' = 'mic') {
+      const env = setupCore()
+      const { core, clock, asrProvider } = env
+      core.updateSettings({
+        singleMicAiSpeakerEnabled: false,
+        silenceTriggerEnabled: true,
+        silenceTimeoutMs: 600
+      })
+      const { id } = core.createSession({ title: '连续提问', captureMode })
+      await core.startAudioCapture(id)
+      const final = (text: string, channel: 'mic' | 'system' = captureMode === 'mic' ? 'mic' : 'system') => {
+        const startMs = clock.now().getTime() % 100_000
+        asrProvider.emitTranscript(channel, { text, startMs, endMs: startMs + 200, isFinal: true })
+      }
+      const questions = () => core.getSessionDetail(id)!.qaRecords.map((qa) => qa.questionText)
+      return { ...env, id, final, questions }
+    }
+
+    it.each([true, false])('ignores a timed-out speaker correction with interim %s', async (interim) => {
+      const { core, clock, asrProvider, llmClient, final, questions } = await setupTurns()
+      core.updateSettings({ singleMicAiSpeakerEnabled: true })
+      vi.useFakeTimers()
+      try {
+        let resolveLate!: (speaker: string) => void
+        llmClient.nextCompleteHandlers.push(() => new Promise(resolve => { resolveLate = resolve }))
+        final('用过')
+        await vi.advanceTimersByTimeAsync(0)
+        clock.advanceMs(900)
+        if (interim) {
+          asrProvider.emitTranscript('mic', {
+            text: '消息队列怎么', startMs: clock.now().getTime() % 100000 + 1400,
+            endMs: clock.now().getTime() % 100000 + 1500, isFinal: false
+          })
+        }
+        clock.advanceMs(1400)
+        const question = '消息队列怎么保证消息不丢失和顺序消费？'
+        final(question)
+        clock.advanceMs(600)
+        await vi.advanceTimersByTimeAsync(5001)
+        expect(llmClient.completeRequests[0].signal?.aborted).toBe(true)
+        resolveLate('ME')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(llmClient.streamRequests).toHaveLength(1)
+        expect(questions()).toEqual([question])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps the pending question when the next interim disappears', async () => {
+      const { clock, asrProvider, final, questions } = await setupTurns('dual')
+      final('为什么？')
+      asrProvider.emitTranscript('system', { text: '嗯', startMs: 500, endMs: 700, isFinal: false })
+      asrProvider.emitTranscript('system', { text: '', startMs: 500, endMs: 700, isFinal: true })
+      clock.advanceMs(1200)
+      await flushMicrotasks()
+      expect(questions()).toEqual(['为什么？'])
+    })
+
+    it('reserves the selected segment before the manual model call finishes', async () => {
+      const { core, id, clock, llmClient, final, questions } = await setupTurns()
+      const questionText = '怎么排查内存泄漏？'
+      final(questionText)
+      const segmentId = core.getSessionDetail(id)!.transcriptSegments[0].id
+      const ready = llmClient.enqueueControlledStream()
+      const request = core.askQuestion({ sessionId: id, segmentId, questionText, triggerType: 'manual' })
+      const stream = await ready
+      clock.advanceMs(700)
+      stream.finish('检查堆快照。')
+      await request
+      await flushMicrotasks()
+      expect(questions()).toEqual([questionText])
+      expect(llmClient.streamRequests).toHaveLength(1)
+    })
+
+    it('keeps a topic and its immediate follow-up separate', async () => {
+      const { final, clock, questions } = await setupTurns()
+      final('高并发下的库存超卖。')
+      clock.advanceMs(100)
+      final('为什么？')
+      clock.advanceMs(600)
+      await flushMicrotasks()
+      expect(questions()).toEqual(['高并发下的库存超卖。', '为什么？'])
+    })
+
+    it('can retry a failed manual answer without automatically submitting it again', async () => {
+      const { core, id, final, llmClient, questions } = await setupTurns()
+      final('为什么？')
+      llmClient.nextError = new Error('offline')
+      await expect(core.quickAnswer(id)).rejects.toThrow('offline')
+      llmClient.nextError = null
+      await core.quickAnswer(id)
+      expect(questions()).toEqual(['为什么？'])
+    })
+
+    it('preserves full review and export while limiting model context under backlog', async () => {
+      const { core, id, clock, desktopHost, llmClient, final, questions } = await setupTurns('dual')
+      core.updateSettings({ silenceTriggerEnabled: false })
+      for (let i = 0; i < 120; i++) {
+        final('历史转写片段编号' + i)
+        clock.advanceMs(10000)
+      }
+      let release!: (value: string) => void
+      core.updateSettings({ transcriptPolishLevel: 'standard' })
+      llmClient.nextCompleteHandlers.push(() => new Promise(resolve => { release = resolve }))
+      for (let i = 0; i < 15; i++) {
+        final('排队中的转写编号' + i)
+        clock.advanceMs(100)
+      }
+      await flushMicrotasks()
+      expect(llmClient.completeRequests).toHaveLength(1)
+      expect(JSON.stringify(llmClient.completeRequests[0].messages)).not.toContain('排队中的转写编号1')
+      core.updateSettings({ silenceTriggerEnabled: true })
+      final('没有使用一万个连接时，怎么配置限流？')
+      clock.advanceMs(600)
+      await flushMicrotasks()
+      expect(questions()).toEqual(['没有使用一万个连接时，怎么配置限流？'])
+      expect(JSON.stringify(llmClient.streamRequests[0].messages)).not.toContain('历史转写片段编号0')
+      release('精修后的转写')
+      await flushMicrotasks()
+      expect(llmClient.completeRequests).toHaveLength(8)
+      expect(core.getSessionDetail(id)!.transcriptSegments).toHaveLength(136)
+      await core.exportSessionMarkdown({ sessionId: id, includeTranscripts: true })
+      const output = desktopHost.savedMarkdownFiles[0].content
+      expect(output).toContain('历史转写片段编号0')
+      expect(output).toContain('精修后的转写')
+      expect(output).toContain('排队中的转写编号14')
+    })
+
+    it('waits one extra pause for a setup and keeps independent questions behind a running answer', async () => {
+      const { clock, llmClient, final, questions } = await setupTurns()
+      const setup = '假设秒杀并发量一万，库存只有十件。'
+      const request = '如何保证不超卖？'
+      const followUp = '如果 Redis 宕机了呢？'
+      const ready = llmClient.enqueueControlledStream()
+      final(setup)
+      clock.advanceMs(900)
+      expect(llmClient.streamRequests).toHaveLength(0)
+      final(request)
+      clock.advanceMs(600)
+      const first = await ready
+      final(followUp)
+      clock.advanceMs(600)
+      expect(first.aborted).toBe(false)
+      first.finish('使用原子扣减。')
+      await flushMicrotasks()
+      expect(questions()).toEqual([setup + ' ' + request, followUp])
+      final('为什么？')
+      clock.advanceMs(600)
+      await flushMicrotasks()
+      expect(questions()).toEqual([setup + ' ' + request, followUp, '为什么？'])
+    })
+
+    it('gives an isolated setup one skip-gated opportunity after two pauses', async () => {
+      const { clock, llmClient, final, questions } = await setupTurns('dual')
+      llmClient.nextChunks = [SKIP_GATE_TOKEN]
+      final('假设系统需要每秒处理一万次请求，')
+      clock.advanceMs(1199)
+      expect(llmClient.streamRequests).toHaveLength(0)
+      clock.advanceMs(1)
+      await flushMicrotasks()
+      expect(llmClient.streamRequests).toHaveLength(1)
+      expect(questions()).toEqual([])
+    })
+
+    it('keeps a newer countdown when manually correcting an earlier segment', async () => {
+      const { core, id, clock, final, questions } = await setupTurns()
+      final('用过')
+      const previous = core.getSessionDetail(id)!.transcriptSegments[0]
+      clock.advanceMs(100)
+      final('然后呢？')
+      clock.advanceMs(500)
+      core.updateTranscriptSegmentSpeaker(id, previous.id, 'me')
+      clock.advanceMs(100)
+      await flushMicrotasks()
+      expect(questions()).toEqual(['然后呢？'])
+    })
+
+    it('extracts only the nearest unanswered question when a trigger phrase is spoken', async () => {
+      const { core, clock, final, questions } = await setupTurns()
+      core.updateSettings({ silenceTriggerEnabled: false, keywordTriggerEnabled: true, triggerPhrases: ['我想想'] })
+      final('之前做过哪些项目？')
+      clock.advanceMs(3000)
+      final('我在做支付系统。')
+      clock.advanceMs(3000)
+      final('如何防止重复扣款？')
+      clock.advanceMs(300)
+      final('我想想')
+      await flushMicrotasks()
+      expect(questions()).toEqual(['如何防止重复扣款？'])
+    })
+  })
+
+  describe.each(['mic', 'dual'] as const)('%s silence recall', (captureMode) => {
+    it('ignores greetings, blanks and a replayed final without swallowing a new occurrence', async () => {
+      const { core, asrProvider, llmClient, clock } = setupCore()
+      core.updateSettings({ singleMicAiSpeakerEnabled: false, silenceTimeoutMs: 600 })
+      const session = core.createSession({ title: '重复定稿', captureMode })
+      await core.startAudioCapture(session.id)
+      const channel = captureMode === 'dual' ? 'system' : 'mic'
+      const final = (text: string, startMs: number): void => {
+        asrProvider.emitTranscript(channel, { text, startMs, endMs: startMs + 300, isFinal: true })
+      }
+      final('然后呢？', 0)
+      clock.advanceMs(3000)
+      await flushMicrotasks()
+      expect(llmClient.streamRequests).toHaveLength(0)
+      await core.quickAnswer(session.id)
+      core.updateSettings({ silenceTriggerEnabled: true })
+      clock.advanceMs(3000)
+      final('好的。', 6000)
+      final('   ', 6400)
+      clock.advanceMs(3000)
+      await flushMicrotasks()
+      expect(llmClient.streamRequests).toHaveLength(1)
+      for (const startMs of [9000, 9000, 15000]) {
+        final('为什么？', startMs)
+        clock.advanceMs(3000)
+        await flushMicrotasks()
+      }
+      expect(llmClient.streamRequests).toHaveLength(3)
+      expect(core.getSessionDetail(session.id)?.qaRecords.map((qa) => qa.questionText)).toEqual([
+        '然后呢？', '为什么？', '为什么？'
+      ])
+    })
+
+    it.each(['为什么？', '然后呢？', '举个例子。', '高并发下的库存超卖。', '为什么', '然后呢', '换一种方案', '死锁'])(
+      'sends "%s" once with the previous turn as context at the default character limit',
+      async (text) => {
+        const { core, asrProvider, llmClient, clock } = setupCore()
+        core.updateSettings({
+          silenceTriggerEnabled: true,
+          silenceTimeoutMs: 600,
+          singleMicAiSpeakerEnabled: false
+        })
+        const session = core.createSession({ title: '独立提问', captureMode })
+        await core.startAudioCapture(session.id)
+        const previous = '怎么避免重复扣减库存？'
+        await core.askQuestion({ sessionId: session.id, questionText: previous, triggerType: 'text' })
+        clock.advanceMs(3000)
+        const channel = captureMode === 'dual' ? 'system' : 'mic'
+        const segment = { text, startMs: 3000, endMs: 3900, isFinal: true }
+        asrProvider.emitTranscript(channel, segment)
+        clock.advanceMs(600)
+        await flushMicrotasks()
+        expect(llmClient.streamRequests).toHaveLength(2)
+        expect(JSON.stringify(llmClient.streamRequests[1].messages)).toContain(previous)
+        expect(llmClient.completeRequests).toHaveLength(0)
+        const detail = core.getSessionDetail(session.id)!
+        expect(detail.transcriptSegments[0].speaker).toBe(captureMode === 'mic' ? 'unknown' : 'interviewer')
+        expect(detail.qaRecords.map((record) => record.questionText)).toEqual([previous, text])
+      }
+    )
+  })
+
+  it.each([true, false])('keeps a short reply in context only (interim %s)', async (interim) => {
+    const { core, asrProvider, llmClient, clock } = setupCore()
+    core.updateSettings({ singleMicAiSpeakerEnabled: false, silenceTriggerEnabled: true, silenceTimeoutMs: 600 })
+    const session = core.createSession({ title: '短答与追问', captureMode: 'mic' })
+    await core.startAudioCapture(session.id)
+    asrProvider.emitTranscript('mic', { text: '用过', startMs: 0, endMs: 500, isFinal: true })
+    clock.advanceMs(100)
+    if (interim) {
+      asrProvider.emitTranscript('mic', { text: '消息队列怎么', startMs: 600, endMs: 1200, isFinal: false })
+      clock.advanceMs(1000)
+    }
+    const question = '消息队列怎么保证消息不丢失和顺序消费？'
+    asrProvider.emitTranscript('mic', { text: question, startMs: 600, endMs: 2800, isFinal: true })
+    clock.advanceMs(600)
+    await flushMicrotasks()
+    expect(core.getSessionDetail(session.id)?.qaRecords.map((qa) => qa.questionText)).toEqual([question])
+    expect(JSON.stringify(llmClient.streamRequests[0].messages)).toContain('用过')
+  })
+
   it('persists trigger policy settings and automatically enables mic ASR channel in dual mode when keyword trigger is turned on', async () => {
     const { dbPath, core, desktopHost, asrProvider, llmClient, clock } = setupCore()
 
@@ -1193,12 +1468,13 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     unsubDesktop()
   })
 
-  it('handles single-mic AI speaker correction to me and lets clear follow-up questions penetrate user_speaking lock', async () => {
+  it.each(['manual', 'AI'])('keeps a clear follow-up after a %s speaker correction to me', async (source) => {
     const { core, asrProvider, llmClient, clock } = setupCore()
+    const expectedRequests = source === 'AI' ? 1 : 0
     core.updateSettings({
       keywordTriggerEnabled: false,
       silenceTriggerEnabled: true,
-      singleMicAiSpeakerEnabled: true,
+      singleMicAiSpeakerEnabled: source === 'AI',
       silenceTimeoutMs: 600,
       minTriggerCharCount: 6
     })
@@ -1206,8 +1482,8 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     const session = core.createSession({ title: '单麦AI纠偏与追问穿透测试', captureMode: 'mic' })
     await core.startAudioCapture(session.id)
 
-    // 1. Candidate speaks a question-like self-talk; AI post-processor resolves speaker to `me` before silence timeout
     llmClient.nextCompleteResponses.push('ME')
+    llmClient.nextChunks = [SKIP_GATE_TOKEN]
     asrProvider.emitTranscript('mic', {
       text: '那我先讲一下为什么当时选了消息队列解耦',
       startMs: 0,
@@ -1215,13 +1491,14 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       isFinal: true
     })
     await flushMicrotasks()
-    // AI updated speaker to `me` -> TriggerEngine must cancel silence timer and enter user_speaking
+    const first = core.getSessionDetail(session.id)!.transcriptSegments[0]
+    if (source === 'manual') core.updateTranscriptSegmentSpeaker(session.id, first.id, 'me')
+    expect(core.getSessionDetail(session.id)!.transcriptSegments[0].speaker).toBe('me')
     clock.advanceMs(700)
     await flushMicrotasks()
-    expect(llmClient.streamRequests).toHaveLength(0)
+    expect(llmClient.streamRequests).toHaveLength(expectedRequests)
+    expect(core.getSessionDetail(session.id)?.qaRecords).toHaveLength(0)
 
-    // 2. Only 500ms later (well inside 2500ms user_speaking lock), interviewer asks a clear follow-up question
-    // -> must penetrate user_speaking lock instead of being swallowed
     llmClient.nextCompleteResponses.push('INTERVIEWER')
     llmClient.nextChunks = ['削峰填谷 → 异步解耦 → 最终一致性\n---\n1. 防止突发流量打垮下游。']
     clock.advanceMs(500)
@@ -1234,7 +1511,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     clock.advanceMs(650)
     await flushMicrotasks()
 
-    expect(llmClient.streamRequests).toHaveLength(1)
+    expect(llmClient.streamRequests).toHaveLength(expectedRequests + 1)
     expect(core.getSessionDetail(session.id)?.qaRecords[0]?.questionText).toBe(
       '消息队列怎么保证消息不丢失和顺序消费？'
     )

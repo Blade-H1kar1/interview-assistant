@@ -41,14 +41,16 @@ export type ParsedTencentMessage =
 
 export function formatTencentHotwordList(hotwords: string[]): string {
   const entries: string[] = []
+  const seen = new Set<string>()
   for (const raw of hotwords) {
-    const trimmed = raw.trim()
-    if (!trimmed) continue
-    if (trimmed.includes('|')) {
-      entries.push(trimmed)
-    } else {
-      entries.push(`${trimmed}|10`)
-    }
+    const match = /^([^\s,|]+)(?:\|([1-9]|10|11|100))?$/u.exec(raw.trim())
+    if (!match) continue
+    const [, term, weight = '10'] = match
+    const key = term.toLowerCase()
+    if (seen.has(key) || Buffer.byteLength(term) > 30) continue
+    seen.add(key)
+    entries.push(term + '|' + weight)
+    if (entries.length === 128) break
   }
   return entries.join(',')
 }

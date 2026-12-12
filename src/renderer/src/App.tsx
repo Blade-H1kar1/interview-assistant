@@ -1,4 +1,5 @@
 import * as React from 'react'
+import type { QaStreamEvent } from '@shared/domain'
 import { isFloatingOverlayWindow, useAppStore } from '@renderer/store/use-app-store'
 import { FloatingOverlayView } from '@renderer/components/floating/FloatingOverlayView'
 import { AppSidebar } from '@renderer/components/layout/AppSidebar'
@@ -43,7 +44,7 @@ export function App(): React.JSX.Element {
     sessions,
     activeSessionDetail,
     streamingQa,
-    qaCheckingSessionId,
+    pendingQa,
     resumes,
     knowledgeBases,
     knowledgeDocumentsByKbId,
@@ -111,15 +112,24 @@ export function App(): React.JSX.Element {
     extractHotwords
   } = useAppStore()
 
-  React.useEffect(() => {
-    if (!window.interviewAssist) return
-    void bootstrap()
-  }, [bootstrap])
+  const qaCheckingSessionId = pendingQa?.sessionId ?? null
 
   React.useEffect(() => {
     if (!window.interviewAssist) return
-    return window.interviewAssist.onQaStreamEvent(handleQaStreamEvent)
-  }, [handleQaStreamEvent])
+    let queued: QaStreamEvent[] | null = []
+    const unsubscribe = window.interviewAssist.onQaStreamEvent((event) => {
+      if (queued) queued.push(event)
+      else handleQaStreamEvent(event)
+    })
+    void bootstrap().then(() => {
+      queued?.forEach(handleQaStreamEvent)
+      queued = null
+    })
+    return () => {
+      queued = null
+      unsubscribe()
+    }
+  }, [bootstrap, handleQaStreamEvent])
 
   React.useEffect(() => {
     if (!window.interviewAssist) return

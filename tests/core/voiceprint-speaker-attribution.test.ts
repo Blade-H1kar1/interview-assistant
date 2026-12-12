@@ -304,6 +304,14 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
 
     expect(llmClient.completeRequests).toHaveLength(1)
     const promptText = llmClient.completeRequests[0].messages.map((m) => String(m.content)).join('\n')
+    core.updateSettings({ singleMicAiSpeakerEnabled: false })
+    core.pushAudioPcm('mic', makePcmMs(2000, 500))
+    asrProvider.emitTranscript('mic', {
+      text: '熔断阈值怎么选择？', startMs: 4000, endMs: 6000, isFinal: true
+    })
+    await flushAsync()
+    expect(core.getSessionDetail(session.id)!.transcriptSegments.at(-1)?.speaker).toBe('unknown')
+    expect(llmClient.completeRequests).toHaveLength(1)
     expect(promptText).toContain('0.60') // voiceprint similarity hint
     expect(promptText).not.toContain('秘密简历内容') // lightweight: no resume
 
@@ -521,6 +529,12 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       isFinal: true
     })
 
+    expect(core.getSessionDetail(session.id)!.transcriptSegments.some(s => s.id === echoSegId)).toBe(true)
+    asrProvider.emitTranscript('system', {
+      text: '请讲一下微服务链路追踪怎么落地以及采样策略？',
+      startMs: 100, endMs: 2200, isFinal: true
+    })
+
     // Earlier mic echo segment must be retracted from DB and broadcast as segmentRemoved
     const afterRetract = core.getSessionDetail(session.id)!
     expect(afterRetract.transcriptSegments.some((s) => s.id === echoSegId)).toBe(false)
@@ -539,8 +553,8 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     clock.advanceMs(300)
     asrProvider.emitTranscript('system', {
       text: '分布式锁怎么实现自动续期？',
-      startMs: 7000,
-      endMs: 9000,
+      startMs: 2040,
+      endMs: 4040,
       isFinal: true
     })
     const protectedSegments = core.getSessionDetail(session.id)!.transcriptSegments
@@ -597,6 +611,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
 
     await flushAsync()
     const dualDetail = core.getSessionDetail(dualSession.id)!
+    expect(dualDetail.transcriptSegments[0].rawText).toContain('库伯内特斯')
     expect(dualDetail.transcriptSegments[0].text).toBe('请介绍一下 Kubernetes 中 Envoy 的流量治理机制？')
     const polishPrompt = llmClient.completeRequests[0].messages.map((m) => String(m.content)).join('\n')
     expect(polishPrompt).toContain('标准')
@@ -615,6 +630,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     expect(llmClient.streamRequests).toHaveLength(1)
 
     // Retracted mic echo discards late polish result
+    expect(core.getSessionDetail(dualSession.id)!.qaRecords[0].questionText).toContain('库伯内特斯')
     clock.advanceMs(6000)
     let resolveLatePolish!: (val: string) => void
     llmClient.nextCompleteHandlers.push(
