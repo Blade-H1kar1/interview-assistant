@@ -1,3 +1,4 @@
+import { evaluateLatency } from '@shared/replay-lab-diagnosis'
 import type { LabDiagnosis, LabEvent, LabFalseAnswer, LabMissedTurn, LabQaCounts } from '@shared/replay-lab'
 import { calculateNormalizedSimilarity, levenshteinDistance, normalizeEchoText } from '../core/echo-dedup'
 
@@ -25,12 +26,6 @@ function expectedTurns(reference: LabEvent[]): ExpectedTurn[] {
     continuing = true
   }
   return turns
-}
-
-function median(values: number[]): number | undefined {
-  if (!values.length) return undefined
-  const sorted = [...values].sort((a, b) => a - b)
-  return sorted[Math.floor(sorted.length / 2)]
 }
 
 export function evaluate(events: LabEvent[], measured: boolean) {
@@ -88,9 +83,7 @@ export function evaluate(events: LabEvent[], measured: boolean) {
   }
 
   const metrics = {
-    waitMs: median(qaEvents.flatMap(e => e.waitMs ?? [])),
-    firstMs: median(events.flatMap(e => e.firstMs ?? [])),
-    e2eFirstMs: median(qaEvents.flatMap(e => (e.waitMs != null && e.firstMs != null ? [e.waitMs + e.firstMs] : []))),
+    ...evaluateLatency(qaEvents),
     qaCounts,
     falseRate: answers.length ? 1 - matched.size / answers.length : undefined,
     missedRate: targets.length ? 1 - matched.size / targets.length : undefined
@@ -100,10 +93,10 @@ export function evaluate(events: LabEvent[], measured: boolean) {
   const displayed = normalizeEchoText(transcript.map(e => e.corrected ?? e.text).join(''))
   const accuracy = (text: string) => measured && expected
     ? Math.max(0, 1 - levenshteinDistance(expected, text) / expected.length) : undefined
-  const correct = transcript.filter(row => {
-    const overlaps = reference.map(r => Math.min(row.end, r.end) - Math.max(row.start, r.start))
+  const correct = reference.filter(row => {
+    const overlaps = transcript.map(r => Math.min(row.end, r.end) - Math.max(row.start, r.start))
     const best = Math.max(...overlaps)
-    return best > 0 && reference[overlaps.indexOf(best)].speaker === row.speaker
+    return best > 0 && row.speaker != null && transcript[overlaps.indexOf(best)].speaker === row.speaker
   })
   const diagnosis: LabDiagnosis = {
     expectedTurns: targets.length,
@@ -115,7 +108,7 @@ export function evaluate(events: LabEvent[], measured: boolean) {
     ...metrics,
     rawAccuracy: accuracy(actual),
     accuracy: accuracy(displayed),
-    speakerAccuracy: transcript.length ? correct.length / transcript.length : undefined,
+    speakerAccuracy: reference.length ? correct.length / reference.length : undefined,
     diagnosis
   }
 }

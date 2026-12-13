@@ -183,12 +183,46 @@ it('实时回放停止后不再调用 AI', async () => {
   expect(input.report.position).toBeLessThan(input.report.duration)
 })
 
+it('单麦灰区合并说话人判别与文本精修，实时回答不等待后台返回', async () => {
+  const input = scenario()
+  const { report, fixture } = input
+  Object.assign(report.config, {
+    capture: 'mic', mode: 'ai', voiceprint: true, speakerAI: true, polish: 'standard'
+  })
+  report.duration = 2000
+  fixture.events[0].channel = 'mic'
+  fixture.mixed = Buffer.alloc(fixture.mixed.length, Buffer.from([244, 1])) // PCM 500，声纹相似度 0.6
+  const llmClient = new FakeLlmClient()
+  let finishPolish: ((result: string) => void) | undefined
+  llmClient.nextCompleteHandlers.push(() => new Promise(resolve => { finishPolish = resolve }))
+  llmClient.nextStreamHandlers.push(async (_, onDelta) => {
+    onDelta('使用幂等键。')
+    finishPolish?.('speaker: INTERVIEWER\ntext: 如何防止重复下单？')
+    return '使用幂等键。'
+  })
+  await runReplay({ ...input, llmClient, voiceprintMatcher: new FakeVoiceprintMatcher() })
+  expect(llmClient.completeRequests).toHaveLength(1)
+  expect(report.events).toContainEqual(expect.objectContaining({
+    kind: 'trace', stage: 'voiceprint', reason: 'uncertain',
+    detail: expect.objectContaining({ needsSpeaker: true, similarity: expect.closeTo(0.6) })
+  }))
+  expect(report.events).toContainEqual(expect.objectContaining({
+    kind: 'transcript', speaker: 'interviewer', text: '如何避免重复下单？', corrected: '如何防止重复下单？'
+  }))
+  expect(report.events).toContainEqual(expect.objectContaining({
+    kind: 'qa', status: 'done', text: '如何避免重复下单？', answer: '使用幂等键。'
+  }))
+}, 10000)
+
 it('单麦模式使用本轮声纹模板过滤我的发言', async () => {
   const input = scenario()
   input.report.config.capture = 'mic'
   input.report.config.voiceprint = true
   input.fixture.events[0].channel = 'mic'
-  await runReplay({ ...input, voiceprintMatcher: new FakeVoiceprintMatcher() })
+  const voiceprintMatcher = new FakeVoiceprintMatcher()
+  await runReplay({ ...input, voiceprintMatcher })
+  expect(voiceprintMatcher.extractedBuffers.filter(buffer => buffer.length === 1900 * VOICEPRINT_PCM_BYTES_PER_MS))
+    .toHaveLength(1)
   expect(input.report.events).toContainEqual(expect.objectContaining({
     kind: 'transcript', speaker: 'me', similarity: 1
   }))

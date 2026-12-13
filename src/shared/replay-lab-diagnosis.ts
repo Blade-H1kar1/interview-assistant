@@ -14,6 +14,26 @@ function fmtPct(value?: number): string {
   return value == null ? 'N/A' : `${(value * 100).toFixed(1)}%`
 }
 
+function latency(values: number[]) {
+  values.sort((a, b) => a - b)
+  return {
+    median: values[Math.floor(values.length / 2)],
+    p95: values[Math.ceil(values.length * 0.95) - 1],
+    max: values.at(-1)
+  }
+}
+
+export function evaluateLatency(qa: LabEvent[]) {
+  const wait = latency(qa.flatMap(e => e.waitMs ?? []))
+  const first = latency(qa.flatMap(e => e.firstMs ?? []))
+  const e2e = latency(qa.flatMap(e => e.waitMs != null && e.firstMs != null ? [e.waitMs + e.firstMs] : []))
+  return {
+    waitMs: wait.median, waitP95Ms: wait.p95, waitMaxMs: wait.max,
+    firstMs: first.median, firstP95Ms: first.p95, firstMaxMs: first.max,
+    e2eFirstMs: e2e.median, e2eFirstP95Ms: e2e.p95, e2eFirstMaxMs: e2e.max
+  }
+}
+
 function fmtMs(value?: number): string {
   return value == null ? 'N/A' : `${Math.round(value)} ms`
 }
@@ -74,6 +94,7 @@ export function usageSummary(m: LabReport['metrics']): string {
 
 export function formatAiDiagnosis(report: LabReport, sceneName: string): string {
   const { config: c, metrics: m, diagnosis } = report
+  const tail = evaluateLatency(report.events.filter(e => e.kind === 'qa'))
   const lines: string[] = [
     `# Replay Lab AI 诊断报告`,
     ``,
@@ -95,11 +116,14 @@ export function formatAiDiagnosis(report: LabReport, sceneName: string): string 
     `| 说话人准确率 | ${fmtPct(m.speakerAccuracy)} |`,
     `| 估算误触发率 | ${fmtPct(m.falseRate)} |`,
     `| 估算漏触发率 | ${fmtPct(m.missedRate)} |`,
-    `| 触发等待延迟 (waitMs 中位数) | ${fmtMs(m.waitMs)} |`,
-    `| 模型首字延迟 (firstMs 中位数) | ${fmtMs(m.firstMs)} |`,
-    `| 端到端首字延迟 (wait+first) | ${fmtMs(m.e2eFirstMs)} |`,
     `| 问答终态分布 | ${m.qaCounts ? `done=${m.qaCounts.done}, skipped=${m.qaCounts.skipped}, aborted=${m.qaCounts.aborted}, error=${m.qaCounts.error}` : 'N/A'} |`,
-    `| Token 用量 | ${c.mode === 'ai' ? usageSummary(m) : 'N/A'} |`
+    `| Token 用量 | ${c.mode === 'ai' ? usageSummary(m) : 'N/A'} |`,
+    ``,
+    `| 延迟 | 中位数 | P95 | 最大值 |`,
+    `| --- | --- | --- | --- |`,
+    `| 触发等待延迟 | ${fmtMs(m.waitMs)} | ${fmtMs(tail.waitP95Ms)} | ${fmtMs(tail.waitMaxMs)} |`,
+    `| 模型首字延迟 | ${fmtMs(m.firstMs)} | ${fmtMs(tail.firstP95Ms)} | ${fmtMs(tail.firstMaxMs)} |`,
+    `| 端到端首字延迟 | ${fmtMs(m.e2eFirstMs)} | ${fmtMs(tail.e2eFirstP95Ms)} | ${fmtMs(tail.e2eFirstMaxMs)} |`
   ]
 
   if (diagnosis) {

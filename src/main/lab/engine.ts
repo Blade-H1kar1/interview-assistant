@@ -21,6 +21,7 @@ interface ReplayInput {
   llmClient?: LlmClientPort
   asrProvider?: AsrProviderPort
   asrKey?: string
+  offlineStreamMs?: number
 }
 
 function observeTranscripts(core: ApplicationCore, report: LabReport, fail: (message: string) => void, now: () => number) {
@@ -32,10 +33,6 @@ function observeTranscripts(core: ApplicationCore, report: LabReport, fail: (mes
       const row: LabEvent = {
         kind: 'transcript', text, speaker, finalAt: now(),
         start: report.offset + startMs, end: report.offset + endMs
-      }
-      if (report.config.voiceprint && event.channel === 'mic' && endMs > startMs) {
-        const pcm = core.sliceMicPcmBuffer(startMs, endMs)
-        if (pcm.length) row.similarity = core.verifyVoiceprint(pcm).similarity
       }
       segments.set(id, row)
       report.events.push(row)
@@ -169,7 +166,10 @@ export async function runReplay(input: ReplayInput): Promise<void> {
           if (final?.finalAt != null) row.waitMs = Math.max(0, row.start - final.finalAt)
         })
       }
-      return model.streamChat(request, onDelta)
+      const response = model.streamChat(request, onDelta)
+      const duration = input.offlineStreamMs
+      if (!clock || !duration) return response
+      return new Promise<string>(resolve => clock.setTimeout(() => resolve(response), duration))
     },
     completeChat: model.completeChat && (async (request) => {
       background++
@@ -198,6 +198,11 @@ export async function runReplay(input: ReplayInput): Promise<void> {
       voiceprintMatcher: config.voiceprint ? voiceprintMatcher : undefined,
       onPipelineTrace: (event) => {
         const at = time()
+        // 单麦分类轨迹紧随对应的定稿事件同步发出。
+        if (event.stage === 'voiceprint' && event.action === 'classify' && typeof event.detail?.similarity === 'number') {
+          const row = report.events.at(-1)
+          if (row?.kind === 'transcript' && row.text === event.text) row.similarity = event.detail.similarity
+        }
         report.events.push({
           kind: 'trace',
           start: at,
@@ -241,7 +246,10 @@ export async function runReplay(input: ReplayInput): Promise<void> {
     await setImmediate()
     while (qa.pending.size || background) {
       check()
-      await wait(40, undefined, { signal })
+      if (clock) {
+        clock.advanceMs(40)
+        await setImmediate()
+      } else await wait(40, undefined, { signal })
     }
     check()
   } finally {

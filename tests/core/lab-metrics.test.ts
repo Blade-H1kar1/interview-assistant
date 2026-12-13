@@ -31,6 +31,28 @@ it('合并的追问计作同一轮，候选人反问计作误触发，跳过结�
   expect(result.accuracy).toBeUndefined()
 })
 
+it('按标准台词逐条计分，粘连吞掉的提问和没有转写的台词均计错', () => {
+  const result = evaluate([
+    { kind: 'reference', start: 0, end: 19000, speaker: 'me', text: '回答' },
+    { kind: 'reference', start: 19000, end: 20000, speaker: 'interviewer', text: '追问' },
+    { kind: 'reference', start: 20000, end: 21000, speaker: 'me', text: '漏句' },
+    { kind: 'transcript', start: 0, end: 20000, speaker: 'me', text: '回答追问' }
+  ], true)
+  expect(result.speakerAccuracy).toBeCloseTo(1 / 3)
+})
+
+it('延迟取最近秩 P95 与最大值，端到端延迟只计同一问答内的成对数据', () => {
+  const events: LabEvent[] = Array.from({ length: 20 }, (_, i) => ({
+    kind: 'qa', start: i, end: i + 1, text: '问题', waitMs: 20 - i, firstMs: i * 2
+  }))
+  events.push({ kind: 'qa', start: 21, end: 22, text: '中止', waitMs: 6000 })
+  expect(evaluate(events, false)).toMatchObject({
+    waitMs: 11, waitP95Ms: 20, waitMaxMs: 6000,
+    firstMs: 20, firstP95Ms: 36, firstMaxMs: 38,
+    e2eFirstMs: 30, e2eFirstP95Ms: 38, e2eFirstMaxMs: 39
+  })
+})
+
 it('精修不覆盖原始转写的评分', () => {
   const result = evaluate([
     { kind: 'reference', start: 0, end: 1000, text: '索引' },
@@ -76,5 +98,6 @@ it('生成面向 AI 调试的诊断摘要，包含漏答窗口内的决策轨迹
   expect(md).toContain('漏触发轮次 (1)')
   expect(md).toContain('TRACE trigger.suppressed reason=speaker_me')
   expect(md).toContain('重复触发轮次 #1')
-  expect(md).toContain('触发等待延迟')
+  expect(md).toContain('| 延迟 | 中位数 | P95 | 最大值 |')
+  expect(md).toContain('| 触发等待延迟 | 350 ms | 350 ms | 350 ms |')
 })
