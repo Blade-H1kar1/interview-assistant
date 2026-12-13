@@ -14,7 +14,6 @@ import {
   type AudioCaptureStatus,
   type AudioChannel,
   type CreateInterviewSessionInput,
-  type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
   type DesktopEvent,
@@ -26,7 +25,6 @@ import {
   type ImportDocumentOptions,
   type InterviewSession,
   type InterviewSessionDetail,
-  type KnowledgeBase,
   type KnowledgeDocument,
   type LlmConfigSummary,
   type LlmConnectionTarget,
@@ -47,7 +45,6 @@ import {
   type UpdateAppSettingsInput,
   type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
-  type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
@@ -152,8 +149,7 @@ interface AppState {
   streamingQa: StreamingQaState | null
   pendingQa: PendingQa | null
   resumes: Resume[]
-  knowledgeBases: KnowledgeBase[]
-  knowledgeDocumentsByKbId: Record<string, KnowledgeDocument[]>
+  knowledgeDocuments: KnowledgeDocument[]
   bootstrap: () => Promise<void>
   setActiveNav: (nav: NavSection) => void
   clearError: () => void
@@ -225,46 +221,23 @@ interface AppState {
   importResumeFile: (filePath: string, options?: ImportDocumentOptions) => Promise<Resume>
   updateResume: (id: string, input: UpdateResumeInput) => Promise<Resume>
   deleteResume: (id: string) => Promise<void>
-  createKnowledgeBase: (input: CreateKnowledgeBaseInput) => Promise<KnowledgeBase>
-  updateKnowledgeBase: (id: string, input: UpdateKnowledgeBaseInput) => Promise<KnowledgeBase>
-  deleteKnowledgeBase: (id: string) => Promise<void>
-  loadKnowledgeDocuments: (kbId: string) => Promise<void>
   createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) => Promise<KnowledgeDocument>
   importKnowledgeDocumentFiles: (
-    kbId: string,
     filePaths: string[],
     options?: ImportDocumentOptions
   ) => Promise<KnowledgeDocument[]>
   updateKnowledgeDocument: (
-    kbId: string,
     id: string,
     input: UpdateKnowledgeDocumentInput
   ) => Promise<KnowledgeDocument>
   toggleDocumentPin: (docId: string, isPinned: boolean) => Promise<KnowledgeDocument>
-  deleteKnowledgeDocument: (kbId: string, id: string) => Promise<void>
-  enrichKnowledgeDocument: (kbId: string, docId: string) => Promise<void>
+  deleteKnowledgeDocument: (id: string) => Promise<void>
+  enrichKnowledgeDocument: (docId: string) => Promise<void>
   extractHotwords: (targetType: HotwordExtractTargetType, targetId: string) => Promise<string[]>
 }
 
 function formatErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : '操作失败，请稍后重试'
-}
-
-async function refreshKnowledgeBaseDocs(
-  set: (updater: (state: AppState) => Partial<AppState>) => void,
-  kbId: string
-): Promise<void> {
-  const [docs, knowledgeBases] = await Promise.all([
-    window.interviewAssist.listKnowledgeDocuments(kbId),
-    window.interviewAssist.listKnowledgeBases()
-  ])
-  set((state) => ({
-    knowledgeBases,
-    knowledgeDocumentsByKbId: {
-      ...state.knowledgeDocumentsByKbId,
-      [kbId]: docs
-    }
-  }))
 }
 
 async function runSessionTransition(
@@ -334,8 +307,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   streamingQa: null,
   pendingQa: null,
   resumes: [],
-  knowledgeBases: [],
-  knowledgeDocumentsByKbId: {},
+  knowledgeDocuments: [],
 
   bootstrap: async () => {
     const load = beginHydration()
@@ -353,7 +325,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeQaStream,
         sessions,
         resumes,
-        knowledgeBases
+        knowledgeDocuments
       ] = await Promise.all([
         window.interviewAssist.getSettings(),
         window.interviewAssist.getDesktopWindowState(),
@@ -365,7 +337,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.interviewAssist.getActiveQaStream(),
         window.interviewAssist.listSessions(),
         window.interviewAssist.listResumes(),
-        window.interviewAssist.listKnowledgeBases()
+        window.interviewAssist.listKnowledgeDocuments()
       ])
 
       if (hydration !== load) return
@@ -399,7 +371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         sessions,
         activeSessionDetail,
         resumes,
-        knowledgeBases,
+        knowledgeDocuments,
         initialized: true,
         busy: false
       })
@@ -623,18 +595,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'knowledgeDocumentUpdated') {
-      set((state) => {
-        const existing = state.knowledgeDocumentsByKbId[event.document.kbId]
-        if (!existing) return state
-        return {
-          knowledgeDocumentsByKbId: {
-            ...state.knowledgeDocumentsByKbId,
-            [event.document.kbId]: existing.map((doc) =>
-              doc.id === event.document.id ? event.document : doc
-            )
-          }
-        }
-      })
+      set((state) => ({
+        knowledgeDocuments: state.knowledgeDocuments.map((doc) =>
+          doc.id === event.document.id ? event.document : doc
+        )
+      }))
     }
   },
 
@@ -1189,79 +1154,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  createKnowledgeBase: async (input) => {
-    set({ busy: true, error: null })
-    try {
-      const created = await window.interviewAssist.createKnowledgeBase(input)
-      const knowledgeBases = await window.interviewAssist.listKnowledgeBases()
-      set({ knowledgeBases, busy: false })
-      return created
-    } catch (err) {
-      set({ error: formatErrorMessage(err), busy: false })
-      throw err
-    }
-  },
-
-  updateKnowledgeBase: async (id, input) => {
-    set({ busy: true, error: null })
-    try {
-      const updated = await window.interviewAssist.updateKnowledgeBase(id, input)
-      const knowledgeBases = await window.interviewAssist.listKnowledgeBases()
-      set({ knowledgeBases, busy: false })
-      return updated
-    } catch (err) {
-      set({ error: formatErrorMessage(err), busy: false })
-      throw err
-    }
-  },
-
-  deleteKnowledgeBase: async (id) => {
-    set({ busy: true, error: null })
-    try {
-      await window.interviewAssist.deleteKnowledgeBase(id)
-      const [knowledgeBases, sessions] = await Promise.all([
-        window.interviewAssist.listKnowledgeBases(),
-        window.interviewAssist.listSessions()
-      ])
-      const nextDocsMap = { ...get().knowledgeDocumentsByKbId }
-      delete nextDocsMap[id]
-      const current = get().activeSessionDetail
-      const activeSessionDetail =
-        current && current.session.mountedKbIds.includes(id)
-          ? await window.interviewAssist.getSessionDetail(current.session.id)
-          : current
-      set({
-        knowledgeBases,
-        knowledgeDocumentsByKbId: nextDocsMap,
-        sessions,
-        activeSessionDetail,
-        busy: false
-      })
-    } catch (err) {
-      set({ error: formatErrorMessage(err), busy: false })
-    }
-  },
-
-  loadKnowledgeDocuments: async (kbId) => {
-    try {
-      const docs = await window.interviewAssist.listKnowledgeDocuments(kbId)
-      set((state) => ({
-        knowledgeDocumentsByKbId: {
-          ...state.knowledgeDocumentsByKbId,
-          [kbId]: docs
-        }
-      }))
-    } catch (err) {
-      set({ error: formatErrorMessage(err) })
-    }
-  },
-
   createKnowledgeDocument: async (input) => {
     set({ busy: true, error: null })
     try {
       const created = await window.interviewAssist.createKnowledgeDocument(input)
-      await refreshKnowledgeBaseDocs(set, input.kbId)
-      set({ busy: false })
+      const knowledgeDocuments = await window.interviewAssist.listKnowledgeDocuments()
+      set({ knowledgeDocuments, busy: false })
       return created
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
@@ -1269,34 +1167,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  importKnowledgeDocumentFiles: async (kbId, filePaths, options) => {
+  importKnowledgeDocumentFiles: async (filePaths, options) => {
     if (filePaths.length === 0) return []
     set({ busy: true, error: null })
     const imported: KnowledgeDocument[] = []
     try {
       for (const filePath of filePaths) {
         imported.push(
-          await window.interviewAssist.importKnowledgeDocumentFile(kbId, filePath, options)
+          await window.interviewAssist.importKnowledgeDocumentFile(filePath, options)
         )
       }
-      await refreshKnowledgeBaseDocs(set, kbId)
-      set({ busy: false })
+      const knowledgeDocuments = await window.interviewAssist.listKnowledgeDocuments()
+      set({ knowledgeDocuments, busy: false })
       return imported
     } catch (err) {
       if (imported.length > 0) {
-        await refreshKnowledgeBaseDocs(set, kbId)
+        const knowledgeDocuments = await window.interviewAssist.listKnowledgeDocuments()
+        set({ knowledgeDocuments })
       }
       set({ error: formatErrorMessage(err), busy: false })
       throw err
     }
   },
 
-  updateKnowledgeDocument: async (kbId, id, input) => {
+  updateKnowledgeDocument: async (id, input) => {
     set({ busy: true, error: null })
     try {
       const updated = await window.interviewAssist.updateKnowledgeDocument(id, input)
-      await refreshKnowledgeBaseDocs(set, kbId)
-      set({ busy: false })
+      const knowledgeDocuments = await window.interviewAssist.listKnowledgeDocuments()
+      set({ knowledgeDocuments, busy: false })
       return updated
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
@@ -1308,16 +1207,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ error: null })
     try {
       const updated = await window.interviewAssist.updateKnowledgeDocument(docId, { isPinned })
-      set((state) => {
-        const existing = state.knowledgeDocumentsByKbId[updated.kbId]
-        if (!existing) return state
-        return {
-          knowledgeDocumentsByKbId: {
-            ...state.knowledgeDocumentsByKbId,
-            [updated.kbId]: existing.map((doc) => (doc.id === updated.id ? updated : doc))
-          }
-        }
-      })
+      set((state) => ({
+        knowledgeDocuments: state.knowledgeDocuments.map((doc) =>
+          doc.id === updated.id ? updated : doc
+        )
+      }))
       return updated
     } catch (err) {
       set({ error: formatErrorMessage(err) })
@@ -1325,31 +1219,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  deleteKnowledgeDocument: async (kbId, id) => {
+  deleteKnowledgeDocument: async (id) => {
     set({ busy: true, error: null })
     try {
       await window.interviewAssist.deleteKnowledgeDocument(id)
-      await refreshKnowledgeBaseDocs(set, kbId)
-      set({ busy: false })
+      const [knowledgeDocuments, sessions] = await Promise.all([
+        window.interviewAssist.listKnowledgeDocuments(),
+        window.interviewAssist.listSessions()
+      ])
+      const current = get().activeSessionDetail
+      const activeSessionDetail =
+        current && current.session.mountedKbIds.includes(id)
+          ? await window.interviewAssist.getSessionDetail(current.session.id)
+          : current
+      set({ knowledgeDocuments, sessions, activeSessionDetail, busy: false })
     } catch (err) {
       set({ error: formatErrorMessage(err), busy: false })
     }
   },
 
-  enrichKnowledgeDocument: async (kbId, docId) => {
+  enrichKnowledgeDocument: async (docId) => {
     set({ error: null })
     try {
       const updated = await window.interviewAssist.enrichKnowledgeDocument(docId)
-      set((state) => {
-        const existing = state.knowledgeDocumentsByKbId[kbId]
-        if (!existing) return state
-        return {
-          knowledgeDocumentsByKbId: {
-            ...state.knowledgeDocumentsByKbId,
-            [kbId]: existing.map((doc) => (doc.id === updated.id ? updated : doc))
-          }
-        }
-      })
+      set((state) => ({
+        knowledgeDocuments: state.knowledgeDocuments.map((doc) =>
+          doc.id === updated.id ? updated : doc
+        )
+      }))
     } catch (err) {
       set({ error: formatErrorMessage(err) })
     }
@@ -1365,9 +1262,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             item.id === targetId ? { ...item, hotwords: result.hotwords } : item
           )
         }))
-      } else if (targetType === 'knowledgeBase') {
+      } else if (targetType === 'knowledgeDocument') {
         set((state) => ({
-          knowledgeBases: state.knowledgeBases.map((item) =>
+          knowledgeDocuments: state.knowledgeDocuments.map((item) =>
             item.id === targetId ? { ...item, hotwords: result.hotwords } : item
           )
         }))

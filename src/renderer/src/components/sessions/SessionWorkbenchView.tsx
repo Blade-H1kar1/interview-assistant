@@ -45,7 +45,7 @@ import {
   type ExportSessionMarkdownInput,
   type ExportSessionMarkdownResult,
   type InterviewSessionDetail,
-  type KnowledgeBase,
+  type KnowledgeDocument,
   type LlmConfigSummary,
   type ManualSpeaker,
   type Resume,
@@ -80,7 +80,7 @@ import { MarkdownExportPopover } from './MarkdownExportPopover'
 interface SessionWorkbenchViewProps {
   detail: InterviewSessionDetail
   resumes: Resume[]
-  knowledgeBases: KnowledgeBase[]
+  knowledgeDocuments: KnowledgeDocument[]
   settings: AppSettings
   llmConfig: LlmConfigSummary
   asrConfig: AsrConfigSummary

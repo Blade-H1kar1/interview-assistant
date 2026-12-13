@@ -4,10 +4,11 @@ import type {
   CaptureMode,
   CreateInterviewSessionInput,
   InterviewSession,
-  KnowledgeBase,
+  KnowledgeDocument,
   Resume
 } from '@shared/domain'
 import { HotwordsEditor } from '@renderer/components/common/HotwordsEditor'
+import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -25,7 +26,7 @@ interface SessionFormDialogProps {
   mode: 'create' | 'edit'
   initialSession?: InterviewSession | null
   resumes: Resume[]
-  knowledgeBases: KnowledgeBase[]
+  knowledgeDocuments: KnowledgeDocument[]
   submitting?: boolean
   onOpenChange: (open: boolean) => void
   onSubmit: (values: NonNullable<CreateInterviewSessionInput>) => Promise<void>
@@ -37,7 +38,7 @@ export function SessionFormDialog({
   mode,
   initialSession,
   resumes,
-  knowledgeBases,
+  knowledgeDocuments,
   submitting = false,
   onOpenChange,
   onSubmit,
@@ -242,21 +243,21 @@ export function SessionFormDialog({
 
             <div>
               <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
-                挂载知识库（可选，支持多选；已选 {mountedKbIds.length} 个）
+                挂载知识文档（可选，支持多选；已选 {mountedKbIds.length} 篇）
               </label>
-              {knowledgeBases.length === 0 ? (
+              {knowledgeDocuments.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-muted)]">
-                  暂无知识库，可前往左侧「知识库」模块创建并导入知识文档
+                  暂无知识文档，可前往左侧「知识库」模块新建或导入
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {knowledgeBases.map((kb) => {
-                    const selected = mountedKbIds.includes(kb.id)
+                  {knowledgeDocuments.map((doc) => {
+                    const selected = mountedKbIds.includes(doc.id)
                     return (
                       <button
-                        key={kb.id}
+                        key={doc.id}
                         type="button"
-                        onClick={() => toggleKb(kb.id)}
+                        onClick={() => toggleKb(doc.id)}
                         className={cn(
                           'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors cursor-pointer',
                           selected
@@ -265,9 +266,14 @@ export function SessionFormDialog({
                         )}
                       >
                         {selected && <Check className="h-3.5 w-3.5" />}
-                        <span>{kb.name}</span>
+                        <span>{doc.title}</span>
+                        {doc.isPinned && (
+                          <Badge tone="accent" className="px-1.5 py-0 text-[10px]">
+                            常驻
+                          </Badge>
+                        )}
                         <span className="text-[11px] opacity-75">
-                          ({kb.documentCount} 篇 / {kb.totalCharCount} 字)
+                          ({doc.charCount} 字)
                         </span>
                       </button>
                     )

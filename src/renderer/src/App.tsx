@@ -50,8 +50,7 @@ export function App(): React.JSX.Element {
     streamingQa,
     pendingQa,
     resumes,
-    knowledgeBases,
-    knowledgeDocumentsByKbId,
+    knowledgeDocuments,
     bootstrap,
     setActiveNav,
     clearError,
@@ -103,10 +102,6 @@ export function App(): React.JSX.Element {
     importResumeFile,
     updateResume,
     deleteResume,
-    createKnowledgeBase,
-    updateKnowledgeBase,
-    deleteKnowledgeBase,
-    loadKnowledgeDocuments,
     createKnowledgeDocument,
     importKnowledgeDocumentFiles,
     updateKnowledgeDocument,
@@ -260,7 +255,7 @@ export function App(): React.JSX.Element {
           <SessionWorkbenchView
             detail={activeSessionDetail}
             resumes={resumes}
-            knowledgeBases={knowledgeBases}
+            knowledgeDocuments={knowledgeDocuments}
             settings={settings}
             llmConfig={llmConfig}
             asrConfig={asrConfig}
@@ -295,7 +290,7 @@ export function App(): React.JSX.Element {
         <SessionListView
           sessions={sessions}
           resumes={resumes}
-          knowledgeBases={knowledgeBases}
+          knowledgeDocuments={knowledgeDocuments}
           audioCaptureStatus={audioCaptureStatus}
           busy={busy}
           onQuickStart={async () => {
@@ -330,13 +325,8 @@ export function App(): React.JSX.Element {
     if (activeNav === 'knowledgeBases') {
       return (
         <KnowledgeBasesView
-          knowledgeBases={knowledgeBases}
-          documentsByKbId={knowledgeDocumentsByKbId}
+          documents={knowledgeDocuments}
           busy={busy}
-          onLoadDocuments={loadKnowledgeDocuments}
-          onCreateKnowledgeBase={createKnowledgeBase}
-          onUpdateKnowledgeBase={updateKnowledgeBase}
-          onDeleteKnowledgeBase={deleteKnowledgeBase}
           onCreateDocument={createKnowledgeDocument}
           onPickAndInspectFiles={pickAndInspectDocumentFiles}
           onImportDocumentFiles={importKnowledgeDocumentFiles}
@@ -344,7 +334,7 @@ export function App(): React.JSX.Element {
           onToggleDocumentPin={toggleDocumentPin}
           onDeleteDocument={deleteKnowledgeDocument}
           onEnrichDocument={enrichKnowledgeDocument}
-          onExtractHotwords={(kbId) => extractHotwords('knowledgeBase', kbId)}
+          onExtractHotwords={(docId) => extractHotwords('knowledgeDocument', docId)}
         />
       )
     }

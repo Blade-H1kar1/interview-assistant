@@ -190,9 +190,7 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
       title: '张三-前端架构简历',
       content: '主导跨端桌面客户端架构重构，首屏渲染耗时下降 45%。'
     })
-    const kb = core.createKnowledgeBase({ name: '前端工程化' })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const kbDoc = core.createKnowledgeDocument({
       title: '性能优化笔记',
       content: '通过虚拟列表和增量水合降低长列表渲染压力。'
     })
@@ -202,7 +200,7 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
       position: '高级前端工程师',
       jd: '负责桌面客户端性能与稳定性建设',
       resumeId: resume.id,
-      mountedKbIds: [kb.id],
+      mountedKbIds: [kbDoc.id],
       captureMode: 'dual'
     })
 
@@ -253,7 +251,7 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
     expect(file1.content).toContain('### 第 1 题：客户端性能优化怎么做？')
     expect(file1.content).toContain('### 第 2 题：请分析这张火焰图瓶颈')
     expect(file1.content).toContain('简历：张三-前端架构简历')
-    expect(file1.content).toContain('知识库：前端工程化')
+    expect(file1.content).toContain('知识库：性能优化笔记')
     expect(file1.content).toContain('核心要点')
     expect(file1.content).toContain('展开详述')
     expect(file1.content).not.toContain('完整转写片段时间轴')

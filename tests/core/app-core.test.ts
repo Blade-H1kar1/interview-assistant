@@ -356,18 +356,13 @@ describe('ApplicationCore — Interview Session Lifecycle', () => {
     const updatedResume = core.updateResume(resume.id, { hotwords: ['Raft', 'TiKV'] })
     expect(updatedResume.hotwords).toEqual(['Raft', 'TiKV'])
 
-    const kb = core.createKnowledgeBase({
-      name: '分布式存储',
-      hotwords: ['LSM-Tree', 'RocksDB']
-    })
-    expect(kb.hotwords).toEqual(['LSM-Tree', 'RocksDB'])
-
     const doc = core.createKnowledgeDocument({
-      kbId: kb.id,
       title: '必读核心架构',
       content: '核心内容',
-      isPinned: true
+      isPinned: true,
+      hotwords: ['LSM-Tree', 'RocksDB']
     })
+    expect(doc.hotwords).toEqual(['LSM-Tree', 'RocksDB'])
     expect(doc.isPinned).toBe(true)
     const unpinned = core.updateKnowledgeDocument(doc.id, { isPinned: false })
     expect(unpinned.isPinned).toBe(false)

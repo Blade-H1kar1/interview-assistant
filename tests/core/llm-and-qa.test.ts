@@ -422,11 +422,10 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       content: '负责交易核心系统稳定性与高并发架构演进。',
       hotwords: ['Sentinel', 'Redisson']
     })
-    const kb = core.createKnowledgeBase({ name: '中间件题库', hotwords: ['Kafka'] })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const pinnedDoc = core.createKnowledgeDocument({
       title: '核心交易架构',
       isPinned: true,
+      hotwords: ['Kafka'],
       content: '交易核心采用读写分离与本地缓存二级兜底。'
     })
     const filler = (topic: string): string =>
@@ -435,13 +434,11 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
         (_, i) =>
           `## ${topic} 详情 ${i + 1}\n工程实践中需要结合业务吞吐特征制定容量评估与压测基准，持续观测内存水位、连接池利用率与毛刺抖动情况。`
       ).join('\n\n')
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const redisDoc = core.createKnowledgeDocument({
       title: 'Redis 缓存架构',
       content: '## 布隆过滤器防穿透\n网关前置 BloomFilter_Unique_Token 拦截恶意不存在 Key。\n\n' + filler('Redis')
     })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const kafkaDoc = core.createKnowledgeDocument({
       title: 'Kafka 消费模型',
       content: '## Rebalance 优化\n通过 CooperativeStickyAssignor_Unique_Token 减少消费组重平衡停顿。\n\n' + filler('Kafka')
     })
@@ -450,7 +447,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       title: 'KV Cache 稳定性测试',
       position: '高级后端工程师',
       resumeId: resume.id,
-      mountedKbIds: [kb.id]
+      mountedKbIds: [pinnedDoc.id, redisDoc.id, kafkaDoc.id]
     })
 
     llmClient.nextChunks = ['### 核心要点\n前置布隆过滤器。\n### 展开详述\n在网关层拦截不存在的 Key。']
@@ -1152,7 +1149,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     core.close()
   })
 
-  it('routes offline hotword extraction through offlineLlmRunner and falls back silently to HTTP API with high reasoningEffort when CLI fails', async () => {
+  it('routes offline hotword extraction through offlineLlmRunner and falls back silently to HTTP API with none reasoningEffort when CLI fails', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const llmClient = new FakeLlmClient()
@@ -1193,14 +1190,14 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(cliCalls[0].engine).toBe('codex')
     expect(llmClient.streamRequests).toHaveLength(0)
 
-    // 2. CLI throws: silently falls back to HTTP API with reasoningEffort: 'high'
+    // 2. CLI throws: silently falls back to HTTP API with reasoningEffort: 'none'
     shouldFailCli = true
     llmClient.nextChunks = ['["ClickHouse", "TiDB", "Flink"]']
     const fallbackResult = await core.extractHotwords({ targetType: 'resume', targetId: resume.id })
     expect(fallbackResult.hotwords).toEqual(['ClickHouse', 'TiDB', 'Flink'])
     expect(cliCalls).toHaveLength(2)
     expect(llmClient.streamRequests).toHaveLength(1)
-    expect(llmClient.streamRequests[0].reasoningEffort).toBe('high')
+    expect(llmClient.streamRequests[0].reasoningEffort).toBe('none')
 
     core.close()
   })
@@ -1455,10 +1452,8 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       apiKey: 'sk-primary-1234567890abcd'
     })
 
-    const kb = core.createKnowledgeBase({ name: '分布式知识库' })
     llmClient.nextCompleteResponses.push('{"0": ["Redis 集群", "缓存分片"]}')
     core.createKnowledgeDocument({
-      kbId: kb.id,
       title: 'Redis 集群',
       content: 'Redis Cluster 通过 16384 个槽位分片管理数据。'
     })

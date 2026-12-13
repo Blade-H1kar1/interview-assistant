@@ -36,7 +36,7 @@ const fixtures = {
   [ipc.AUDIO_GET_STATUS]: { ...DEFAULT_AUDIO_CAPTURE_STATUS, active: true, sessionId },
   [ipc.SESSIONS_LIST]: [session],
   [ipc.RESUMES_LIST]: [],
-  [ipc.KBS_LIST]: []
+  [ipc.KB_DOCS_LIST]: []
 }
 for (const [channel, value] of Object.entries(fixtures)) ipcMain.handle(channel, () => value)
 ipcMain.handle(ipc.QA_GET_ACTIVE_STREAM, () => snapshot)

@@ -6,7 +6,6 @@ import type {
   AudioCaptureStatus,
   AudioChannel,
   CreateInterviewSessionInput,
-  CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   DesktopEvent,
@@ -19,7 +18,6 @@ import type {
   ImportDocumentOptions,
   InterviewSession,
   InterviewSessionDetail,
-  KnowledgeBase,
   KnowledgeDocument,
   LlmConfigSummary,
   LlmConnectionTarget,
@@ -38,7 +36,6 @@ import type {
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
   UpdateInterviewSessionInput,
-  UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
   UpdateResumeInput,
@@ -94,10 +91,6 @@ export const IPC_CHANNELS = {
   RESUMES_IMPORT_FILE: 'resumes:importFile',
   RESUMES_UPDATE: 'resumes:update',
   RESUMES_DELETE: 'resumes:delete',
-  KBS_LIST: 'kbs:list',
-  KBS_CREATE: 'kbs:create',
-  KBS_UPDATE: 'kbs:update',
-  KBS_DELETE: 'kbs:delete',
   KB_DOCS_LIST: 'kbDocs:list',
   KB_DOCS_CREATE: 'kbDocs:create',
   KB_DOCS_IMPORT_FILE: 'kbDocs:importFile',
@@ -178,14 +171,9 @@ export interface InterviewAssistApi {
   importResumeFile(filePath: string, options?: ImportDocumentOptions): Promise<Resume>
   updateResume(id: string, input: UpdateResumeInput): Promise<Resume>
   deleteResume(id: string): Promise<void>
-  listKnowledgeBases(): Promise<KnowledgeBase[]>
-  createKnowledgeBase(input: CreateKnowledgeBaseInput): Promise<KnowledgeBase>
-  updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): Promise<KnowledgeBase>
-  deleteKnowledgeBase(id: string): Promise<void>
-  listKnowledgeDocuments(kbId: string): Promise<KnowledgeDocument[]>
+  listKnowledgeDocuments(): Promise<KnowledgeDocument[]>
   createKnowledgeDocument(input: CreateKnowledgeDocumentInput): Promise<KnowledgeDocument>
   importKnowledgeDocumentFile(
-    kbId: string,
     filePath: string,
     options?: ImportDocumentOptions
   ): Promise<KnowledgeDocument>

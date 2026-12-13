@@ -301,15 +301,16 @@ describe('ApplicationCore — ASR Config, Dual/Mic Capture, Echo Dedup & Ring Bu
       content: '主导 gRPC 与 Redis 集群升级',
       hotwords: ['gRPC', 'redis']
     })
-    const kb = core.createKnowledgeBase({
-      name: '中间件知识库',
+    const doc = core.createKnowledgeDocument({
+      title: '中间件知识库',
+      content: 'Kafka 与 ClickHouse 架构实践',
       hotwords: ['Kafka', 'ClickHouse']
     })
     const session = core.createSession({
       title: '基础架构面',
       jd: '熟悉 Kafka 和 Redis',
       resumeId: resume.id,
-      mountedKbIds: [kb.id],
+      mountedKbIds: [doc.id],
       hotwords: ['TiDB', 'GRPC']
     })
 

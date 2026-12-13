@@ -388,12 +388,6 @@ export function deleteDocumentChunks(db: SqliteDb, docId: string): void {
   db.prepare('DELETE FROM knowledge_chunks WHERE doc_id = ?').run(docId)
 }
 
-export function deleteKnowledgeBaseChunks(db: SqliteDb, kbId: string): void {
-  frequencyCache.delete(db)
-  db.prepare('DELETE FROM knowledge_chunks_fts WHERE kb_id = ?').run(kbId)
-  db.prepare('DELETE FROM knowledge_chunks WHERE kb_id = ?').run(kbId)
-}
-
 export interface InsertedKnowledgeChunk {
   id: string
   chunkIndex: number
@@ -424,34 +418,32 @@ export function replaceDocumentChunks(params: {
   db: SqliteDb
   generateId: () => string
   docId: string
-  kbId: string
   docTitle: string
   content: string
 }): InsertedKnowledgeChunk[] {
-  const { db, generateId, docId, kbId, docTitle, content } = params
+  const { db, generateId, docId, docTitle, content } = params
   deleteDocumentChunks(db, docId)
 
   const chunks = splitDocumentIntoChunks(content)
   if (chunks.length === 0) return []
 
   const insertChunk = db.prepare(
-    `INSERT INTO knowledge_chunks (id, doc_id, kb_id, chunk_index, content, search_tags)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO knowledge_chunks (id, doc_id, chunk_index, content, search_tags)
+     VALUES (?, ?, ?, ?, ?)`
   )
   const insertFts = db.prepare(
-    `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, kb_id, indexed_content)
-     VALUES (?, ?, ?, ?)`
+    `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, indexed_content)
+     VALUES (?, ?, ?)`
   )
 
   const inserted: InsertedKnowledgeChunk[] = []
   chunks.forEach((chunkContent, chunkIndex) => {
     const chunkId = generateId()
     const searchTags = ''
-    insertChunk.run(chunkId, docId, kbId, chunkIndex, chunkContent, searchTags)
+    insertChunk.run(chunkId, docId, chunkIndex, chunkContent, searchTags)
     insertFts.run(
       chunkId,
       docId,
-      kbId,
       tokenizeForFts(`${docTitle}\n${chunkContent}\n${searchTags}`)
     )
     inserted.push({ id: chunkId, chunkIndex, content: chunkContent })
@@ -475,22 +467,22 @@ export function updateKnowledgeChunksSearchTags(
   }
 
   const selectChunk = db.prepare(
-    'SELECT id, kb_id, content FROM knowledge_chunks WHERE id = ? AND doc_id = ?'
+    'SELECT id, content FROM knowledge_chunks WHERE id = ? AND doc_id = ?'
   )
   const updateChunk = db.prepare(
     'UPDATE knowledge_chunks SET search_tags = ? WHERE id = ? AND doc_id = ?'
   )
   const deleteFts = db.prepare('DELETE FROM knowledge_chunks_fts WHERE chunk_id = ?')
   const insertFts = db.prepare(
-    `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, kb_id, indexed_content)
-     VALUES (?, ?, ?, ?)`
+    `INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, indexed_content)
+     VALUES (?, ?, ?)`
   )
 
   frequencyCache.delete(db)
   let updatedCount = 0
   for (const update of updates) {
     const chunkRow = selectChunk.get(update.chunkId, docId) as
-      | { id: string; kb_id: string; content: string }
+      | { id: string; content: string }
       | undefined
     if (!chunkRow) continue
 
@@ -500,13 +492,35 @@ export function updateKnowledgeChunksSearchTags(
     insertFts.run(
       update.chunkId,
       docId,
-      chunkRow.kb_id,
       tokenizeForFts(`${docRow.title}\n${chunkRow.content}\n${searchTags}`)
     )
     updatedCount += 1
   }
 
   return updatedCount
+}
+
+export function refreshDocumentFtsTitle(
+  db: SqliteDb,
+  docId: string,
+  docTitle: string
+): void {
+  frequencyCache.delete(db)
+  const chunks = db
+    .prepare('SELECT id, content, search_tags FROM knowledge_chunks WHERE doc_id = ?')
+    .all(docId) as Array<{ id: string; content: string; search_tags?: string }>
+
+  db.prepare('DELETE FROM knowledge_chunks_fts WHERE doc_id = ?').run(docId)
+  const insertFts = db.prepare(
+    'INSERT INTO knowledge_chunks_fts (chunk_id, doc_id, indexed_content) VALUES (?, ?, ?)'
+  )
+  for (const chunk of chunks) {
+    insertFts.run(
+      chunk.id,
+      docId,
+      tokenizeForFts(`${docTitle}\n${chunk.content}\n${chunk.search_tags ?? ''}`)
+    )
+  }
 }
 
 export const CHUNK_ENRICHMENT_SYSTEM_PROMPT =
@@ -629,15 +643,14 @@ export function ensureKnowledgeIndexVersion(
   }
 
   const docs = db
-    .prepare('SELECT id, kb_id, title, content FROM knowledge_documents')
-    .all() as Array<{ id: string; kb_id: string; title: string; content: string }>
+    .prepare('SELECT id, title, content FROM knowledge_documents')
+    .all() as Array<{ id: string; title: string; content: string }>
 
   for (const doc of docs) {
     replaceDocumentChunks({
       db,
       generateId,
       docId: doc.id,
-      kbId: doc.kb_id,
       docTitle: doc.title,
       content: doc.content
     })
@@ -665,10 +678,8 @@ export interface RetrievedKnowledgeContext {
 }
 
 interface MountedDocRow {
-  kb_version: string
+  doc_version: string
   doc_id: string
-  kb_id: string
-  kb_name: string
   doc_title: string
   content: string
   char_count: number
@@ -677,8 +688,6 @@ interface MountedDocRow {
 
 interface Bm25HitRow {
   doc_id: string
-  kb_id: string
-  kb_name: string
   doc_title: string
   content: string
   search_tags?: string
@@ -709,31 +718,31 @@ function isDistinctiveToken(token: string, idfWeight: number): boolean {
 
 function computeTokenIdfProfile(params: {
   db: SqliteDb
-  kbVersions: Map<string, string>
+  docVersions: Map<string, string>
   excludedDocIds: string[]
   tokens: string[]
 }): TokenIdfProfile {
-  const { db, kbVersions, excludedDocIds, tokens } = params
-  const kbIds = [...kbVersions.keys()].sort()
+  const { db, docVersions, excludedDocIds, tokens } = params
+  const docIds = [...docVersions.keys()].sort()
   const uniqueTokens = Array.from(new Set(tokens.filter(Boolean)))
   const weights = new Map<string, number>()
-  if (uniqueTokens.length === 0 || kbIds.length === 0) {
+  if (uniqueTokens.length === 0 || docIds.length === 0) {
     return { weights, totalChunks: 0 }
   }
 
-  const kbPlaceholders = kbIds.map(() => '?').join(', ')
+  const docPlaceholders = docIds.map(() => '?').join(', ')
   const excludeDocClause =
     excludedDocIds.length > 0
       ? `AND doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
       : ''
 
-  const scope = JSON.stringify([kbIds.map(id => [id, kbVersions.get(id)]), [...excludedDocIds].sort()])
+  const scope = JSON.stringify([docIds.map(id => [id, docVersions.get(id)]), [...excludedDocIds].sort()])
   let cache = frequencyCache.get(db)
   if (cache?.scope !== scope) {
     const row = db.prepare(
       `SELECT COUNT(*) AS total FROM knowledge_chunks
-       WHERE kb_id IN (${kbPlaceholders}) ${excludeDocClause}`
-    ).get(...kbIds, ...excludedDocIds)
+       WHERE doc_id IN (${docPlaceholders}) ${excludeDocClause}`
+    ).get(...docIds, ...excludedDocIds)
     cache = { scope, totalChunks: Number(row?.total ?? 0), frequencies: new Map() }
     frequencyCache.set(db, cache)
   }
@@ -746,10 +755,10 @@ function computeTokenIdfProfile(params: {
     const rows = db.prepare(
       `SELECT terms.key AS idx, COUNT(*) AS df
        FROM json_each(?) terms CROSS JOIN knowledge_chunks_fts
-       WHERE kb_id IN (${kbPlaceholders}) ${excludeDocClause}
+       WHERE doc_id IN (${docPlaceholders}) ${excludeDocClause}
          AND knowledge_chunks_fts MATCH terms.value
        GROUP BY terms.key`
-    ).all(JSON.stringify(missing.map(token => buildFtsMatchClause([token]))), ...kbIds, ...excludedDocIds)
+    ).all(JSON.stringify(missing.map(token => buildFtsMatchClause([token]))), ...docIds, ...excludedDocIds)
     for (const token of missing) frequencies.set(token, 0)
     for (const row of rows) frequencies.set(missing[Number(row.idx)], Number(row.df))
   }
@@ -879,26 +888,25 @@ function scoreBm25Candidate(params: {
 
 export function retrieveKnowledgeContext(
   db: SqliteDb,
-  mountedKbIds: string[],
+  mountedDocIds: string[],
   questionText: string,
   options: RetrieveKnowledgeOptions = {}
 ): RetrievedKnowledgeContext {
-  const uniqueKbIds = Array.from(new Set(mountedKbIds.filter(Boolean)))
-  if (uniqueKbIds.length === 0) {
+  const uniqueDocIds = Array.from(new Set(mountedDocIds.filter(Boolean)))
+  if (uniqueDocIds.length === 0) {
     return { directBlocks: [], retrievedBlocks: [], sourceBadges: [], mode: 'none' }
   }
 
-  const placeholders = uniqueKbIds.map(() => '?').join(', ')
+  const placeholders = uniqueDocIds.map(() => '?').join(', ')
   const docs = db
     .prepare(
-      `SELECT d.id AS doc_id, d.kb_id, kb.name AS kb_name, d.title AS doc_title,
-              d.content, d.char_count, d.is_pinned, kb.updated_at AS kb_version
+      `SELECT d.id AS doc_id, d.title AS doc_title,
+              d.content, d.char_count, d.is_pinned, d.updated_at AS doc_version
        FROM knowledge_documents d
-       INNER JOIN knowledge_bases kb ON kb.id = d.kb_id
-       WHERE d.kb_id IN (${placeholders})
-       ORDER BY d.is_pinned DESC, kb.updated_at DESC, d.updated_at DESC`
+       WHERE d.id IN (${placeholders})
+       ORDER BY d.is_pinned DESC, d.updated_at DESC`
     )
-    .all(...uniqueKbIds) as unknown as MountedDocRow[]
+    .all(...uniqueDocIds) as unknown as MountedDocRow[]
 
   const nonEmptyDocs = docs.filter((doc) => doc.content.trim().length > 0)
   if (nonEmptyDocs.length === 0) {
@@ -910,7 +918,7 @@ export function retrieveKnowledgeContext(
   const directBlocks: string[] = []
   const directDocIds = new Set<string>()
   const overflowPinnedDocIds = new Set<string>()
-  const usedKbNames = new Set<string>()
+  const usedDocTitles = new Set<string>()
   let pinnedUsedChars = 0
 
   for (const doc of nonEmptyDocs) {
@@ -921,9 +929,9 @@ export function retrieveKnowledgeContext(
       continue
     }
     directDocIds.add(doc.doc_id)
-    usedKbNames.add(doc.kb_name)
+    usedDocTitles.add(doc.doc_title)
     pinnedUsedChars += trimmed.length
-    directBlocks.push(`【知识库：${doc.kb_name} / ${doc.doc_title}（置顶）】\n${trimmed}`)
+    directBlocks.push(`【知识库：${doc.doc_title}（置顶）】\n${trimmed}`)
   }
 
   const excludedDocIds = Array.from(
@@ -938,7 +946,7 @@ export function retrieveKnowledgeContext(
     return {
       directBlocks,
       retrievedBlocks: [],
-      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      sourceBadges: Array.from(usedDocTitles).map((title) => `知识库：${title}`),
       mode: directBlocks.length > 0 ? 'direct' : 'none'
     }
   }
@@ -954,7 +962,7 @@ export function retrieveKnowledgeContext(
     return {
       directBlocks,
       retrievedBlocks: [],
-      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      sourceBadges: Array.from(usedDocTitles).map((title) => `知识库：${title}`),
       mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
     }
   }
@@ -966,20 +974,19 @@ export function retrieveKnowledgeContext(
 
   const candidates = db
     .prepare(
-      `SELECT c.doc_id, c.kb_id, kb.name AS kb_name, d.title AS doc_title, c.content, c.search_tags,
+      `SELECT c.doc_id, d.title AS doc_title, c.content, c.search_tags,
               bm25(knowledge_chunks_fts) AS bm25_score
        FROM knowledge_chunks_fts fts
        INNER JOIN knowledge_chunks c ON c.id = fts.chunk_id
        INNER JOIN knowledge_documents d ON d.id = c.doc_id
-       INNER JOIN knowledge_bases kb ON kb.id = c.kb_id
-       WHERE fts.kb_id IN (${placeholders})
+       WHERE fts.doc_id IN (${placeholders})
          ${excludeClause}
          AND knowledge_chunks_fts MATCH ?
        ORDER BY bm25(knowledge_chunks_fts) ASC
        LIMIT ?`
     )
     .all(
-      ...uniqueKbIds,
+      ...uniqueDocIds,
       ...excludedDocIds,
       ftsQuery,
       BM25_CANDIDATE_LIMIT
@@ -989,14 +996,14 @@ export function retrieveKnowledgeContext(
     return {
       directBlocks,
       retrievedBlocks: [],
-      sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+      sourceBadges: Array.from(usedDocTitles).map((title) => `知识库：${title}`),
       mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
     }
   }
 
   const idfProfile = computeTokenIdfProfile({
     db,
-    kbVersions: new Map(docs.map(doc => [doc.kb_id, doc.kb_version])),
+    docVersions: new Map(docs.map(doc => [doc.doc_id, doc.doc_version])),
     excludedDocIds,
     tokens: [...primaryTokens, ...contextTokens]
   })
@@ -1042,17 +1049,17 @@ export function retrieveKnowledgeContext(
     }
     seenSnippets.add(dedupKey)
     usedChars += snippet.length
-    usedKbNames.add(hit.kb_name)
+    usedDocTitles.add(hit.doc_title)
     const header = isHighConfidence
-      ? `【高置信原题命中 · 知识库：${hit.kb_name} / ${hit.doc_title}】`
-      : `【知识库：${hit.kb_name} / ${hit.doc_title}】`
+      ? `【高置信原题命中 · 知识库：${hit.doc_title}】`
+      : `【知识库：${hit.doc_title}】`
     retrievedBlocks.push(`${header}\n${snippet}`)
   }
 
   return {
     directBlocks,
     retrievedBlocks,
-    sourceBadges: Array.from(usedKbNames).map((name) => `知识库：${name}`),
+    sourceBadges: Array.from(usedDocTitles).map((title) => `知识库：${title}`),
     mode: directBlocks.length > 0 ? 'hybrid' : 'bm25'
   }
 }

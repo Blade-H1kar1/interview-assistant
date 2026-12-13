@@ -13,7 +13,7 @@ import type {
   AudioCaptureStatus,
   CreateInterviewSessionInput,
   InterviewSession,
-  KnowledgeBase,
+  KnowledgeDocument,
   Resume,
   UpdateInterviewSessionInput
 } from '@shared/domain'
@@ -35,7 +35,7 @@ import { SessionFormDialog } from './SessionFormDialog'
 interface SessionListViewProps {
   sessions: InterviewSession[]
   resumes: Resume[]
-  knowledgeBases: KnowledgeBase[]
+  knowledgeDocuments: KnowledgeDocument[]
   audioCaptureStatus: AudioCaptureStatus
   busy: boolean
   onQuickStart: () => Promise<void>
@@ -72,7 +72,7 @@ function formatMountedKbSummary(
 export function SessionListView({
   sessions,
   resumes,
-  knowledgeBases,
+  knowledgeDocuments,
   audioCaptureStatus,
   busy,
   onQuickStart,
@@ -92,8 +92,8 @@ export function SessionListView({
   )
 
   const kbNameById = React.useMemo(
-    () => new Map(knowledgeBases.map((kb) => [kb.id, kb.name])),
-    [knowledgeBases]
+    () => new Map(knowledgeDocuments.map((doc) => [doc.id, doc.title])),
+    [knowledgeDocuments]
   )
 
   const sessionGroups = React.useMemo(
@@ -304,7 +304,7 @@ export function SessionListView({
         open={createOpen}
         mode="create"
         resumes={resumes}
-        knowledgeBases={knowledgeBases}
+        knowledgeDocuments={knowledgeDocuments}
         submitting={busy}
         onOpenChange={setCreateOpen}
         onSubmit={onCreateSession}
@@ -315,7 +315,7 @@ export function SessionListView({
         mode="edit"
         initialSession={editingSession}
         resumes={resumes}
-        knowledgeBases={knowledgeBases}
+        knowledgeDocuments={knowledgeDocuments}
         submitting={busy}
         onOpenChange={(open) => {
           if (!open) setEditingSession(null)

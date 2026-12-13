@@ -94,41 +94,16 @@ export const UpdateResumeInputSchema = z.object({
 })
 export type UpdateResumeInput = z.infer<typeof UpdateResumeInputSchema>
 
-export interface KnowledgeBase {
-  id: string
-  name: string
-  description: string
-  hotwords: string[]
-  documentCount: number
-  totalCharCount: number
-  createdAt: string
-  updatedAt: string
-}
-
-export const CreateKnowledgeBaseInputSchema = z.object({
-  name: z.string().trim().min(1, '请填写知识库名称'),
-  description: z.string().optional(),
-  hotwords: z.array(z.string()).optional()
-})
-export type CreateKnowledgeBaseInput = z.infer<typeof CreateKnowledgeBaseInputSchema>
-
-export const UpdateKnowledgeBaseInputSchema = z.object({
-  name: z.string().trim().min(1, '知识库名称不能为空').optional(),
-  description: z.string().optional(),
-  hotwords: z.array(z.string()).optional()
-})
-export type UpdateKnowledgeBaseInput = z.infer<typeof UpdateKnowledgeBaseInputSchema>
-
 export type KnowledgeEnrichmentStatus = 'none' | 'enriching' | 'enriched'
 
 export interface KnowledgeDocument {
   id: string
-  kbId: string
   title: string
   sourceType: DocumentSourceType
   content: string
   charCount: number
   isPinned: boolean
+  hotwords: string[]
   enrichmentStatus?: KnowledgeEnrichmentStatus
   totalChunks?: number
   enrichedChunks?: number
@@ -138,18 +113,19 @@ export interface KnowledgeDocument {
 }
 
 export const CreateKnowledgeDocumentInputSchema = z.object({
-  kbId: z.string().min(1),
   title: z.string().optional(),
   content: z.string(),
   sourceType: DocumentSourceTypeSchema.optional(),
-  isPinned: z.boolean().optional()
+  isPinned: z.boolean().optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type CreateKnowledgeDocumentInput = z.infer<typeof CreateKnowledgeDocumentInputSchema>
 
 export const UpdateKnowledgeDocumentInputSchema = z.object({
   title: z.string().optional(),
   content: z.string().optional(),
-  isPinned: z.boolean().optional()
+  isPinned: z.boolean().optional(),
+  hotwords: z.array(z.string()).optional()
 })
 export type UpdateKnowledgeDocumentInput = z.infer<typeof UpdateKnowledgeDocumentInputSchema>
 
@@ -181,7 +157,7 @@ const SessionFieldsInputSchema = z.object({
   captureMode: CaptureModeSchema.optional()
 })
 
-export const HotwordExtractTargetTypeSchema = z.enum(['resume', 'knowledgeBase', 'session'])
+export const HotwordExtractTargetTypeSchema = z.enum(['resume', 'knowledgeDocument', 'session'])
 export type HotwordExtractTargetType = z.infer<typeof HotwordExtractTargetTypeSchema>
 
 export const ExtractHotwordsInputSchema = z.object({

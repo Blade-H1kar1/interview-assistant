@@ -4,7 +4,6 @@ import type {
   AskQuestionInput,
   AudioChannel,
   CreateInterviewSessionInput,
-  CreateKnowledgeBaseInput,
   CreateKnowledgeDocumentInput,
   CreateResumeInput,
   DesktopEvent,
@@ -20,7 +19,6 @@ import type {
   UpdateAppSettingsInput,
   UpdateAsrConfigInput,
   UpdateInterviewSessionInput,
-  UpdateKnowledgeBaseInput,
   UpdateKnowledgeDocumentInput,
   UpdateLlmConfigInput,
   UpdateResumeInput,
@@ -129,21 +127,13 @@ const interviewAssistApi: InterviewAssistApi = {
   updateResume: (id: string, input: UpdateResumeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.RESUMES_UPDATE, id, input),
   deleteResume: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.RESUMES_DELETE, id),
-  listKnowledgeBases: () => ipcRenderer.invoke(IPC_CHANNELS.KBS_LIST),
-  createKnowledgeBase: (input: CreateKnowledgeBaseInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.KBS_CREATE, input),
-  updateKnowledgeBase: (id: string, input: UpdateKnowledgeBaseInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.KBS_UPDATE, id, input),
-  deleteKnowledgeBase: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KBS_DELETE, id),
-  listKnowledgeDocuments: (kbId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_LIST, kbId),
+  listKnowledgeDocuments: () => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_LIST),
   createKnowledgeDocument: (input: CreateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_CREATE, input),
   importKnowledgeDocumentFile: (
-    kbId: string,
     filePath: string,
     options?: ImportDocumentOptions
-  ) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, kbId, filePath, options),
+  ) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_IMPORT_FILE, filePath, options),
   updateKnowledgeDocument: (id: string, input: UpdateKnowledgeDocumentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_UPDATE, id, input),
   deleteKnowledgeDocument: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.KB_DOCS_DELETE, id),

@@ -227,8 +227,7 @@ describe('3-tier PDF Import Pipeline', () => {
     // then Tier 2 calls primary text LLM once to clean local text.
     llmClient.nextCompleteResponses.push('# 张三\n\n- 高级前端工程师\n- 主导核心系统重构')
 
-    const kb = core.createKnowledgeBase({ name: '架构文档' })
-    const doc = await core.importKnowledgeDocumentFile(kb.id, '/tmp/candidate-resume.pdf', {
+    const doc = await core.importKnowledgeDocumentFile('/tmp/candidate-resume.pdf', {
       pdfParseMode: 'smart'
     })
 

@@ -8,7 +8,6 @@ import {
   type AskQuestionInput,
   type AudioChannel,
   type CreateInterviewSessionInput,
-  type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
   type DesktopEvent,
@@ -25,7 +24,6 @@ import {
   type UpdateAppSettingsInput,
   type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
-  type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
@@ -271,25 +269,14 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
     appCore.updateResume(id, input)
   )
   ipcMain.handle(IPC_CHANNELS.RESUMES_DELETE, (_event, id: string) => appCore.deleteResume(id))
-  ipcMain.handle(IPC_CHANNELS.KBS_LIST, () => appCore.listKnowledgeBases())
-  ipcMain.handle(IPC_CHANNELS.KBS_CREATE, (_event, input: CreateKnowledgeBaseInput) =>
-    appCore.createKnowledgeBase(input)
-  )
-  ipcMain.handle(
-    IPC_CHANNELS.KBS_UPDATE,
-    (_event, id: string, input: UpdateKnowledgeBaseInput) => appCore.updateKnowledgeBase(id, input)
-  )
-  ipcMain.handle(IPC_CHANNELS.KBS_DELETE, (_event, id: string) => appCore.deleteKnowledgeBase(id))
-  ipcMain.handle(IPC_CHANNELS.KB_DOCS_LIST, (_event, kbId: string) =>
-    appCore.listKnowledgeDocuments(kbId)
-  )
+  ipcMain.handle(IPC_CHANNELS.KB_DOCS_LIST, () => appCore.listKnowledgeDocuments())
   ipcMain.handle(IPC_CHANNELS.KB_DOCS_CREATE, (_event, input: CreateKnowledgeDocumentInput) =>
     appCore.createKnowledgeDocument(input)
   )
   ipcMain.handle(
     IPC_CHANNELS.KB_DOCS_IMPORT_FILE,
-    (_event, kbId: string, filePath: string, options?: ImportDocumentOptions) =>
-      appCore.importKnowledgeDocumentFile(kbId, filePath, options)
+    (_event, filePath: string, options?: ImportDocumentOptions) =>
+      appCore.importKnowledgeDocumentFile(filePath, options)
   )
   ipcMain.handle(
     IPC_CHANNELS.KB_DOCS_UPDATE,

@@ -5,7 +5,6 @@ import {
   AppSettingsSchema,
   AskQuestionInputSchema,
   CreateInterviewSessionInputSchema,
-  CreateKnowledgeBaseInputSchema,
   CreateKnowledgeDocumentInputSchema,
   CreateResumeInputSchema,
   DEFAULT_APP_SETTINGS,
@@ -31,7 +30,6 @@ import {
   UpdateAppSettingsInputSchema,
   UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
-  UpdateKnowledgeBaseInputSchema,
   UpdateKnowledgeDocumentInputSchema,
   UpdateLlmConfigInputSchema,
   UpdateResumeInputSchema,
@@ -47,7 +45,6 @@ import {
   type AudioChannel,
   type CaptureMode,
   type CreateInterviewSessionInput,
-  type CreateKnowledgeBaseInput,
   type CreateKnowledgeDocumentInput,
   type CreateResumeInput,
   type DashscopeAsrModel,
@@ -65,7 +62,6 @@ import {
   type InterviewSession,
   type InterviewSessionDetail,
   type InterviewSessionStatus,
-  type KnowledgeBase,
   type KnowledgeDocument,
   type KnowledgeEnrichmentStatus,
   type LlmConfigSummary,
@@ -89,7 +85,6 @@ import {
   type UpdateAppSettingsInput,
   type UpdateAsrConfigInput,
   type UpdateInterviewSessionInput,
-  type UpdateKnowledgeBaseInput,
   type UpdateKnowledgeDocumentInput,
   type UpdateLlmConfigInput,
   type UpdateResumeInput,
@@ -118,9 +113,9 @@ import {
   buildChunkEnrichmentPrompt,
   CHUNK_ENRICHMENT_SYSTEM_PROMPT,
   deleteDocumentChunks,
-  deleteKnowledgeBaseChunks,
   ensureKnowledgeIndexVersion,
   parseChunkEnrichmentResponse,
+  refreshDocumentFtsTitle,
   replaceDocumentChunks,
   retrieveKnowledgeContext,
   updateKnowledgeChunksSearchTags,
@@ -216,14 +211,9 @@ export interface ApplicationCore {
   importResumeFile(filePath: string, options?: ImportDocumentOptions): Promise<Resume>
   updateResume(id: string, input: UpdateResumeInput): Resume
   deleteResume(id: string): void
-  listKnowledgeBases(): KnowledgeBase[]
-  createKnowledgeBase(input: CreateKnowledgeBaseInput): KnowledgeBase
-  updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): KnowledgeBase
-  deleteKnowledgeBase(id: string): void
-  listKnowledgeDocuments(kbId: string): KnowledgeDocument[]
+  listKnowledgeDocuments(): KnowledgeDocument[]
   createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument
   importKnowledgeDocumentFile(
-    kbId: string,
     filePath: string,
     options?: ImportDocumentOptions
   ): Promise<KnowledgeDocument>
@@ -266,6 +256,7 @@ const RECENT_TRANSCRIPT_WINDOW_MS = 180_000
 const MAX_EXTRACTED_HOTWORDS = 80
 const MAX_HOTWORD_SOURCE_CHARS = 12_000
 const ENRICHMENT_BATCH_SIZE = 16
+const ENRICHMENT_CONCURRENCY = 3
 
 const QA_TEXT_REASONING_EFFORT: Record<AnswerMode, ReasoningEffort> = {
   fast: 'none',
@@ -364,25 +355,14 @@ interface ResumeRow {
   updated_at: string
 }
 
-interface KnowledgeBaseRow {
-  id: string
-  name: string
-  description: string
-  hotwords_json: string
-  document_count: number
-  total_char_count: number
-  created_at: string
-  updated_at: string
-}
-
 interface KnowledgeDocumentRow {
   id: string
-  kb_id: string
   title: string
   source_type: DocumentSourceType
   content: string
   char_count: number
   is_pinned: number
+  hotwords_json: string
   total_chunks?: number | null
   enriched_chunks?: number | null
   created_at: string
@@ -476,19 +456,6 @@ function mapResumeRow(row: ResumeRow): Resume {
   }
 }
 
-function mapKnowledgeBaseRow(row: KnowledgeBaseRow): KnowledgeBase {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    hotwords: parseJsonStringArray(row.hotwords_json),
-    documentCount: Number(row.document_count ?? 0),
-    totalCharCount: Number(row.total_char_count ?? 0),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at
-  }
-}
-
 function mapKnowledgeDocumentRow(
   row: KnowledgeDocumentRow,
   isEnriching = false
@@ -502,12 +469,12 @@ function mapKnowledgeDocumentRow(
       : 'none'
   return {
     id: row.id,
-    kbId: row.kb_id,
     title: row.title,
     sourceType: row.source_type,
     content: row.content,
     charCount: Number(row.char_count ?? 0),
     isPinned: row.is_pinned === 1,
+    hotwords: parseJsonStringArray(row.hotwords_json),
     enrichmentStatus,
     totalChunks,
     enrichedChunks,
@@ -1205,10 +1172,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     }
 
-    for (const kbId of session.mountedKbIds) {
-      const kb = findKnowledgeBaseById(kbId)
-      if (kb) {
-        merged.push(...kb.hotwords)
+    for (const docId of session.mountedKbIds) {
+      const doc = findKnowledgeDocumentById(docId)
+      if (doc) {
+        merged.push(...doc.hotwords)
       }
     }
 
@@ -1441,29 +1408,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return resume
   }
 
-  function findKnowledgeBaseById(id: string): KnowledgeBase | null {
-    const row = db
-      .prepare(
-        `SELECT kb.id, kb.name, kb.description, kb.hotwords_json, kb.created_at, kb.updated_at,
-                COUNT(d.id) AS document_count,
-                COALESCE(SUM(d.char_count), 0) AS total_char_count
-         FROM knowledge_bases kb
-         LEFT JOIN knowledge_documents d ON d.kb_id = kb.id
-         WHERE kb.id = ?
-         GROUP BY kb.id`
-      )
-      .get(id) as KnowledgeBaseRow | undefined
-    return row ? mapKnowledgeBaseRow(row) : null
-  }
-
-  function requireKnowledgeBaseById(id: string): KnowledgeBase {
-    const kb = findKnowledgeBaseById(id)
-    if (!kb) {
-      throw new Error(`Knowledge base not found: ${id}`)
-    }
-    return kb
-  }
-
   function findKnowledgeDocumentById(id: string): KnowledgeDocument | null {
     const row = db
       .prepare(
@@ -1495,10 +1439,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     return doc
   }
 
-  function touchKnowledgeBase(kbId: string, nowIso: string): void {
-    db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run(nowIso, kbId)
-  }
-
   function insertResumeRecord(params: {
     title: string
     content: string
@@ -1518,35 +1458,43 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   }
 
   function insertKnowledgeDocumentRecord(params: {
-    kbId: string
     title: string
     content: string
     sourceType: DocumentSourceType
     isPinned?: boolean
+    hotwords?: string[]
   }): KnowledgeDocument {
-    requireKnowledgeBaseById(params.kbId)
     const id = generateId()
     const nowIso = clock.now().toISOString()
     const title = params.title.trim() || '未命名知识文档'
     const content = params.content.trim()
     const charCount = content.length
     const isPinned = params.isPinned ? 1 : 0
+    const hotwords = normalizeHotwords(params.hotwords)
 
     db.prepare(
       `INSERT INTO knowledge_documents (
-         id, kb_id, title, source_type, content, char_count, is_pinned, created_at, updated_at
+         id, title, source_type, content, char_count, is_pinned, hotwords_json, created_at, updated_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, params.kbId, title, params.sourceType, content, charCount, isPinned, nowIso, nowIso)
+    ).run(
+      id,
+      title,
+      params.sourceType,
+      content,
+      charCount,
+      isPinned,
+      JSON.stringify(hotwords),
+      nowIso,
+      nowIso
+    )
 
     const insertedChunks = replaceDocumentChunks({
       db,
       generateId,
       docId: id,
-      kbId: params.kbId,
       docTitle: title,
       content
     })
-    touchKnowledgeBase(params.kbId, nowIso)
     scheduleKnowledgeDocumentEnrichment(id, title, insertedChunks)
     return requireKnowledgeDocumentById(id)
   }
@@ -1633,13 +1581,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           ? await llmClient.completeChat({
               ...config,
               messages,
-              reasoningEffort: 'high'
+              reasoningEffort: 'none'
             })
           : await llmClient.streamChat(
               {
                 ...config,
                 messages,
-                reasoningEffort: 'high'
+                reasoningEffort: 'none'
               },
               () => {}
             )
@@ -1681,41 +1629,60 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       emitDesktopEvent({ type: 'knowledgeDocumentUpdated', document: startedDoc })
     }
 
+    const batches: InsertedKnowledgeChunk[][] = []
+    for (let offset = 0; offset < chunks.length; offset += ENRICHMENT_BATCH_SIZE) {
+      batches.push(chunks.slice(offset, offset + ENRICHMENT_BATCH_SIZE))
+    }
+
     const task = (async () => {
-      try {
-        for (let offset = 0; offset < chunks.length; offset += ENRICHMENT_BATCH_SIZE) {
+      let nextBatchIndex = 0
+      const workerCount = Math.min(ENRICHMENT_CONCURRENCY, batches.length)
+
+      const runWorker = async (): Promise<void> => {
+        while (nextBatchIndex < batches.length) {
           if (closed || enrichmentGenerations.get(docId) !== myDocGen) return
+          const batch = batches[nextBatchIndex]
+          nextBatchIndex += 1
 
-          const batch = chunks.slice(offset, offset + ENRICHMENT_BATCH_SIZE)
-          const prompt = buildChunkEnrichmentPrompt(
-            docTitle,
-            batch.map((chunk) => ({ index: chunk.chunkIndex, content: chunk.content }))
-          )
-          const rawOutput = await runOfflineLlmTask(prompt, CHUNK_ENRICHMENT_SYSTEM_PROMPT, {
-            preferComplete: true,
-            taskType: 'knowledge-enrich',
-            targetLabel: `${docTitle} (chunks ${batch[0].chunkIndex}-${batch[batch.length - 1].chunkIndex})`
-          })
+          try {
+            const prompt = buildChunkEnrichmentPrompt(
+              docTitle,
+              batch.map((chunk) => ({ index: chunk.chunkIndex, content: chunk.content }))
+            )
+            const rawOutput = await runOfflineLlmTask(prompt, CHUNK_ENRICHMENT_SYSTEM_PROMPT, {
+              preferComplete: true,
+              taskType: 'knowledge-enrich',
+              targetLabel: `${docTitle} (chunks ${batch[0].chunkIndex}-${batch[batch.length - 1].chunkIndex})`
+            })
 
-          if (closed || enrichmentGenerations.get(docId) !== myDocGen) return
+            if (closed || enrichmentGenerations.get(docId) !== myDocGen) return
 
-          const parsedMap = parseChunkEnrichmentResponse(rawOutput)
-          if (parsedMap.size === 0) continue
+            const parsedMap = parseChunkEnrichmentResponse(rawOutput)
+            if (parsedMap.size === 0) continue
 
-          const updates: Array<{ chunkId: string; tags: string[] }> = []
-          for (const chunk of batch) {
-            const tags = parsedMap.get(chunk.chunkIndex)
-            if (tags && tags.length > 0) {
-              updates.push({ chunkId: chunk.id, tags })
+            const updates: Array<{ chunkId: string; tags: string[] }> = []
+            for (const chunk of batch) {
+              const tags = parsedMap.get(chunk.chunkIndex)
+              if (tags && tags.length > 0) {
+                updates.push({ chunkId: chunk.id, tags })
+              }
             }
-          }
-          if (updates.length > 0 && !closed && enrichmentGenerations.get(docId) === myDocGen) {
-            updateKnowledgeChunksSearchTags(db, docId, updates)
+            if (updates.length > 0 && !closed && enrichmentGenerations.get(docId) === myDocGen) {
+              updateKnowledgeChunksSearchTags(db, docId, updates)
+              if (batches.length > 1) {
+                const progressDoc = findKnowledgeDocumentById(docId)
+                if (progressDoc) {
+                  emitDesktopEvent({ type: 'knowledgeDocumentUpdated', document: progressDoc })
+                }
+              }
+            }
+          } catch {
+            // Fire-and-forget enrichment never blocks or surfaces errors to document writes
           }
         }
-      } catch {
-        // Fire-and-forget enrichment never blocks or surfaces errors to document writes
       }
+
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()))
     })().finally(() => {
       pendingEnrichmentTasks.delete(task)
       if (enrichmentGenerations.get(docId) === myDocGen) {
@@ -3175,82 +3142,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       db.prepare('DELETE FROM resumes WHERE id = ?').run(id)
     },
 
-    listKnowledgeBases(): KnowledgeBase[] {
-      const rows = db
-        .prepare(
-          `SELECT kb.id, kb.name, kb.description, kb.hotwords_json, kb.created_at, kb.updated_at,
-                  COUNT(d.id) AS document_count,
-                  COALESCE(SUM(d.char_count), 0) AS total_char_count
-           FROM knowledge_bases kb
-           LEFT JOIN knowledge_documents d ON d.kb_id = kb.id
-           GROUP BY kb.id
-           ORDER BY kb.updated_at DESC, kb.created_at DESC`
-        )
-        .all() as unknown as KnowledgeBaseRow[]
-      return rows.map(mapKnowledgeBaseRow)
-    },
-
-    createKnowledgeBase(input: CreateKnowledgeBaseInput): KnowledgeBase {
-      const parsed = CreateKnowledgeBaseInputSchema.parse(input)
-      const id = generateId()
-      const nowIso = clock.now().toISOString()
-      const description = (parsed.description ?? '').trim()
-      const hotwords = normalizeHotwords(parsed.hotwords)
-
-      db.prepare(
-        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(id, parsed.name, description, JSON.stringify(hotwords), nowIso, nowIso)
-
-      return requireKnowledgeBaseById(id)
-    },
-
-    updateKnowledgeBase(id: string, input: UpdateKnowledgeBaseInput): KnowledgeBase {
-      const existing = requireKnowledgeBaseById(id)
-      const parsed = UpdateKnowledgeBaseInputSchema.parse(input)
-      const nowIso = clock.now().toISOString()
-      const name = parsed.name !== undefined ? parsed.name : existing.name
-      const description =
-        parsed.description !== undefined ? parsed.description.trim() : existing.description
-      const hotwords =
-        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : existing.hotwords
-
-      db.prepare(
-        'UPDATE knowledge_bases SET name = ?, description = ?, hotwords_json = ?, updated_at = ? WHERE id = ?'
-      ).run(name, description, JSON.stringify(hotwords), nowIso, id)
-
-      return requireKnowledgeBaseById(id)
-    },
-
-    deleteKnowledgeBase(id: string): void {
-      requireKnowledgeBaseById(id)
-      const sessions = db
-        .prepare('SELECT id, mounted_kb_ids_json FROM interview_sessions')
-        .all() as unknown as { id: string; mounted_kb_ids_json: string }[]
-      const updateMounted = db.prepare(
-        'UPDATE interview_sessions SET mounted_kb_ids_json = ? WHERE id = ?'
-      )
-      for (const session of sessions) {
-        const mounted = parseJsonStringArray(session.mounted_kb_ids_json)
-        if (mounted.includes(id)) {
-          const nextMounted = mounted.filter((kbId) => kbId !== id)
-          updateMounted.run(JSON.stringify(nextMounted), session.id)
-        }
-      }
-
-      const kbDocIds = db
-        .prepare('SELECT id FROM knowledge_documents WHERE kb_id = ?')
-        .all(id) as Array<{ id: string }>
-      for (const row of kbDocIds) {
-        enrichmentGenerations.set(row.id, (enrichmentGenerations.get(row.id) ?? 0) + 1)
-        enrichingDocIds.delete(row.id)
-      }
-      deleteKnowledgeBaseChunks(db, id)
-      db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id)
-    },
-
-    listKnowledgeDocuments(kbId: string): KnowledgeDocument[] {
-      requireKnowledgeBaseById(kbId)
+    listKnowledgeDocuments(): KnowledgeDocument[] {
       const rows = db
         .prepare(
           `SELECT
@@ -3264,33 +3156,29 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
                COUNT(*) AS total_chunks,
                SUM(CASE WHEN TRIM(search_tags) <> '' THEN 1 ELSE 0 END) AS enriched_chunks
              FROM knowledge_chunks
-             WHERE kb_id = ?
              GROUP BY doc_id
            ) c ON c.doc_id = d.id
-           WHERE d.kb_id = ?
            ORDER BY d.updated_at DESC, d.created_at DESC`
         )
-        .all(kbId, kbId) as unknown as KnowledgeDocumentRow[]
+        .all() as unknown as KnowledgeDocumentRow[]
       return rows.map((row) => mapKnowledgeDocumentRow(row, enrichingDocIds.has(row.id)))
     },
 
     createKnowledgeDocument(input: CreateKnowledgeDocumentInput): KnowledgeDocument {
       const parsed = CreateKnowledgeDocumentInputSchema.parse(input)
       return insertKnowledgeDocumentRecord({
-        kbId: parsed.kbId,
         title: parsed.title ?? '',
         content: parsed.content,
         sourceType: parsed.sourceType ?? 'manual',
-        isPinned: parsed.isPinned
+        isPinned: parsed.isPinned,
+        hotwords: parsed.hotwords
       })
     },
 
     async importKnowledgeDocumentFile(
-      kbId: string,
       filePath: string,
       options?: ImportDocumentOptions
     ): Promise<KnowledgeDocument> {
-      requireKnowledgeBaseById(kbId)
       if (!documentParser) {
         throw new Error('未初始化文档解析适配器，无法导入文件')
       }
@@ -3302,7 +3190,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         resolveVisionLlmConfig: () => resolveRoleLlmConfig('vision')
       })
       const doc = insertKnowledgeDocumentRecord({
-        kbId,
         title: parsed.title,
         sourceType: parsed.sourceType,
         content: parsed.content
@@ -3319,36 +3206,53 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       const content = parsed.content !== undefined ? parsed.content.trim() : existing.content
       const charCount = content.length
       const isPinned = parsed.isPinned !== undefined ? (parsed.isPinned ? 1 : 0) : existing.isPinned ? 1 : 0
+      const hotwords =
+        parsed.hotwords !== undefined ? normalizeHotwords(parsed.hotwords) : existing.hotwords
+
+      const contentChanged = content !== existing.content
+      const titleChanged = title !== existing.title
 
       db.prepare(
         `UPDATE knowledge_documents
-         SET title = ?, content = ?, char_count = ?, is_pinned = ?, updated_at = ?
+         SET title = ?, content = ?, char_count = ?, is_pinned = ?, hotwords_json = ?, updated_at = ?
          WHERE id = ?`
-      ).run(title, content, charCount, isPinned, nowIso, id)
+      ).run(title, content, charCount, isPinned, JSON.stringify(hotwords), nowIso, id)
 
-      const insertedChunks = replaceDocumentChunks({
-        db,
-        generateId,
-        docId: id,
-        kbId: existing.kbId,
-        docTitle: title,
-        content
-      })
-      touchKnowledgeBase(existing.kbId, nowIso)
-      if (parsed.content !== undefined || parsed.title !== undefined) {
+      if (contentChanged) {
+        const insertedChunks = replaceDocumentChunks({
+          db,
+          generateId,
+          docId: id,
+          docTitle: title,
+          content
+        })
         scheduleKnowledgeDocumentEnrichment(id, title, insertedChunks)
+      } else if (titleChanged) {
+        refreshDocumentFtsTitle(db, id, title)
       }
       return requireKnowledgeDocumentById(id)
     },
 
     deleteKnowledgeDocument(id: string): void {
-      const existing = requireKnowledgeDocumentById(id)
-      const nowIso = clock.now().toISOString()
+      requireKnowledgeDocumentById(id)
+      const sessions = db
+        .prepare('SELECT id, mounted_kb_ids_json FROM interview_sessions')
+        .all() as unknown as { id: string; mounted_kb_ids_json: string }[]
+      const updateMounted = db.prepare(
+        'UPDATE interview_sessions SET mounted_kb_ids_json = ? WHERE id = ?'
+      )
+      for (const session of sessions) {
+        const mounted = parseJsonStringArray(session.mounted_kb_ids_json)
+        if (mounted.includes(id)) {
+          const nextMounted = mounted.filter((docId) => docId !== id)
+          updateMounted.run(JSON.stringify(nextMounted), session.id)
+        }
+      }
+
       enrichmentGenerations.set(id, (enrichmentGenerations.get(id) ?? 0) + 1)
       enrichingDocIds.delete(id)
       deleteDocumentChunks(db, id)
       db.prepare('DELETE FROM knowledge_documents WHERE id = ?').run(id)
-      touchKnowledgeBase(existing.kbId, nowIso)
     },
 
     async enrichKnowledgeDocument(id: string): Promise<KnowledgeDocument> {
@@ -3377,7 +3281,6 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           db,
           generateId,
           docId: existing.id,
-          kbId: existing.kbId,
           docTitle: existing.title,
           content: existing.content
         })
@@ -3404,29 +3307,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         }
         sourceLabel = `简历：${resume.title}`
         sourceContent = `${resume.title}\n\n${resume.content}`.slice(0, MAX_HOTWORD_SOURCE_CHARS)
-      } else if (parsed.targetType === 'knowledgeBase') {
-        const kb = requireKnowledgeBaseById(parsed.targetId)
-        const docRows = db
-          .prepare(
-            'SELECT title, content FROM knowledge_documents WHERE kb_id = ? ORDER BY is_pinned DESC, updated_at DESC'
-          )
-          .all(kb.id) as unknown as Array<{ title: string; content: string }>
-        const docParts = docRows
-          .map((doc) => `## ${doc.title}\n${doc.content.trim()}`)
-          .filter((part) => part.trim().length > 0)
-        const combined = [
-          kb.name,
-          kb.description.trim(),
-          ...docParts
-        ]
-          .filter(Boolean)
-          .join('\n\n')
-          .trim()
-        if (docParts.length === 0 && !kb.description.trim()) {
-          throw new Error('当前知识库暂无文档内容，请先添加文档后再提取热词')
+      } else if (parsed.targetType === 'knowledgeDocument') {
+        const doc = requireKnowledgeDocumentById(parsed.targetId)
+        if (!doc.content.trim()) {
+          throw new Error('当前知识文档内容为空，请先填写或导入内容后再提取热词')
         }
-        sourceLabel = `知识库：${kb.name}`
-        sourceContent = combined.slice(0, MAX_HOTWORD_SOURCE_CHARS)
+        sourceLabel = `知识文档：${doc.title}`
+        sourceContent = `${doc.title}\n\n${doc.content}`.slice(0, MAX_HOTWORD_SOURCE_CHARS)
       } else {
         const session = requireSessionById(parsed.targetId)
         if (!session.position.trim() && !session.jd.trim()) {
@@ -3462,12 +3349,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           nowIso,
           parsed.targetId
         )
-      } else if (parsed.targetType === 'knowledgeBase') {
-        db.prepare('UPDATE knowledge_bases SET hotwords_json = ?, updated_at = ? WHERE id = ?').run(
-          hotwordsJson,
-          nowIso,
-          parsed.targetId
-        )
+      } else if (parsed.targetType === 'knowledgeDocument') {
+        db.prepare(
+          'UPDATE knowledge_documents SET hotwords_json = ?, updated_at = ? WHERE id = ?'
+        ).run(hotwordsJson, nowIso, parsed.targetId)
       } else {
         db.prepare(
           'UPDATE interview_sessions SET hotwords_json = ?, updated_at = ? WHERE id = ?'

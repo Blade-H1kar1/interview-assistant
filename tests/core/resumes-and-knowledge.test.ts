@@ -173,12 +173,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       content: '负责订单核心链路高并发改造，将 P99 延迟从 320ms 降至 45ms。'
     })
 
-    const kb = core.createKnowledgeBase({
-      name: '高并发项目深挖',
-      description: '订单系统压测与限流复盘'
-    })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const doc = core.createKnowledgeDocument({
       title: '熔断与降级方案',
       content: '使用令牌桶限流与自适应熔断保护下游库存服务，异常比例超 15% 自动降级。'
     })
@@ -186,17 +181,17 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     const session = core.createSession({
       title: '资深后端一面',
       resumeId: resume.id,
-      mountedKbIds: [kb.id]
+      mountedKbIds: [doc.id]
     })
     expect(session.resumeId).toBe(resume.id)
-    expect(session.mountedKbIds).toEqual([kb.id])
+    expect(session.mountedKbIds).toEqual([doc.id])
 
     const record = await core.askQuestion({
       sessionId: session.id,
       questionText: '你在订单链路中是怎么做降级保护的？'
     })
 
-    expect(record.sourceBadges).toEqual(['简历：后端简历-2026', '知识库：高并发项目深挖'])
+    expect(record.sourceBadges).toEqual(['简历：后端简历-2026', '知识库：熔断与降级方案'])
 
     const systemPrompt = String(llmClient.streamRequests[0].messages[0].content)
     const userPrompt = String(
@@ -241,12 +236,8 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       apiKey: 'sk-test-key-0002'
     })
 
-    const redisKb = core.createKnowledgeBase({ name: 'Redis 专题' })
-    const pgKb = core.createKnowledgeBase({ name: 'PostgreSQL 专题' })
-
-    await core.importKnowledgeDocumentFile(redisKb.id, mdPath)
+    const redisDoc = await core.importKnowledgeDocumentFile(mdPath)
     const pgDoc = core.createKnowledgeDocument({
-      kbId: pgKb.id,
       title: 'MVCC 原理',
       content: [
         '## MVCC 与快照隔离',
@@ -255,13 +246,13 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       ].join('\n\n')
     })
 
-    const kbs = core.listKnowledgeBases()
-    const totalChars = kbs.reduce((sum, item) => sum + item.totalCharCount, 0)
+    const docs = core.listKnowledgeDocuments()
+    const totalChars = docs.reduce((sum, item) => sum + item.charCount, 0)
     expect(totalChars).toBeGreaterThan(KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT)
 
     const session = core.createSession({
       title: '中间件二面',
-      mountedKbIds: [redisKb.id, pgKb.id]
+      mountedKbIds: [redisDoc.id, pgDoc.id]
     })
 
     const record = await core.askQuestion({
@@ -276,7 +267,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(firstSystemPrompt).not.toContain('布隆过滤器（BloomFilter）')
     // Must not inject the entire corpus (> 12000 chars)
     expect(firstSystemPrompt.length + firstUserPrompt.length).toBeLessThan(totalChars)
-    expect(record.sourceBadges).toContain('知识库：Redis 专题')
+    expect(record.sourceBadges).toContain('知识库：redis-notes')
 
     // Update pgDoc to add a brand-new unique keyword and verify FTS5 re-indexing works immediately
     core.updateKnowledgeDocument(pgDoc.id, {
@@ -294,7 +285,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     const secondMessages = llmClient.streamRequests[1].messages
     const secondUserPrompt = String(secondMessages[secondMessages.length - 1].content)
     expect(secondUserPrompt).toContain('GIN 倒排索引加速 JSONB')
-    expect(secondRecord.sourceBadges).toContain('知识库：PostgreSQL 专题')
+    expect(secondRecord.sourceBadges).toContain('知识库：MVCC 原理')
 
     core.close()
   })
@@ -320,9 +311,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       title: '原版简历',
       content: '主导即时通讯网关重构。'
     })
-    const kb = core.createKnowledgeBase({ name: 'IM 架构笔记' })
     const doc = core.createKnowledgeDocument({
-      kbId: kb.id,
       title: '长连接心跳',
       content: '通过应用层心跳与断线指数退避重连保障弱网可用性。'
     })
@@ -330,19 +319,18 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     const session = core.createSession({
       title: 'IM 架构一面',
       resumeId: resume.id,
-      mountedKbIds: [kb.id]
+      mountedKbIds: [doc.id]
     })
 
     const savedQa = await core.askQuestion({
       sessionId: session.id,
       questionText: '长连接断线重连怎么设计？'
     })
-    expect(savedQa.sourceBadges).toEqual(['简历：原版简历', '知识库：IM 架构笔记'])
+    expect(savedQa.sourceBadges).toEqual(['简历：原版简历', '知识库：长连接心跳'])
 
-    // Modify and then delete resume, knowledge document, and knowledge base
+    // Modify and then delete resume and knowledge document
     core.updateResume(resume.id, { title: '改名后的简历', content: '完全不同的内容' })
     core.deleteKnowledgeDocument(doc.id)
-    core.deleteKnowledgeBase(kb.id)
     core.deleteResume(resume.id)
 
     const detail = core.getSessionDetail(session.id)
@@ -351,7 +339,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(detail?.session.mountedKbIds).toEqual([])
     expect(detail?.qaRecords).toHaveLength(1)
     expect(detail?.qaRecords[0].rawAnswer).toBe(savedQa.rawAnswer)
-    expect(detail?.qaRecords[0].sourceBadges).toEqual(['简历：原版简历', '知识库：IM 架构笔记'])
+    expect(detail?.qaRecords[0].sourceBadges).toEqual(['简历：原版简历', '知识库：长连接心跳'])
 
     core.close()
   })
@@ -373,9 +361,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       apiKey: 'sk-test-pinned-0001'
     })
 
-    const kb = core.createKnowledgeBase({ name: '架构实战笔记' })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const pinnedDoc = core.createKnowledgeDocument({
       title: '订单系统核心架构',
       isPinned: true,
       content: '订单核心链路采用分库分表 + 异步状态机，峰值 QPS 达到 18000。'
@@ -387,8 +373,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
         `## 通用运维章节 ${idx + 1}\n在日常集群扩容与灰度发布中，需要结合指标监控、容量评估和回滚预案平稳推进发布窗口，避免线上抖动。`
     ).join('\n\n')
 
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const kafkaDoc = core.createKnowledgeDocument({
       title: 'Kafka 延迟消息方案',
       isPinned: false,
       content: `## 时间轮延迟队列\n通过多级时间轮（TimingWheel）与死信主题实现分钟级精准延迟投递。\n\n${filler}`
@@ -396,7 +381,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     const session = core.createSession({
       title: '架构终面',
-      mountedKbIds: [kb.id]
+      mountedKbIds: [pinnedDoc.id, kafkaDoc.id]
     })
 
     const record = await core.askQuestion({
@@ -412,7 +397,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(systemPrompt).not.toContain('TimingWheel')
     expect(userPrompt).toContain('TimingWheel')
     expect(userPrompt).not.toContain('峰值 QPS 达到 18000')
-    expect(record.sourceBadges).toEqual(['知识库：架构实战笔记'])
+    expect(record.sourceBadges).toEqual(['知识库：订单系统核心架构', '知识库：Kafka 延迟消息方案'])
 
     core.close()
   })
@@ -434,7 +419,6 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       apiKey: 'sk-test-context-bm25'
     })
 
-    const kb = core.createKnowledgeBase({ name: '交易与消息设计' })
     const filler = (prefix: string): string =>
       Array.from(
         { length: 160 },
@@ -442,16 +426,14 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
           `## ${prefix} 背景 ${idx + 1}\n工程落地中需要持续关注告警阈值、连接池容量与超时重试策略的协同调优，保障高并发稳定性。`
       ).join('\n\n')
 
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const paymentDoc = core.createKnowledgeDocument({
       title: '订单支付幂等与防重设计',
       content:
         '## 支付回调防重 Token 机制\n支付回调通过 Redis SETNX 与唯一幂等键（IdempotencyKey）防止重复扣款和重复建单。\n\n' +
         filler('支付网关')
     })
 
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const logDoc = core.createKnowledgeDocument({
       title: '日志采集与链路追踪',
       content:
         '## 采样去重策略\n日志采集端通过本地滑动窗口对重复心跳日志进行简单防重过滤，降低存储成本。\n\n' +
@@ -460,7 +442,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     const session = core.createSession({
       title: '交易链路一面',
-      mountedKbIds: [kb.id]
+      mountedKbIds: [paymentDoc.id, logDoc.id]
     })
 
     // First turn establishes the topic: payment callback & idempotency
@@ -508,9 +490,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       title: '资深后端简历',
       content: '主导 Kubernetes、ClickHouse 与 gRPC 服务网格改造。'
     })
-    const kb = core.createKnowledgeBase({ name: '中间件专题', description: '缓存与队列' })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const doc = core.createKnowledgeDocument({
       title: 'Redis 集群',
       content: '基于 Redis Cluster 与 Redisson Watchdog 实现分布式锁。'
     })
@@ -531,11 +511,15 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       'gRPC'
     ])
 
-    // 2. KnowledgeBase extraction with resilient fallback list parsing
+    // 2. KnowledgeDocument extraction with resilient fallback list parsing
     llmClient.nextChunks = ['- Redis Cluster\n- Redisson\n- Watchdog, redisson']
-    const kbResult = await core.extractHotwords({ targetType: 'knowledgeBase', targetId: kb.id })
-    expect(kbResult.hotwords).toEqual(['Redis Cluster', 'Redisson', 'Watchdog'])
-    expect(core.listKnowledgeBases().find((item) => item.id === kb.id)?.hotwords).toEqual([
+    const docResult = await core.extractHotwords({
+      targetType: 'knowledgeDocument',
+      targetId: doc.id
+    })
+    expect(llmClient.streamRequests.every((req) => req.reasoningEffort === 'none')).toBe(true)
+    expect(docResult.hotwords).toEqual(['Redis Cluster', 'Redisson', 'Watchdog'])
+    expect(core.listKnowledgeDocuments().find((item) => item.id === doc.id)?.hotwords).toEqual([
       'Redis Cluster',
       'Redisson',
       'Watchdog'
@@ -572,7 +556,6 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       apiKey: 'sk-test-pin-cap'
     })
 
-    const kb = core.createKnowledgeBase({ name: '超长常驻测试库' })
     const filler = Array.from(
       { length: 200 },
       (_, i) =>
@@ -581,15 +564,13 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     // Oversized pinned doc (> 8000 chars) must NOT bloat system prompt; instead retrieved via boosted BM25
     const uniqueSnippet = '## 压测限流方案\n我们使用 Sentinel_TokenBucket_999 令牌桶算法做网关限流保护。'
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const oversizedDoc = core.createKnowledgeDocument({
       title: '超长常驻手册',
       isPinned: true,
       content: `${uniqueSnippet}\n\n${filler}`
     })
     // Duplicate snippet in another non-pinned doc should be deduplicated in BM25 output
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const dupDoc = core.createKnowledgeDocument({
       title: '重复副本',
       isPinned: false,
       content: uniqueSnippet
@@ -597,7 +578,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     const session = core.createSession({
       title: '上限保护测试',
-      mountedKbIds: [kb.id]
+      mountedKbIds: [oversizedDoc.id, dupDoc.id]
     })
 
     await core.askQuestion({
@@ -681,11 +662,6 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       let idSeq = 0
       const nextId = (): string => `id-${++idSeq}`
 
-      db.prepare(
-        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
-         VALUES (?, ?, ?, '[]', ?, ?)`
-      ).run('kb-1', '后端高频题库', 'MySQL 与 Java 核心题', now, now)
-
       const markdownContent = [
         '## 二、MySQL 与 SQL 调优（11题）',
         '',
@@ -711,15 +687,14 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       ].join('\n')
 
       db.prepare(
-        `INSERT INTO knowledge_documents (id, kb_id, title, content, source_type, char_count, is_pinned, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'markdown', ?, 0, ?, ?)`
-      ).run('doc-1', 'kb-1', '面试题库与简历抓手', markdownContent, markdownContent.length, now, now)
+        `INSERT INTO knowledge_documents (id, title, content, source_type, char_count, is_pinned, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, 'markdown', ?, 0, '[]', ?, ?)`
+      ).run('doc-1', '面试题库与简历抓手', markdownContent, markdownContent.length, now, now)
 
       const inserted = replaceDocumentChunks({
         db,
         generateId: nextId,
         docId: 'doc-1',
-        kbId: 'kb-1',
         docTitle: '面试题库与简历抓手',
         content: markdownContent
       })
@@ -769,13 +744,13 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       }
       const query = () => {
         reads = 0
-        return retrieveKnowledgeContext(countedDb, ['kb-1'], 'MySQL 太慢怎么解决？')
+        return retrieveKnowledgeContext(countedDb, ['doc-1'], 'MySQL 太慢怎么解决？')
       }
       const cold = query()
       expect(reads).toBeLessThanOrEqual(4)
       expect(query()).toEqual(cold)
       expect(reads).toBe(2)
-      db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run('2026-12-08', 'kb-1')
+      db.prepare('UPDATE knowledge_documents SET updated_at = ? WHERE id = ?').run('2026-12-08', 'doc-1')
       expect(query()).toEqual(cold)
       expect(reads).toBe(4)
       const updated = updateKnowledgeChunksSearchTags(countedDb, 'doc-1', [
@@ -806,7 +781,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       // 2. Topic-shift isolation: standalone String question after MySQL turns must hit #43 with high-confidence tag and zero MySQL pollution
       const stringResult = retrieveKnowledgeContext(
         db,
-        ['kb-1'],
+        ['doc-1'],
         'String 为什么是不可变的？String、StringBuffer、StringBuilder 的区别？',
         {
           recentContextTexts: ['MySQL 太慢怎么解决？', '线上慢 SQL 排查与调优步骤']
@@ -822,7 +797,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       // 3. Anaphoric follow-up must still leverage recent MySQL context to retrieve #20 / #75
       const followUpResult = retrieveKnowledgeContext(
         db,
-        ['kb-1'],
+        ['doc-1'],
         '针对上个问题，你为什么没根据我的简历，追加补充？',
         {
           recentContextTexts: ['MySQL 太慢怎么解决？']
@@ -874,9 +849,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       autoEnrichKnowledgeIndex: true
     })
 
-    const kb = core.createKnowledgeBase({ name: '增长与财务实操' })
-    core.createKnowledgeDocument({
-      kbId: kb.id,
+    const doc = core.createKnowledgeDocument({
       title: '增长投放与财务内控手册',
       content: [
         '## CAC 优化与归因模型',
@@ -893,7 +866,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
 
     const session = core.createSession({
       title: '增长总监终面',
-      mountedKbIds: [kb.id]
+      mountedKbIds: [doc.id]
     })
 
     await core.askQuestion({
@@ -949,9 +922,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       autoEnrichKnowledgeIndex: false
     })
 
-    const kb = core.createKnowledgeBase({ name: '手动增强测试库' })
     const created = core.createKnowledgeDocument({
-      kbId: kb.id,
       title: '历史存量文档',
       content: [
         '## 第一节：连接池调优',
@@ -978,7 +949,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     expect(triggered.totalChunks).toBe(2)
     expect(triggered.enrichedChunks).toBe(0)
 
-    const listedWhileEnriching = core.listKnowledgeDocuments(kb.id)
+    const listedWhileEnriching = core.listKnowledgeDocuments()
     expect(listedWhileEnriching[0].enrichmentStatus).toBe('enriching')
 
     // Complete enrichment
@@ -990,7 +961,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     )
     await core.flushKnowledgeEnrichment()
 
-    const listedAfter = core.listKnowledgeDocuments(kb.id)
+    const listedAfter = core.listKnowledgeDocuments()
     expect(listedAfter[0].enrichmentStatus).toBe('enriched')
     expect(listedAfter[0].totalChunks).toBe(2)
     expect(listedAfter[0].enrichedChunks).toBe(2)
@@ -1007,6 +978,151 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     core.close()
   })
 
+  it('preserves semantic enrichment tags and does not re-enrich when renaming a knowledge document', async () => {
+    const dir = createTempDir('interview-assist-kb-rename-')
+    const dbPath = join(dir, 'rename-preserves-enrichment.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T04:00:00.000Z')
+    let enrichCalls = 0
+    const offlineLlmRunner: OfflineLlmPort = {
+      async runPrompt() {
+        enrichCalls += 1
+        return JSON.stringify([
+          { index: 0, tags: ['数据库连接池满了怎么办', '连接泄漏排查'] }
+        ])
+      }
+    }
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, offlineLlmRunner, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-rename'
+    })
+    core.updateSettings({
+      offlineLlmEngine: 'codex',
+      autoEnrichKnowledgeIndex: true
+    })
+
+    const originalContent =
+      '## 连接池调优\n合理配置最大连接数与空闲超时，避免高峰期连接泄漏导致线程阻塞。'
+    const doc = core.createKnowledgeDocument({
+      title: '旧标题文档',
+      content: originalContent
+    })
+    await core.flushKnowledgeEnrichment()
+    expect(enrichCalls).toBe(1)
+
+    // Rename while passing unchanged content (matches UI save payload)
+    const renamed = core.updateKnowledgeDocument(doc.id, {
+      title: '新标题-HikariCP 实战',
+      content: originalContent
+    })
+    await core.flushKnowledgeEnrichment()
+
+    expect(enrichCalls).toBe(1)
+    expect(renamed.title).toBe('新标题-HikariCP 实战')
+    expect(renamed.enrichmentStatus).toBe('enriched')
+    expect(renamed.enrichedChunks).toBe(1)
+
+    const session = core.createSession({
+      title: '改名检索验证',
+      mountedKbIds: [doc.id]
+    })
+
+    // Existing colloquial enrichment tags remain searchable
+    const tagHit = await core.askQuestion({
+      sessionId: session.id,
+      questionText: '数据库连接池满了怎么办？'
+    })
+    const tagUserPrompt = String(
+      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+    )
+    expect(tagUserPrompt).toContain('合理配置最大连接数与空闲超时')
+    expect(tagHit.sourceBadges).toEqual(['知识库：新标题-HikariCP 实战'])
+
+    // New title is also indexed in FTS
+    const titleHit = await core.askQuestion({
+      sessionId: session.id,
+      questionText: 'HikariCP 实战里怎么做的？'
+    })
+    const titleUserPrompt = String(
+      llmClient.streamRequests[1].messages[llmClient.streamRequests[1].messages.length - 1].content
+    )
+    expect(titleUserPrompt).toContain('合理配置最大连接数与空闲超时')
+    expect(titleHit.sourceBadges).toEqual(['知识库：新标题-HikariCP 实战'])
+
+    core.close()
+  })
+
+  it('uses reasoningEffort none and bounded concurrency with progress events for multi-batch knowledge enrichment', async () => {
+    const dir = createTempDir('interview-assist-kb-concurrent-')
+    const dbPath = join(dir, 'concurrent-enrich.db')
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T05:00:00.000Z')
+
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'qwen-plus',
+      apiKey: 'sk-test-concurrent'
+    })
+    core.updateSettings({
+      offlineLlmEngine: 'api',
+      autoEnrichKnowledgeIndex: true
+    })
+
+    const events: DesktopEvent[] = []
+    const unsubscribe = core.onDesktopEvent((event) => {
+      events.push(event)
+    })
+
+    // 20 sections => 2 batches (16 + 4)
+    const multiBatchContent = Array.from(
+      { length: 20 },
+      (_, idx) => `## 专题 ${idx + 1}\n这是第 ${idx + 1} 个核心知识点的详细说明与实战经验总结。`
+    ).join('\n\n')
+
+    llmClient.nextCompleteResponses.push(
+      JSON.stringify(
+        Array.from({ length: 16 }, (_, idx) => ({ index: idx, tags: [`口语问法${idx}`] }))
+      ),
+      JSON.stringify(
+        Array.from({ length: 4 }, (_, idx) => ({ index: idx + 16, tags: [`口语问法${idx + 16}`] }))
+      )
+    )
+
+    const doc = core.createKnowledgeDocument({
+      title: '多批次并发增强测试',
+      content: multiBatchContent
+    })
+    await core.flushKnowledgeEnrichment()
+
+    expect(llmClient.completeRequests).toHaveLength(2)
+    expect(llmClient.completeRequests.every((req) => req.reasoningEffort === 'none')).toBe(true)
+
+    const docEvents = events.filter(
+      (event): event is Extract<DesktopEvent, { type: 'knowledgeDocumentUpdated' }> =>
+        event.type === 'knowledgeDocumentUpdated' && event.document.id === doc.id
+    )
+    expect(docEvents.some((e) => e.document.enrichmentStatus === 'enriching' && (e.document.enrichedChunks ?? 0) > 0)).toBe(true)
+    const lastEvent = docEvents[docEvents.length - 1]
+    expect(lastEvent.document.enrichmentStatus).toBe('enriched')
+    expect(lastEvent.document.enrichedChunks).toBe(20)
+    expect(lastEvent.document.totalChunks).toBe(20)
+
+    unsubscribe()
+    core.close()
+  })
+
   it('prevents generic question words from mis-ranking unrelated entries as high-confidence hits on colloquial MySQL slow-query questions', () => {
     const dir = createTempDir()
     const dbPath = join(dir, 'generic-question-idf-regression.db')
@@ -1015,11 +1131,6 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       const now = '2026-12-08T02:00:00.000Z'
       let idSeq = 0
       const nextId = (): string => `idf-id-${++idSeq}`
-
-      db.prepare(
-        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
-         VALUES (?, ?, ?, '[]', ?, ?)`
-      ).run('kb-real', 'Java 后端面试题库', '真实日志回归用例', now, now)
 
       const markdownContent = [
         '### 24. Spring 怎么解决循环依赖？',
@@ -1039,15 +1150,14 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       ].join('\n')
 
       db.prepare(
-        `INSERT INTO knowledge_documents (id, kb_id, title, content, source_type, char_count, is_pinned, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'markdown', ?, 0, ?, ?)`
-      ).run('doc-real', 'kb-real', 'Java 后端高频题与项目实战', markdownContent, markdownContent.length, now, now)
+        `INSERT INTO knowledge_documents (id, title, content, source_type, char_count, is_pinned, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, 'markdown', ?, 0, '[]', ?, ?)`
+      ).run('doc-real', 'Java 后端高频题与项目实战', markdownContent, markdownContent.length, now, now)
 
       const inserted = replaceDocumentChunks({
         db,
         generateId: nextId,
         docId: 'doc-real',
-        kbId: 'kb-real',
         docTitle: 'Java 后端高频题与项目实战',
         content: markdownContent
       })
@@ -1062,7 +1172,7 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
         { chunkId: chunk75.id, tags: ['mysql慢', '多表关联慢'] }
       ])
 
-      const result = retrieveKnowledgeContext(db, ['kb-real'], 'mysql比较慢，怎么解决？')
+      const result = retrieveKnowledgeContext(db, ['doc-real'], 'mysql比较慢，怎么解决？')
       expect(result.retrievedBlocks.length).toBeGreaterThanOrEqual(2)
 
       const idx20 = result.retrievedBlocks.findIndex((b) => b.includes('### 20.'))
@@ -1088,5 +1198,167 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     } finally {
       db.close()
     }
+  })
+
+  it('losslessly migrates legacy two-layer knowledge_bases into flat knowledge_documents with hotwords, search_tags, and session mounts preserved', async () => {
+    const dir = createTempDir('interview-assist-kb-migrate-')
+    const dbPath = join(dir, 'legacy.db')
+    const now = '2026-12-08T00:00:00.000Z'
+
+    // Build a legacy 2-layer SQLite database directly using node:sqlite / better-sqlite3 via openDatabase precursor
+    const { createRequire } = await import('node:module')
+    const req = createRequire(import.meta.url)
+    let rawDb: { exec(sql: string): void; prepare(sql: string): { run(...args: unknown[]): unknown }; close(): void }
+    try {
+      const BetterSqlite3 = req('better-sqlite3') as new (path: string) => typeof rawDb
+      rawDb = new BetterSqlite3(dbPath)
+    } catch {
+      const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (path: string) => typeof rawDb }
+      rawDb = new DatabaseSync(dbPath)
+    }
+
+    rawDb.exec(`
+      CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+      CREATE TABLE interview_sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        position TEXT NOT NULL DEFAULT '',
+        jd TEXT NOT NULL DEFAULT '',
+        resume_id TEXT,
+        mounted_kb_ids_json TEXT NOT NULL DEFAULT '[]',
+        hotwords_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'active',
+        capture_mode TEXT NOT NULL DEFAULT 'dual',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE knowledge_bases (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        hotwords_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE knowledge_documents (
+        id TEXT PRIMARY KEY,
+        kb_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        source_type TEXT NOT NULL DEFAULT 'manual',
+        content TEXT NOT NULL DEFAULT '',
+        char_count INTEGER NOT NULL DEFAULT 0,
+        is_pinned INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
+      );
+      CREATE TABLE knowledge_chunks (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL,
+        kb_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        search_tags TEXT NOT NULL DEFAULT '',
+        FOREIGN KEY (doc_id) REFERENCES knowledge_documents(id) ON DELETE CASCADE,
+        FOREIGN KEY (kb_id) REFERENCES knowledge_bases(id) ON DELETE CASCADE
+      );
+      CREATE VIRTUAL TABLE knowledge_chunks_fts USING fts5(
+        chunk_id UNINDEXED,
+        doc_id UNINDEXED,
+        kb_id UNINDEXED,
+        indexed_content,
+        tokenize = 'unicode61'
+      );
+    `)
+
+    rawDb
+      .prepare('INSERT INTO app_settings (key, value_json) VALUES (?, ?)')
+      .run('knowledge_index_version', '3')
+    rawDb
+      .prepare(
+        `INSERT INTO knowledge_bases (id, name, description, hotwords_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run('kb-legacy', 'java高频题', '', JSON.stringify(['MES', 'RuoYi', 'MySQL']), now, now)
+    rawDb
+      .prepare(
+        `INSERT INTO knowledge_documents (id, kb_id, title, source_type, content, char_count, is_pinned, created_at, updated_at)
+         VALUES (?, ?, ?, 'markdown', ?, ?, 0, ?, ?)`
+      )
+      .run(
+        'doc-legacy-1',
+        'kb-legacy',
+        '00-高频面试口语速记',
+        '## 线上慢 SQL 排查\n开启 slow_query_log 与 EXPLAIN 排查全表扫描。',
+        42,
+        now,
+        now
+      )
+    rawDb
+      .prepare(
+        `INSERT INTO knowledge_chunks (id, doc_id, kb_id, chunk_index, content, search_tags)
+         VALUES (?, ?, ?, 0, ?, ?)`
+      )
+      .run(
+        'chunk-legacy-1',
+        'doc-legacy-1',
+        'kb-legacy',
+        '## 线上慢 SQL 排查\n开启 slow_query_log 与 EXPLAIN 排查全表扫描。',
+        'mysql太慢怎么解决 数据库卡顿排查'
+      )
+    rawDb
+      .prepare(
+        `INSERT INTO interview_sessions (id, title, mounted_kb_ids_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run('session-legacy', 'Java 终面', JSON.stringify(['kb-legacy']), now, now)
+    rawDb.close()
+
+    // Open with ApplicationCore to trigger lossless migration
+    const desktopHost = new FakeDesktopHost()
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-08T03:00:00.000Z')
+    const core = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    core.updateLlmConfig({
+      baseUrl: 'https://api.example.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-test-migrate'
+    })
+
+    const docs = core.listKnowledgeDocuments()
+    expect(docs).toHaveLength(1)
+    expect(docs[0].id).toBe('doc-legacy-1')
+    expect(docs[0].title).toBe('00-高频面试口语速记')
+    expect(docs[0].hotwords).toEqual(['MES', 'RuoYi', 'MySQL'])
+    expect(docs[0].enrichmentStatus).toBe('enriched')
+    expect(docs[0].enrichedChunks).toBe(1)
+
+    const sessionDetail = core.getSessionDetail('session-legacy')
+    expect(sessionDetail?.session.mountedKbIds).toEqual(['doc-legacy-1'])
+
+    // Verify migrated search_tags remain immediately searchable via BM25 without re-enriching
+    const record = await core.askQuestion({
+      sessionId: 'session-legacy',
+      questionText: 'mysql太慢怎么解决？'
+    })
+    const userPrompt = String(
+      llmClient.streamRequests[0].messages[llmClient.streamRequests[0].messages.length - 1].content
+    )
+    expect(userPrompt).toContain('slow_query_log')
+    expect(record.sourceBadges).toEqual(['知识库：00-高频面试口语速记'])
+
+    core.close()
+
+    // Re-opening must be idempotent
+    const reopened = createApplicationCore({
+      dbPath,
+      ports: { desktopHost, llmClient, clock }
+    })
+    expect(reopened.listKnowledgeDocuments().map((d) => d.id)).toEqual(['doc-legacy-1'])
+    expect(reopened.getSessionDetail('session-legacy')?.session.mountedKbIds).toEqual(['doc-legacy-1'])
+    reopened.close()
   })
 })

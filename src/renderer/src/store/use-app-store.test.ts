@@ -71,7 +71,7 @@ function mockBootstrap(search: string, id: string | null, getSessionDetail: (id:
     getPhoneMicStatus: () => initial.phoneMicStatus,
     getAudioCaptureStatus: () => initial.audioCaptureStatus,
     getActiveQaStream: () => null,
-    listSessions: () => [], listResumes: () => [], listKnowledgeBases: () => [],
+    listSessions: () => [], listResumes: () => [], listKnowledgeDocuments: () => [],
     getSessionDetail
   } })
 }
