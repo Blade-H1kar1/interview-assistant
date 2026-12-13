@@ -93,7 +93,7 @@ export function Setup({ state, busy, run, stop }: {
   const [config, setConfig] = useState<LabConfig>({
     scene: 0, mode: 'offline', capture: 'dual', silence: DEFAULT_SILENCE_TIMEOUT_MS,
     voiceprint: false, threshold: DEFAULT_VOICEPRINT_THRESHOLD, speakerAI: false, polish: 'off',
-    model: state.model, effort: 'low', answer: 'standard', budget: 30000
+    model: state.model, effort: 'none', answer: 'standard', budget: 30000
   })
   const [extra, setExtra] = useState('')
   const [confirm, setConfirm] = useState(false)

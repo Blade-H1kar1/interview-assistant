@@ -1064,9 +1064,9 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     core.close()
   })
 
-  it('resolves per-scenario reasoningEffort (fast/standard -> low, image -> high) and logs reasoning timing telemetry', async () => {
-    expect(resolveQaReasoningEffort('fast', false)).toBe('low')
-    expect(resolveQaReasoningEffort('standard', false)).toBe('low')
+  it('resolves per-scenario reasoningEffort (fast/standard -> none, image -> high) and logs reasoning timing telemetry', async () => {
+    expect(resolveQaReasoningEffort('fast', false)).toBe('none')
+    expect(resolveQaReasoningEffort('standard', false)).toBe('none')
     expect(resolveQaReasoningEffort('fast', true)).toBe('high')
     expect(resolveQaReasoningEffort('standard', true)).toBe('high')
     expect(
@@ -1126,20 +1126,20 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     })
     await flushLlmDebugLogs()
 
-    expect(llmClient.streamRequests[0].reasoningEffort).toBe('low')
+    expect(llmClient.streamRequests[0].reasoningEffort).toBe('none')
     const files = readdirSync(logDir).sort()
     expect(files).toHaveLength(1)
     const fastLog = readFileSync(join(logDir, files[0]), 'utf-8')
-    expect(fastLog).toContain('- reasoningEffort: low')
+    expect(fastLog).toContain('- reasoningEffort: none')
     expect(fastLog).toContain('- timing: ttft=200ms, reasoning=150ms (7 chars), total=240ms')
 
-    // 2. standard mode text Q&A uses reasoningEffort: 'low'
+    // 2. standard mode text Q&A uses reasoningEffort: 'none'
     core.updateSettings({ answerMode: 'standard' })
     await core.askQuestion({
       sessionId: session.id,
       questionText: '展开说说 Redis 持久化'
     })
-    expect(llmClient.streamRequests[1].reasoningEffort).toBe('low')
+    expect(llmClient.streamRequests[1].reasoningEffort).toBe('none')
 
     // 3. Screenshot / image Q&A upgrades reasoningEffort to 'high'
     await core.askQuestion({

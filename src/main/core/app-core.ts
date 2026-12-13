@@ -268,8 +268,8 @@ const MAX_HOTWORD_SOURCE_CHARS = 12_000
 const ENRICHMENT_BATCH_SIZE = 16
 
 const QA_TEXT_REASONING_EFFORT: Record<AnswerMode, ReasoningEffort> = {
-  fast: 'low',
-  standard: 'low'
+  fast: 'none',
+  standard: 'none'
 }
 
 export function resolveQaReasoningEffort(
