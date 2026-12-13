@@ -1,3 +1,5 @@
+import { PHONE_MIC_FRAME_HEADER_BYTES, PHONE_MIC_FRAME_MAGIC } from '@shared/audio-frame'
+
 export function renderPhoneMicPageHtml(): string {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -965,15 +967,34 @@ export function renderPhoneMicPageHtml(): string {
         });
       }
 
+      let sentSamples = 0;
+
+      function encodeSequencedFrame(int16Buffer, sampleSeq) {
+        const pcmBytes = new Uint8Array(int16Buffer);
+        const out = new Uint8Array(${PHONE_MIC_FRAME_HEADER_BYTES} + pcmBytes.byteLength);
+        out[0] = ${PHONE_MIC_FRAME_MAGIC[0]};
+        out[1] = ${PHONE_MIC_FRAME_MAGIC[1]};
+        out[2] = ${PHONE_MIC_FRAME_MAGIC[2]};
+        out[3] = ${PHONE_MIC_FRAME_MAGIC[3]};
+        const view = new DataView(out.buffer);
+        view.setUint32(4, sampleSeq >>> 0, true);
+        view.setUint32(8, Math.floor(sampleSeq / 0x100000000) >>> 0, true);
+        out.set(pcmBytes, ${PHONE_MIC_FRAME_HEADER_BYTES});
+        return out.buffer;
+      }
+
       function handlePcmChunk(int16Buffer, level) {
         if (!isStreaming) return;
+        const chunkSamples = int16Buffer.byteLength >> 1;
+        const seq = sentSamples;
+        sentSamples += chunkSamples;
         if (isMuted) {
           setMeter(0);
           return;
         }
         setMeter(level);
         if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(int16Buffer);
+          ws.send(encodeSequencedFrame(int16Buffer, seq));
         }
       }
 
@@ -1163,6 +1184,7 @@ export function renderPhoneMicPageHtml(): string {
             video: false
           });
           await setupAudioPipeline(mediaStream);
+          sentSamples = 0;
           isStreaming = true;
           isMuted = false;
           startElapsedTimer();

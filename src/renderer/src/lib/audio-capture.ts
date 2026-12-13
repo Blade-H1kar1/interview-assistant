@@ -45,6 +45,7 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
     this.phase = 0
     this.outBuffer = new Int16Array(this.chunkSamples)
     this.outIndex = 0
+    this.totalSamples = 0
   }
 
   process(inputs) {
@@ -67,7 +68,9 @@ class Pcm16kResamplerProcessor extends AudioWorkletProcessor {
 
       if (this.outIndex >= this.chunkSamples) {
         const copy = new Int16Array(this.outBuffer)
-        this.port.postMessage(copy.buffer, [copy.buffer])
+        const sampleSeq = this.totalSamples
+        this.totalSamples += this.chunkSamples
+        this.port.postMessage({ pcm: copy.buffer, sampleSeq }, [copy.buffer])
         this.outIndex = 0
       }
 
@@ -139,7 +142,7 @@ interface ActiveChannelPipeline {
 
 async function startChannelPipeline(
   channel: AudioChannel,
-  onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+  onPcm: (channel: AudioChannel, pcmBytes: Uint8Array, sampleSeq?: number) => void,
   micDeviceId?: string,
   disableMicProcessing = false
 ): Promise<ActiveChannelPipeline> {
@@ -177,9 +180,16 @@ async function startChannelPipeline(
   const muteGain = context.createGain()
   muteGain.gain.value = 0
 
-  workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
-    if (event.data && event.data.byteLength > 0) {
-      onPcm(channel, new Uint8Array(event.data))
+  workletNode.port.onmessage = (
+    event: MessageEvent<ArrayBuffer | { pcm?: ArrayBuffer; sampleSeq?: number }>
+  ) => {
+    const data = event.data
+    if (data instanceof ArrayBuffer) {
+      if (data.byteLength > 0) onPcm(channel, new Uint8Array(data))
+      return
+    }
+    if (data?.pcm && data.pcm.byteLength > 0) {
+      onPcm(channel, new Uint8Array(data.pcm), data.sampleSeq)
     }
   }
 
@@ -272,7 +282,7 @@ export class RendererAudioCaptureController {
     active: boolean,
     captureMode: CaptureMode,
     transcribeMyVoice: boolean,
-    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array, sampleSeq?: number) => void,
     micDeviceId = '',
     onLevel?: (levels: AudioLevels) => void
   ): Promise<void> {
@@ -298,7 +308,7 @@ export class RendererAudioCaptureController {
     active: boolean,
     captureMode: CaptureMode,
     transcribeMyVoice: boolean,
-    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array) => void,
+    onPcm: (channel: AudioChannel, pcmBytes: Uint8Array, sampleSeq?: number) => void,
     micDeviceId: string
   ): Promise<void> {
     if (!active) {
@@ -313,10 +323,10 @@ export class RendererAudioCaptureController {
     const disableMicProcessing = false
     const usePhoneMic = desired.has('mic') && isPhoneMicDeviceId(micDeviceId)
 
-    const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array): void => {
+    const handlePcm = (channel: AudioChannel, pcmBytes: Uint8Array, sampleSeq?: number): void => {
       this.levels[channel] = computePcm16RmsLevel(pcmBytes)
       this.emitLevels(false)
-      onPcm(channel, pcmBytes)
+      onPcm(channel, pcmBytes, sampleSeq)
     }
 
     if (usePhoneMic) {

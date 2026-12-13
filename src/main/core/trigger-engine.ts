@@ -857,11 +857,13 @@ export class TriggerEngine {
     if (!questionText) return false
 
     if (this.pending.size) this.consumePending()
-    else if (this.queued.length) this.queued.pop()
     else {
       for (const segment of this.manualFallback) this.consumedSegmentIds.add(segment.id)
       this.manualFallback = []
     }
+    this.queued = []
+    this.queueTimer?.cancel()
+    this.queueTimer = null
     this.cancelSilenceTimer()
     this.setTurnPhase('answering')
     const segmentIds = segments.map((s) => s.id)
@@ -886,7 +888,10 @@ export class TriggerEngine {
 
   private async dispatchTrigger(request: TriggerQaRequest): Promise<void> {
     try {
-      await this.deps.onTrigger(request)
+      const accepted = await this.deps.onTrigger(request)
+      if (!accepted && !this.deps.getInFlightQa() && this.turnPhase === 'answering') {
+        this.setTurnPhase('listening')
+      }
     } catch {
       // Errors are surfaced via QaStreamEvent by ApplicationCore
     }
@@ -977,6 +982,23 @@ export class TriggerEngine {
         this.deps.clock.now().getTime() - inFlight.startedAtMs <= CONTINUATION_MERGE_WINDOW_MS) {
       this.sendQuestion(sessionId, candidates, inFlight)
       return
+    }
+    if (inFlight && inFlight.sessionId === sessionId && this.queued.length > 0) {
+      const lastQueued = this.queued[this.queued.length - 1]
+      const lastAtMs = Date.parse(lastQueued[lastQueued.length - 1].createdAt)
+      const nextAtMs = Date.parse(first.createdAt)
+      if (nextAtMs - lastAtMs <= CONTINUATION_MERGE_WINDOW_MS) {
+        lastQueued.push(...candidates)
+        this.deps.onTrace?.({
+          stage: 'trigger',
+          action: 'merged',
+          reason: 'queued_followup_merged',
+          text: lastQueued.map((s) => s.text).join(' '),
+          detail: { segmentCount: lastQueued.length }
+        })
+        this.onQaSettled(sessionId)
+        return
+      }
     }
     this.queued.push(candidates)
     this.onQaSettled(sessionId)

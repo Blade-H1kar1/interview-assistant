@@ -71,8 +71,8 @@ const interviewAssistApi: InterviewAssistApi = {
     ipcRenderer.invoke(IPC_CHANNELS.AUDIO_START_CAPTURE, sessionId),
   stopAudioCapture: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_STOP_CAPTURE),
   getAudioCaptureStatus: () => ipcRenderer.invoke(IPC_CHANNELS.AUDIO_GET_STATUS),
-  pushAudioPcm: (channel: AudioChannel, pcmData: Uint8Array) => {
-    ipcRenderer.send(IPC_CHANNELS.AUDIO_PUSH_PCM, channel, pcmData)
+  pushAudioPcm: (channel: AudioChannel, pcmData: Uint8Array, sampleSeq?: number) => {
+    ipcRenderer.send(IPC_CHANNELS.AUDIO_PUSH_PCM, channel, pcmData, sampleSeq)
   },
   onTranscriptStreamEvent: (listener: (event: TranscriptStreamEvent) => void) => {
     const handler = (_ipcEvent: IpcRendererEvent, payload: TranscriptStreamEvent): void => {

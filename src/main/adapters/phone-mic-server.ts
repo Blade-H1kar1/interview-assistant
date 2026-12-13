@@ -8,6 +8,7 @@ import type { Duplex } from 'node:stream'
 import QRCode from 'qrcode'
 import { generate } from 'selfsigned'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import { decodeSequencedPcmFrame } from '@shared/audio-frame'
 import { computePcm16RmsLevel } from '@shared/audio-level'
 import {
   DEFAULT_PHONE_MIC_STATUS,
@@ -44,7 +45,7 @@ export interface PhoneMicServerOptions {
   heartbeatTimeoutMs?: number
   onStatusChange?: (status: PhoneMicStatus) => void
   onLevel?: (level: number) => void
-  onPcm?: (pcm: Uint8Array, level: number) => void
+  onPcm?: (pcm: Uint8Array, level: number, sampleSeq?: number) => void
   onStreamingStarted?: () => void
   onClientDisconnected?: (reason: string) => void
 }
@@ -184,7 +185,7 @@ export class PhoneMicServer {
   private readonly heartbeatTimeoutMs: number
   private readonly onStatusChange?: (status: PhoneMicStatus) => void
   private readonly onLevel?: (level: number) => void
-  private readonly onPcm?: (pcm: Uint8Array, level: number) => void
+  private readonly onPcm?: (pcm: Uint8Array, level: number, sampleSeq?: number) => void
   private readonly onStreamingStarted?: () => void
   private readonly onClientDisconnected?: (reason: string) => void
 
@@ -577,7 +578,7 @@ export class PhoneMicServer {
       this.lastPongAt = Date.now()
 
       if (isBinary) {
-        const pcm = rawDataToUint8Array(data)
+        const { pcm, sampleSeq } = decodeSequencedPcmFrame(rawDataToUint8Array(data))
         const level = computePcm16RmsLevel(pcm)
         this.status.level = level
         const now = Date.now()
@@ -585,7 +586,7 @@ export class PhoneMicServer {
           this.lastLevelEmitAt = now
           this.onLevel?.(level)
         }
-        this.onPcm?.(pcm, level)
+        this.onPcm?.(pcm, level, sampleSeq)
         return
       }
 

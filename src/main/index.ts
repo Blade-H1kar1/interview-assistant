@@ -203,11 +203,11 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.AUDIO_GET_STATUS, () => appCore.getAudioCaptureStatus())
   ipcMain.on(
     IPC_CHANNELS.AUDIO_PUSH_PCM,
-    (_event, channel: AudioChannel, pcmData: Uint8Array) => {
+    (_event, channel: AudioChannel, pcmData: Uint8Array, sampleSeq?: number) => {
       if (channel === 'mic' && isPhoneMicDeviceId(appCore.getSettings().micDeviceId)) {
         return
       }
-      appCore.pushAudioPcm(channel, pcmData)
+      appCore.pushAudioPcm(channel, pcmData, sampleSeq)
     }
   )
   ipcMain.handle(IPC_CHANNELS.SESSIONS_LIST, () => appCore.listSessions())
@@ -491,13 +491,13 @@ app.whenReady().then(() => {
     onLevel: (level) => {
       broadcastPhoneMicEvent({ type: 'level', level })
     },
-    onPcm: (pcm) => {
+    onPcm: (pcm, _level, sampleSeq) => {
       if (
         core &&
         isPhoneMicDeviceId(core.getSettings().micDeviceId) &&
         core.getAudioCaptureStatus().active
       ) {
-        core.pushAudioPcm('mic', pcm)
+        core.pushAudioPcm('mic', pcm, sampleSeq)
       }
       if (pcmMirrorEnabled) {
         broadcastPhoneMicPcm(pcm)

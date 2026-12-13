@@ -76,7 +76,8 @@ async function syncMainWindowAudioCapture(
     status.active,
     status.captureMode,
     status.transcribeMyVoice,
-    (channel, pcmBytes) => window.interviewAssist.pushAudioPcm(channel, pcmBytes),
+    (channel, pcmBytes, sampleSeq) =>
+      window.interviewAssist.pushAudioPcm(channel, pcmBytes, sampleSeq),
     micDeviceId,
     onLevel
   )

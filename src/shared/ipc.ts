@@ -149,7 +149,7 @@ export interface InterviewAssistApi {
   startAudioCapture(sessionId: string): Promise<AudioCaptureStatus>
   stopAudioCapture(): Promise<AudioCaptureStatus>
   getAudioCaptureStatus(): Promise<AudioCaptureStatus>
-  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array): void
+  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array, sampleSeq?: number): void
   onTranscriptStreamEvent(listener: (event: TranscriptStreamEvent) => void): () => void
   listSessions(): Promise<InterviewSession[]>
   getSessionDetail(id: string): Promise<InterviewSessionDetail | null>

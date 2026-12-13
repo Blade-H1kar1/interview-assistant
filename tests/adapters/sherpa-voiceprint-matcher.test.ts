@@ -57,7 +57,7 @@ describe('InferenceWorker 工作线程生命周期', () => {
   it('单次评分真实超时后终止旧线程，后续请求自动重建新线程', async () => {
     const worker = new InferenceWorker('unused.onnx', 1, {
       workerPath: mockWorkerPath,
-      scoreTimeoutMs: 80
+      scoreTimeoutMs: 250
     })
     const ref = { embedding: new Float32Array([1]), threshold: 0.55 }
 

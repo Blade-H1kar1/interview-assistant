@@ -187,7 +187,7 @@ export interface ApplicationCore {
   stopAudioCapture(): Promise<AudioCaptureStatus>
   drainVoiceprint(): Promise<void>
   getAudioCaptureStatus(): AudioCaptureStatus
-  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void
+  pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer, sampleSeq?: number): void
   sliceMicPcmBuffer(startMs: number, endMs: number): Buffer
   onTranscriptStreamEvent(listener: (event: TranscriptStreamEvent) => void): () => void
   listSessions(): InterviewSession[]
@@ -737,6 +737,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     sessionId: string
     triggerType: QaTriggerType
     abortController: AbortController
+    flushPendingDelta: () => void
     segmentIds: string[]
     questionText: string
     startedAtMs: number
@@ -1757,6 +1758,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
   function abortActiveQaExecution(): void {
     if (!activeQaExecution) return
     const prev = activeQaExecution
+    prev.flushPendingDelta()
     activeQaExecution = null
     qaGeneration += 1
     prev.abortController.abort()
@@ -1963,6 +1965,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       sessionId: session.id,
       triggerType: params.triggerType,
       abortController,
+      flushPendingDelta,
       segmentIds: params.segmentIds ?? [],
       questionText: params.questionText,
       startedAtMs: requestStartedAtMs
@@ -2160,6 +2163,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return rows.map(mapRawTranscript)
     },
     onTrigger: async (request) => {
+      if (screenshotCaptureInFlight) return false
       const record = await executeQaRequest({
         sessionId: request.sessionId,
         questionText: request.questionText,
@@ -2292,6 +2296,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     triggerEngine.cancelAutomaticTriggers(targetId)
+    abortActiveQaExecution()
+    const screenshotGeneration = qaGeneration
     screenshotCaptureInFlight = true
     let capturedDataUrl: string
     desktopHost.setWindowHidden?.(true)
@@ -2302,6 +2308,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       desktopHost.setWindowHidden?.(false)
       screenshotCaptureInFlight = false
     }
+
+    if (screenshotGeneration !== qaGeneration) {
+      return null
+    }
+    triggerEngine.cancelAutomaticTriggers(targetId)
 
     try {
       return await executeQaRequest({
@@ -2769,8 +2780,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return asrSessionManager.getStatus()
     },
 
-    pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void {
-      asrSessionManager.pushPcm(channel, pcmData)
+    pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer, sampleSeq?: number): void {
+      asrSessionManager.pushPcm(channel, pcmData, sampleSeq)
     },
 
     sliceMicPcmBuffer(startMs: number, endMs: number): Buffer {

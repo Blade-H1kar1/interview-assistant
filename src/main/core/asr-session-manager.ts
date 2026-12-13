@@ -27,7 +27,14 @@ import {
 } from './voiceprint-service'
 
 const PCM_BYTES_PER_MS = 32
+const PCM_SAMPLES_PER_MS = 16
 const MAX_BACKLOG_MS = 2_000
+
+interface SampleProgress {
+  baseSeq: number
+  baseWallMs: number
+  latestEndSamples: number
+}
 
 interface AudioBacklog {
   data: Buffer
@@ -127,6 +134,7 @@ export class AsrSessionManager {
   private readonly recentFinals = new Set<string>()
   private readonly streamTimes = new Map<AudioChannel, StreamTime>()
   private readonly backlogs = new Map<AudioChannel, AudioBacklog>()
+  private readonly sampleProgress = new Map<AudioChannel, SampleProgress>()
 
   constructor(deps: AsrSessionManagerDeps) {
     this.deps = deps
@@ -171,6 +179,7 @@ export class AsrSessionManager {
     this.active = true
     if (this.deps.isVoiceprintReady?.()) this.deps.warmVoiceprint?.()
     this.micRingBuffer.clear()
+    this.sampleProgress.clear()
     this.echoGate.reset()
     this.echoDedup.clear()
 
@@ -251,6 +260,7 @@ export class AsrSessionManager {
     this.cancelAllReconnects()
     this.clearAllInterimStaleTimers()
     this.streamTimes.clear()
+    this.sampleProgress.clear()
     for (const queue of this.backlogs.values()) queue.timer?.cancel()
     this.backlogs.clear()
     this.channelTokens.clear()
@@ -269,26 +279,84 @@ export class AsrSessionManager {
     return status
   }
 
-  pushPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void {
+  private anchorSampleProgress(
+    channel: AudioChannel,
+    sampleSeq: number,
+    chunkSamples: number,
+    wallNowMs: number
+  ): { frameTimeMs: number; gapBytes: number; drop: boolean } {
+    const chunkMs = Math.floor(chunkSamples / PCM_SAMPLES_PER_MS)
+    this.sampleProgress.set(channel, {
+      baseSeq: sampleSeq,
+      baseWallMs: wallNowMs - chunkMs,
+      latestEndSamples: sampleSeq + chunkSamples
+    })
+    return { frameTimeMs: wallNowMs, gapBytes: 0, drop: false }
+  }
+
+  private resolveFrameTime(
+    channel: AudioChannel,
+    chunkBytes: number,
+    wallNowMs: number,
+    sampleSeq?: number
+  ): { frameTimeMs: number; gapBytes: number; drop: boolean } {
+    if (typeof sampleSeq !== 'number' || !Number.isFinite(sampleSeq) || sampleSeq < 0) {
+      return { frameTimeMs: wallNowMs, gapBytes: 0, drop: false }
+    }
+    const chunkSamples = Math.floor(chunkBytes / 2)
+    const prev = this.sampleProgress.get(channel)
+    if (!prev || sampleSeq < prev.baseSeq) {
+      return this.anchorSampleProgress(channel, sampleSeq, chunkSamples, wallNowMs)
+    }
+    if (sampleSeq + chunkSamples <= prev.latestEndSamples) {
+      return { frameTimeMs: this.getChannelTimeMs(channel), gapBytes: 0, drop: true }
+    }
+    const gapSamples = Math.max(0, sampleSeq - prev.latestEndSamples)
+    if (gapSamples > MAX_BACKLOG_MS * PCM_SAMPLES_PER_MS) {
+      return this.anchorSampleProgress(channel, sampleSeq, chunkSamples, wallNowMs)
+    }
+    prev.latestEndSamples = Math.max(prev.latestEndSamples, sampleSeq + chunkSamples)
+    return { frameTimeMs: this.getChannelTimeMs(channel), gapBytes: gapSamples * 2, drop: false }
+  }
+
+  private getChannelTimeMs(channel: AudioChannel): number {
+    const progress = this.sampleProgress.get(channel)
+    if (!progress) return this.deps.clock.now().getTime()
+    return (
+      progress.baseWallMs +
+      Math.floor((progress.latestEndSamples - progress.baseSeq) / PCM_SAMPLES_PER_MS)
+    )
+  }
+
+  pushPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer, sampleSeq?: number): void {
     if (!this.active || pcmData.length === 0) return
 
     const chunk = Buffer.isBuffer(pcmData)
       ? pcmData
       : Buffer.from(pcmData.buffer, pcmData.byteOffset, pcmData.byteLength)
 
-    const nowMs = this.deps.clock.now().getTime()
-    let outgoingChunk = chunk
+    const wallNowMs = this.deps.clock.now().getTime()
+    const { frameTimeMs: nowMs, gapBytes, drop } = this.resolveFrameTime(
+      channel,
+      chunk.length,
+      wallNowMs,
+      sampleSeq
+    )
+    if (drop) return
+
+    const alignedChunk = gapBytes > 0 ? Buffer.concat([Buffer.alloc(gapBytes), chunk]) : chunk
+    let outgoingChunk = alignedChunk
 
     if (channel === 'mic') {
-      this.micRingBuffer.append(chunk)
+      this.micRingBuffer.append(alignedChunk)
     }
 
     if (this.captureMode === 'dual') {
       if (channel === 'system') {
-        const sysRms = this.echoGate.onSystemPcm(chunk, nowMs)
+        const sysRms = this.echoGate.onSystemPcm(alignedChunk, nowMs)
         this.deps.onChannelSpeechActivity?.('system', sysRms >= SYSTEM_SPEECH_ACTIVE_RMS, nowMs)
       } else if (channel === 'mic') {
-        const gateResult = this.echoGate.processMicPcm(chunk, nowMs)
+        const gateResult = this.echoGate.processMicPcm(alignedChunk, nowMs)
         outgoingChunk = gateResult.pcm
         this.deps.onChannelSpeechActivity?.(
           'mic',
@@ -297,7 +365,7 @@ export class AsrSessionManager {
         )
       }
     } else if (channel === 'mic') {
-      const micRms = computePcmRms(chunk)
+      const micRms = computePcmRms(alignedChunk)
       this.deps.onChannelSpeechActivity?.('mic', micRms >= MIC_SPEECH_ACTIVE_RMS, nowMs)
     }
 
@@ -534,7 +602,7 @@ export class AsrSessionManager {
     }
 
     const backlog = this.backlogs.get(channel)
-    const now = this.deps.clock.now().getTime()
+    const now = this.getChannelTimeMs(channel)
     if (backlog && now - backlog.since > MAX_BACKLOG_MS) this.dropBacklog(channel)
     const bufferedMs = (this.backlogs.get(channel)?.data.length ?? 0) / PCM_BYTES_PER_MS
     time.baseline = {
@@ -556,7 +624,7 @@ export class AsrSessionManager {
     const queue = this.backlogs.get(channel)
     if (queue) {
       queue.timer?.cancel()
-      queue.since = this.deps.clock.now().getTime() - queue.data.length / PCM_BYTES_PER_MS
+      queue.since = this.getChannelTimeMs(channel) - queue.data.length / PCM_BYTES_PER_MS
     }
     this.reconnectingChannels.add(channel)
     this.scheduleReconnect(channel, 1, reason)
