@@ -3,6 +3,9 @@ export interface AdaptiveEchoGateOptions {
   hangoverMs?: number
   acousticDelayWindowMs?: number
   bargeInMultiplier?: number
+  speakerBargeInMinRms?: number
+  convergedBargeInMinRms?: number
+  bargeInHoldMs?: number
   noiseFloorRms?: number
   initialCouplingGain?: number
   maxCouplingGain?: number
@@ -21,13 +24,21 @@ export interface MicGateResult {
 const DEFAULT_SYSTEM_ACTIVE_THRESHOLD = 0.0025
 const DEFAULT_HANGOVER_MS = 200
 const DEFAULT_ACOUSTIC_DELAY_WINDOW_MS = 180
-const DEFAULT_BARGE_IN_MULTIPLIER = 2.5
+const DEFAULT_BARGE_IN_MULTIPLIER = 1.75
 const DEFAULT_SPEAKER_BARGE_IN_MIN_RMS = 0.22
+const DEFAULT_CONVERGED_BARGE_IN_MIN_RMS = 0.055
+const DEFAULT_BARGE_IN_HOLD_MS = 200
 const DEFAULT_NOISE_FLOOR_RMS = 0.005
 const DEFAULT_INITIAL_COUPLING_GAIN = 2.5
 const DEFAULT_MAX_COUPLING_GAIN = 12.0
 const DEFAULT_COUPLING_EMA_ALPHA = 0.3
 const HEADPHONE_FAST_DROP_ALPHA = 0.65
+const HEADPHONE_DROP_MIN_SYSTEM_RMS = 0.025
+const HEADPHONE_DROP_SUSTAINED_MS = 160
+const COUPLING_CONVERGED_MIN_SAMPLES = 5
+const NORMAL_SPEAKER_MAX_COUPLING = 1.2
+const BARGE_IN_HOLD_NOISE_MULT = 2
+const BARGE_IN_HOLD_ECHO_MULT = 1.15
 const DEFAULT_ENVELOPE_DECAY_ALPHA = 0.88
 const HEADPHONE_COUPLING_CUTOFF = 0.08
 const SOFT_ATTENUATION_GAIN = 0.004
@@ -66,6 +77,9 @@ export class AdaptiveEchoGate {
   private readonly hangoverMs: number
   private readonly acousticDelayWindowMs: number
   private readonly bargeInMultiplier: number
+  private readonly speakerBargeInMinRms: number
+  private readonly convergedBargeInMinRms: number
+  private readonly bargeInHoldMs: number
   private readonly noiseFloorRms: number
   private readonly initialCouplingGain: number
   private readonly maxCouplingGain: number
@@ -77,6 +91,9 @@ export class AdaptiveEchoGate {
   private systemActiveSinceMs: number | null = null
   private systemHistory: SystemEnvelopeSample[] = []
   private couplingGain: number
+  private couplingSamples = 0
+  private quietSystemStartMs: number | null = null
+  private lastBargeInAtMs: number | null = null
   private lastMicMuted = false
 
   constructor(options?: AdaptiveEchoGateOptions) {
@@ -84,6 +101,9 @@ export class AdaptiveEchoGate {
     this.hangoverMs = options?.hangoverMs ?? DEFAULT_HANGOVER_MS
     this.acousticDelayWindowMs = options?.acousticDelayWindowMs ?? DEFAULT_ACOUSTIC_DELAY_WINDOW_MS
     this.bargeInMultiplier = options?.bargeInMultiplier ?? DEFAULT_BARGE_IN_MULTIPLIER
+    this.speakerBargeInMinRms = options?.speakerBargeInMinRms ?? DEFAULT_SPEAKER_BARGE_IN_MIN_RMS
+    this.convergedBargeInMinRms = options?.convergedBargeInMinRms ?? DEFAULT_CONVERGED_BARGE_IN_MIN_RMS
+    this.bargeInHoldMs = options?.bargeInHoldMs ?? DEFAULT_BARGE_IN_HOLD_MS
     this.noiseFloorRms = options?.noiseFloorRms ?? DEFAULT_NOISE_FLOOR_RMS
     this.initialCouplingGain = options?.initialCouplingGain ?? DEFAULT_INITIAL_COUPLING_GAIN
     this.maxCouplingGain = options?.maxCouplingGain ?? DEFAULT_MAX_COUPLING_GAIN
@@ -119,6 +139,8 @@ export class AdaptiveEchoGate {
     const micRms = computePcmRms(chunk)
     const activeSystemRef = this.getEffectiveSystemEnvelope(nowMs)
     if (activeSystemRef <= 0) {
+      this.quietSystemStartMs = null
+      this.lastBargeInAtMs = null
       this.lastMicMuted = false
       return {
         pcm: chunk,
@@ -144,13 +166,23 @@ export class AdaptiveEchoGate {
     }
 
     const expectedEchoRms = activeSystemRef * this.couplingGain
-    const bargeInThreshold = Math.max(
-      DEFAULT_SPEAKER_BARGE_IN_MIN_RMS,
-      expectedEchoRms * this.bargeInMultiplier
-    )
+    const effectiveMinRms =
+      this.couplingSamples >= COUPLING_CONVERGED_MIN_SAMPLES &&
+      this.couplingGain < NORMAL_SPEAKER_MAX_COUPLING
+        ? this.convergedBargeInMinRms
+        : this.speakerBargeInMinRms
+    const bargeInThreshold = Math.max(effectiveMinRms, expectedEchoRms * this.bargeInMultiplier)
+    const inBargeInHold =
+      this.lastBargeInAtMs !== null &&
+      nowMs - this.lastBargeInAtMs <= this.bargeInHoldMs &&
+      micRms > Math.max(this.noiseFloorRms * BARGE_IN_HOLD_NOISE_MULT, expectedEchoRms * BARGE_IN_HOLD_ECHO_MULT)
 
-    // Strong near-field double-talk barge-in on speakers
-    if (!isHeadphoneMode && micRms > bargeInThreshold) {
+    // Near-field double-talk barge-in on speakers (with brief holdover across syllable dips)
+    if (!isHeadphoneMode && (micRms > bargeInThreshold || inBargeInHold)) {
+      this.quietSystemStartMs = null
+      if (micRms > bargeInThreshold) {
+        this.lastBargeInAtMs = nowMs
+      }
       this.lastMicMuted = false
       return {
         pcm: chunk,
@@ -161,22 +193,7 @@ export class AdaptiveEchoGate {
       }
     }
 
-    // Update acoustic coupling estimate while system audio is actively speaking
-    // Guard against premature headphone convergence before acoustic propagation delay has elapsed
-    const systemSustainedMs =
-      this.systemActiveSinceMs !== null ? nowMs - this.systemActiveSinceMs : 0
-    if (
-      this.lastSystemActiveAtMs !== null &&
-      nowMs - this.lastSystemActiveAtMs <= Math.min(250, this.hangoverMs)
-    ) {
-      const observedRatio = Math.min(this.maxCouplingGain, micRms / activeSystemRef)
-      const canFastDropToHeadphone =
-        micRms <= this.noiseFloorRms && systemSustainedMs >= this.acousticDelayWindowMs
-      if (micRms > this.noiseFloorRms || canFastDropToHeadphone) {
-        const alpha = canFastDropToHeadphone ? HEADPHONE_FAST_DROP_ALPHA : this.couplingEmaAlpha
-        this.couplingGain = (1 - alpha) * this.couplingGain + alpha * observedRatio
-      }
-    }
+    this.updateCouplingEstimate(micRms, activeSystemRef, nowMs)
 
     this.lastMicMuted = true
     return {
@@ -206,7 +223,43 @@ export class AdaptiveEchoGate {
     this.systemActiveSinceMs = null
     this.systemHistory = []
     this.couplingGain = this.initialCouplingGain
+    this.couplingSamples = 0
+    this.quietSystemStartMs = null
+    this.lastBargeInAtMs = null
     this.lastMicMuted = false
+  }
+
+  private updateCouplingEstimate(micRms: number, activeSystemRef: number, nowMs: number): void {
+    if (
+      this.lastSystemActiveAtMs === null ||
+      nowMs - this.lastSystemActiveAtMs > Math.min(250, this.hangoverMs)
+    ) {
+      return
+    }
+    if (micRms <= this.noiseFloorRms && activeSystemRef >= HEADPHONE_DROP_MIN_SYSTEM_RMS) {
+      this.quietSystemStartMs ??= nowMs
+    } else {
+      this.quietSystemStartMs = null
+    }
+    const observedRatio = Math.min(this.maxCouplingGain, micRms / activeSystemRef)
+    if (micRms > this.noiseFloorRms) {
+      this.couplingGain =
+        (1 - this.couplingEmaAlpha) * this.couplingGain + this.couplingEmaAlpha * observedRatio
+      this.couplingSamples += 1
+      return
+    }
+    const systemSustainedMs =
+      this.systemActiveSinceMs !== null ? nowMs - this.systemActiveSinceMs : 0
+    const quietSustainedMs =
+      this.quietSystemStartMs !== null ? nowMs - this.quietSystemStartMs : 0
+    if (
+      quietSustainedMs >= HEADPHONE_DROP_SUSTAINED_MS &&
+      systemSustainedMs >= this.acousticDelayWindowMs
+    ) {
+      this.couplingGain =
+        (1 - HEADPHONE_FAST_DROP_ALPHA) * this.couplingGain +
+        HEADPHONE_FAST_DROP_ALPHA * observedRatio
+    }
   }
 
   private pruneHistory(nowMs: number): void {
