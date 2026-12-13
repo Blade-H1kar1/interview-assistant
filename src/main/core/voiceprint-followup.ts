@@ -17,8 +17,12 @@ export interface Followup {
   speaker: 'unknown' | 'interviewer'
 }
 
+function isExplicitQuestion(text: string) {
+  return /[?？]\s*$|(?:吗|呢|么)[。！!]?\s*$/u.test(text)
+}
+
 function isClearQuestion(text: string) {
-  return /[?？]|(?:吗|呢|么)[。！!]?\s*$|怎么|如何|什么|为什么|能否|是否|能不能|会不会/u.test(text)
+  return isExplicitQuestion(text) || /怎么|如何|什么|为什么|能否|是否|能不能|会不会/u.test(text)
 }
 
 function locateFollowup(event: AsrTranscriptCallbackEvent) {
@@ -29,8 +33,8 @@ function locateFollowup(event: AsrTranscriptCallbackEvent) {
   if (words.some((w, i) => !(w.startMs >= (words[i - 1]?.endMs ?? startMs) &&
       w.endMs > w.startMs && w.endMs <= endMs))) return
 
-  // Prefer a sentence boundary to a pause within a clause. A trailing answer
-  // can be part of the same ASR final, so stop at the question's last word.
+  // Prefer a sentence boundary to a pause within a clause unless the pause
+  // splits a declarative clause from a trailing followup question.
   let sentence = 0
   let pause = 0
   let cue = 0
@@ -46,13 +50,24 @@ function locateFollowup(event: AsrTranscriptCallbackEvent) {
     }
     if (!cue && /^(?:那|你|您|请问|如果|怎么|为什么)/u.test(words[i].text.trim())) cue = i
     if (i !== words.length - 1 && !/[。！？!?；;.]/u.test(words[i].text)) continue
-    const first = sentence || pause || cue
+    const usePauseAfterSentence =
+      sentence > 0 &&
+      pause > sentence &&
+      !hasQuestionFeature(words.slice(sentence, pause).map(w => w.text).join('')) &&
+      isClearQuestion(words.slice(pause, i + 1).map(w => w.text).join('').trim())
+    const first = usePauseAfterSentence ? pause : sentence || pause || cue
     if (!first) continue
     const candidate = candidateAt(words, first, i)
     if (/[？?]\s*$/u.test(candidate.prefix)) continue
-    if (sentence && hasQuestionFeature(candidate.text)) return candidate
-    if (isClearQuestion(candidate.text) || (pause && /^(?:再|请|那|具体|能否)/u.test(candidate.text))) {
-      fallback ??= candidate
+    if ((sentence || usePauseAfterSentence) && isExplicitQuestion(candidate.text)) {
+      return candidate
+    }
+    if (
+      ((sentence || usePauseAfterSentence) && hasQuestionFeature(candidate.text)) ||
+      isClearQuestion(candidate.text) ||
+      (pause && /^(?:再|请|那|具体|能否)/u.test(candidate.text))
+    ) {
+      fallback = candidate
     }
   }
   return fallback

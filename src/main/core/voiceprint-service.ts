@@ -212,7 +212,7 @@ export class VoiceprintService {
       return this.getProfileSummary()
     }
 
-    this.generation++
+    this.reset()
     this.db.prepare('DELETE FROM voiceprint_profiles WHERE id = ?').run(targetId)
     this.profilesById.delete(targetId)
 

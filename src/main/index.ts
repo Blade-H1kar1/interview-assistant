@@ -49,6 +49,7 @@ declare const __REPLAY_LAB__: boolean
 
 let core: ApplicationCore | null = null
 let phoneMicServer: PhoneMicServer | null = null
+let labVoiceprintMatcher: SherpaOnnxVoiceprintMatcher | null = null
 let pcmMirrorEnabled = false
 let previousMicDeviceId = ''
 let isQuitting = false
@@ -538,7 +539,10 @@ app.whenReady().then(() => {
   unsubscribeDesktopEvent = core.onDesktopEvent(broadcastDesktopEvent)
   if (__REPLAY_LAB__ && isDevMode && !app.isPackaged) {
     void import('./lab/ipc').then(({ registerLab }) => {
-      registerLab(new SherpaOnnxVoiceprintMatcher({ modelsDir: join(app.getPath('userData'), 'models', 'voiceprint') }), asrProvider)
+      labVoiceprintMatcher = new SherpaOnnxVoiceprintMatcher({
+        modelsDir: join(app.getPath('userData'), 'models', 'voiceprint')
+      })
+      registerLab(labVoiceprintMatcher, asrProvider)
       createMainWindow(core!.getSettings().theme)
     })
   } else {
@@ -569,6 +573,8 @@ app.on('before-quit', () => {
   unsubscribeDesktopEvent?.()
   unsubscribeDesktopEvent = null
   desktopHost.destroyFloatingWindow()
+  labVoiceprintMatcher?.close()
+  labVoiceprintMatcher = null
   core?.close()
   core = null
 })

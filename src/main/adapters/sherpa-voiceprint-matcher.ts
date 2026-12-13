@@ -22,6 +22,9 @@ const DEFAULT_MODEL_DOWNLOAD_URLS = [
 
 const MIN_VALID_MODEL_BYTES = 1_000_000
 const CONNECT_TIMEOUT_MS = 15_000
+const MAX_PENDING_TASKS = 8
+const SCORE_TIMEOUT_MS = 1_500
+const ENROLL_TIMEOUT_MS = 15_000
 type Task =
   | { kind: 'warmup' }
   | { kind: 'enroll'; pcm: Buffer }
@@ -35,15 +38,31 @@ interface Pending {
   timer: NodeJS.Timeout
 }
 
-class InferenceWorker {
+export interface InferenceWorkerOptions {
+  workerPath?: string
+  maxPendingTasks?: number
+  scoreTimeoutMs?: number
+  enrollTimeoutMs?: number
+}
+
+export class InferenceWorker {
   private worker?: Worker
   private sequence = 0
   private pending = new Map<number, Pending>()
+  private readonly workerPath: string
+  private readonly maxPendingTasks: number
+  private readonly scoreTimeoutMs: number
+  private readonly enrollTimeoutMs: number
 
-  constructor(private modelPath: string, private numThreads: number) {}
+  constructor(private modelPath: string, private numThreads: number, options?: InferenceWorkerOptions) {
+    this.workerPath = options?.workerPath ?? VOICEPRINT_WORKER_PATH
+    this.maxPendingTasks = options?.maxPendingTasks ?? MAX_PENDING_TASKS
+    this.scoreTimeoutMs = options?.scoreTimeoutMs ?? SCORE_TIMEOUT_MS
+    this.enrollTimeoutMs = options?.enrollTimeoutMs ?? ENROLL_TIMEOUT_MS
+  }
 
   private start() {
-    const worker = new Worker(VOICEPRINT_WORKER_PATH, {
+    const worker = new Worker(this.workerPath, {
       workerData: { modelPath: this.modelPath, numThreads: this.numThreads }
     })
     worker.on('message', ({ id, result, error }) => {
@@ -65,10 +84,10 @@ class InferenceWorker {
   }
 
   async request<T>(task: Task): Promise<T> {
-    if (this.pending.size >= 8) throw new Error('声纹请求队列已满')
+    if (this.pending.size >= this.maxPendingTasks) throw new Error('声纹请求队列已满')
     const worker = this.worker ?? this.start()
     const id = ++this.sequence
-    const timeout = task.kind === 'score' ? 1500 : 15000
+    const timeout = task.kind === 'score' ? this.scoreTimeoutMs : this.enrollTimeoutMs
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => this.stop(new Error('声纹推理超时')), timeout)
       this.pending.set(id, { resolve: value => resolve(value as T), reject, timer })
