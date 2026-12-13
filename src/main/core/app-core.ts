@@ -1275,6 +1275,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     onChannelSpeechActivity: (channel, isActive, nowMs) => {
       triggerEngine.notifyChannelSpeechActivity(channel, isActive, nowMs)
     },
+    onTrace: options.ports.onPipelineTrace,
     clock
   })
 
@@ -2193,6 +2194,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       emitDesktopEvent({ type: 'turnPhase', sessionId, phase })
     },
     scoreRecentMicSpeech: () => asrSessionManager.scoreRecentMicVoiceprint(),
+    onTrace: options.ports.onPipelineTrace,
     clock
   })
 

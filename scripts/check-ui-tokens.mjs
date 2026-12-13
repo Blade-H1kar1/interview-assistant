@@ -4,6 +4,7 @@ import path from 'node:path'
 const ROOT = process.cwd()
 const TARGETS = [
   path.join(ROOT, 'src', 'renderer', 'src', 'App.tsx'),
+  path.join(ROOT, 'src', 'renderer', 'src', 'lab'),
   path.join(ROOT, 'src', 'renderer', 'src', 'components')
 ]
 const IGNORED_DIRS = new Set([path.join(ROOT, 'src', 'renderer', 'src', 'components', 'ui')])

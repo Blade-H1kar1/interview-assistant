@@ -17,6 +17,7 @@ import type {
   AsrStreamSession,
   AsrTranscriptCallbackEvent,
   Clock,
+  PipelineTraceEvent,
   TimerHandle
 } from './ports'
 import {
@@ -77,6 +78,7 @@ export interface AsrSessionManagerDeps {
   isVoiceprintReady?: () => boolean
   canUseAiSpeakerAttribution?: () => boolean
   onChannelSpeechActivity?: (channel: AudioChannel, isActive: boolean, nowMs: number) => void
+  onTrace?: (event: PipelineTraceEvent) => void
   clock: Clock
 }
 
@@ -693,6 +695,20 @@ export class AsrSessionManager {
       event.startMs,
       event.endMs
     )
+    this.deps.onTrace?.({
+      stage: 'voiceprint',
+      action: 'classify',
+      reason: score.decision,
+      channel: 'mic',
+      speaker: initialSpeaker,
+      text,
+      detail: {
+        similarity: score.similarity,
+        threshold: score.threshold,
+        activeSpeechMs: score.activeSpeechMs,
+        needsSpeaker
+      }
+    })
     if (segment) {
       this.deps.onSegmentPersisted?.({
         sessionId: this.activeSessionId,
@@ -746,18 +762,26 @@ export class AsrSessionManager {
       if (this.captureMode === 'dual') {
         if (channel === 'system') {
           this.echoDedup.updateSystemInterim(text, nowMs)
-        } else if (
-          channel === 'mic' &&
-          (this.echoGate.isSuppressingSpeakerEcho(nowMs) ||
-            this.echoDedup.shouldSuppressMicInterim(text, nowMs))
-        ) {
-          this.clearInterimStaleTimer('mic')
-          this.emit({
-            type: 'interimCleared',
-            sessionId: this.activeSessionId,
-            channel: 'mic'
-          })
-          return
+        } else if (channel === 'mic') {
+          const gateMuted = this.echoGate.isSuppressingSpeakerEcho(nowMs)
+          const dedupMuted = !gateMuted && this.echoDedup.shouldSuppressMicInterim(text, nowMs)
+          if (gateMuted || dedupMuted) {
+            this.deps.onTrace?.({
+              stage: 'echo',
+              action: 'drop_interim',
+              reason: gateMuted ? 'echo_gate_active' : 'echo_dedup_interim',
+              channel: 'mic',
+              speaker,
+              text
+            })
+            this.clearInterimStaleTimer('mic')
+            this.emit({
+              type: 'interimCleared',
+              sessionId: this.activeSessionId,
+              channel: 'mic'
+            })
+            return
+          }
         }
       }
       this.armInterimStaleTimer(this.activeSessionId, channel)
@@ -784,6 +808,15 @@ export class AsrSessionManager {
           : undefined
         const highConfidenceMe = decision === 'me'
         if (!highConfidenceMe && this.echoDedup.isEcho(text, nowMs, range)) {
+          this.deps.onTrace?.({
+            stage: 'echo',
+            action: 'drop_final',
+            reason: 'echo_dedup_final',
+            channel: 'mic',
+            speaker,
+            text,
+            detail: { voiceprintDecision: decision ?? 'none' }
+          })
           this.emit({
             type: 'interimCleared',
             sessionId: this.activeSessionId,
@@ -816,6 +849,14 @@ export class AsrSessionManager {
         }
         const retractedIds = this.echoDedup.recordInterviewerFinalAndFindRetractions(text, nowMs, range)
         for (const retractedId of retractedIds) {
+          this.deps.onTrace?.({
+            stage: 'echo',
+            action: 'retract_mic',
+            reason: 'interviewer_final_matched_mic',
+            channel: 'mic',
+            text,
+            detail: { retractedId }
+          })
           this.deps.retractMicSegment?.(this.activeSessionId, retractedId)
           this.emitSegmentRemoved(this.activeSessionId, retractedId)
         }

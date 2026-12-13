@@ -8,7 +8,7 @@ import type {
   TurnPhase
 } from '@shared/domain'
 import { SKIP_GATE_TOKEN } from './prompt-builder'
-import type { Clock, TimerHandle } from './ports'
+import type { Clock, PipelineTraceEvent, TimerHandle } from './ports'
 
 export type { TurnPhase }
 
@@ -45,6 +45,7 @@ export interface TriggerEngineDeps {
     threshold: number | null
     activeSpeechMs: number
   } | null
+  onTrace?: (event: PipelineTraceEvent) => void
   clock: Clock
 }
 
@@ -346,10 +347,17 @@ export class TriggerEngine {
 
   private setTurnPhase(next: TurnPhase): void {
     if (this.turnPhase === next) return
+    const prev = this.turnPhase
     this.turnPhase = next
     if (next !== 'user_speaking') {
       this.userSpeakingTriggerSegmentId = null
     }
+    this.deps.onTrace?.({
+      stage: 'phase',
+      action: 'transition',
+      reason: `${prev}_to_${next}`,
+      detail: { from: prev, to: next }
+    })
     this.deps.onTurnPhaseChanged?.(this.activeSessionId, next)
   }
 
@@ -689,19 +697,54 @@ export class TriggerEngine {
     }
 
     if (event.segment.speaker === 'me') {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'speaker_me',
+        channel: event.channel,
+        speaker: event.segment.speaker,
+        text: event.segment.text
+      })
       this.handleUserStartedSpeaking(event.sessionId, policy, nowMs, event.segment.id)
       return
     }
-    if (!this.isSilenceEligibleChannel(captureMode, event.channel)) return
+    if (!this.isSilenceEligibleChannel(captureMode, event.channel)) {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'ineligible_channel',
+        channel: event.channel,
+        speaker: event.segment.speaker,
+        text: event.segment.text,
+        detail: { captureMode }
+      })
+      return
+    }
 
     const kind = classifySilenceCandidate(event.segment.text, policy.minTriggerCharCount)
     const previous = Array.from(this.pending.values()).at(-1)
     if (!previous && kind === 'preamble' && event.segment.speaker === 'unknown' &&
         /的话[，,]?$/u.test(event.segment.text.trim()) && this.deps.getInFlightQa()) {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'in_flight_preamble',
+        channel: event.channel,
+        speaker: event.segment.speaker,
+        text: event.segment.text
+      })
       this.recentContext = [...this.recentContext, event.segment].slice(-2)
       return
     }
     if (kind === 'ignore' || kind === 'context') {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: kind === 'ignore' ? 'small_talk' : 'context_only',
+        channel: event.channel,
+        speaker: event.segment.speaker,
+        text: event.segment.text
+      })
       this.consumedSegmentIds.add(event.segment.id)
       if (kind === 'context') this.recentContext = [...this.recentContext, event.segment].slice(-2)
       if (previous && policy.silenceTriggerEnabled) this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
@@ -713,6 +756,14 @@ export class TriggerEngine {
         this.userSpeakingLastAtMs !== null &&
         nowMs - this.userSpeakingLastAtMs < USER_SPEAKING_IDLE_UNLOCK_MS
       if (stillSpeaking && kind === 'preamble') {
+        this.deps.onTrace?.({
+          stage: 'trigger',
+          action: 'suppressed',
+          reason: 'user_speaking_lock',
+          channel: event.channel,
+          speaker: event.segment.speaker,
+          text: event.segment.text
+        })
         this.recentContext = [...this.recentContext, event.segment].slice(-2)
         return
       }
@@ -851,7 +902,16 @@ export class TriggerEngine {
   private handleSilenceTimeout(sessionId: string): void {
     if (this.activeSessionId !== sessionId || !this.deps.getPolicy().silenceTriggerEnabled) return
     const channel = this.deps.getCaptureMode() === 'dual' ? 'system' : 'mic'
-    if (this.latestInterims[channel]?.text.trim()) return
+    if (this.latestInterims[channel]?.text.trim()) {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'interim_active',
+        channel,
+        text: this.latestInterims[channel]?.text.trim()
+      })
+      return
+    }
     this.tryDispatchSilenceCandidates(sessionId)
   }
 
@@ -880,6 +940,13 @@ export class TriggerEngine {
     }
     const inFlight = this.deps.getInFlightQa()
     if (inFlight) {
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'queued_in_flight',
+        text: this.queued.at(-1)?.map((s) => s.text).join(' '),
+        detail: { queuedCount: this.queued.length }
+      })
       if (!this.queueTimer && inFlight.triggerType === 'silence') {
         this.queueTimer = scheduleWithClock(this.deps.clock, () => {
           this.queueTimer = null
@@ -923,6 +990,17 @@ export class TriggerEngine {
     }
 
     this.setTurnPhase('answering')
+    this.deps.onTrace?.({
+      stage: 'trigger',
+      action: 'dispatch',
+      reason: continuation ? 'silence_continuation' : 'silence_timeout',
+      text: questionText,
+      detail: {
+        segmentCount: candidates.length,
+        contextCount: contextSegments.length,
+        hasVoiceprintHint: Boolean(voiceprintHint)
+      }
+    })
     void this.dispatchTrigger({
       sessionId,
       questionText,

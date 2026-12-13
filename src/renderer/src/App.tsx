@@ -11,6 +11,9 @@ import { PhoneMicDialog } from '@renderer/components/settings/PhoneMicDialog'
 import { SettingsView } from '@renderer/components/settings/SettingsView'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 
+const Lab = typeof __REPLAY_LAB__ !== 'undefined' && __REPLAY_LAB__
+  ? React.lazy(() => import('./lab/Lab')) : null
+
 function hasSidebarShortcutConflict(shortcuts: Record<string, string>): boolean {
   return Object.values(shortcuts).some((acc) => {
     const normalized = acc.trim().toLowerCase().replace(/\s+/g, '')
@@ -19,6 +22,7 @@ function hasSidebarShortcutConflict(shortcuts: Record<string, string>): boolean 
 }
 
 export function App(): React.JSX.Element {
+  const [labOpen, setLabOpen] = React.useState(false)
   const isFloating = React.useMemo(() => isFloatingOverlayWindow(), [])
   const {
     initialized,
@@ -374,10 +378,21 @@ export function App(): React.JSX.Element {
     )
   }
 
+  if (labOpen && Lab && window.replayLab) {
+    return (
+      <TooltipProvider delayDuration={250}>
+        <React.Suspense fallback={<div>正在加载测试工作台…</div>}>
+          <Lab bridge={window.replayLab} onClose={() => setLabOpen(false)} />
+        </React.Suspense>
+      </TooltipProvider>
+    )
+  }
+
   return (
     <TooltipProvider delayDuration={250}>
       <div className="flex h-full w-full overflow-hidden bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
         <AppSidebar
+          onLab={Lab && window.replayLab ? () => setLabOpen(true) : undefined}
           activeNav={activeNav}
           collapsed={sidebarCollapsed}
           onSelectNav={setActiveNav}

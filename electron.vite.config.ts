@@ -28,12 +28,14 @@ async function resolveAvailablePort(candidates: readonly number[]): Promise<numb
 }
 
 export default defineConfig(async ({ command }) => {
+  const lab = { __REPLAY_LAB__: JSON.stringify(command === 'serve') }
   const rendererPort = command === 'serve' ? await resolveAvailablePort(RENDERER_PORT_CANDIDATES) : undefined
 
   return {
     main: {
       plugins: [externalizeDepsPlugin({ include: ['pdfjs-dist'] })],
       define: {
+        ...lab,
         __BUNDLED_SHARE_PAYLOAD__: JSON.stringify(process.env.INTERVIEW_ASSIST_SHARE_PAYLOAD || '')
       },
       resolve: {
@@ -43,6 +45,7 @@ export default defineConfig(async ({ command }) => {
       }
     },
     preload: {
+      define: lab,
       plugins: [externalizeDepsPlugin()],
       resolve: {
         alias: {
@@ -51,6 +54,7 @@ export default defineConfig(async ({ command }) => {
       }
     },
     renderer: {
+      define: lab,
       server: rendererPort !== undefined ? { host: '127.0.0.1', port: rendererPort, strictPort: false } : undefined,
       resolve: {
         alias: {

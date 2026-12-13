@@ -31,7 +31,7 @@ export function normalizeEchoText(text: string): string {
     .trim()
 }
 
-function levenshteinDistance(a: string, b: string): number {
+export function levenshteinDistance(a: string, b: string): number {
   const m = a.length
   const n = b.length
   if (m === 0) return n

@@ -45,6 +45,7 @@ import { createApplicationCore, type ApplicationCore } from './core/app-core'
 import { decodeBundledSharePayload } from './core/share-config'
 
 declare const __BUNDLED_SHARE_PAYLOAD__: string | undefined
+declare const __REPLAY_LAB__: boolean
 
 let core: ApplicationCore | null = null
 let phoneMicServer: PhoneMicServer | null = null
@@ -535,7 +536,14 @@ app.whenReady().then(() => {
   unsubscribeQaStream = core.onQaStreamEvent(broadcastQaStreamEvent)
   unsubscribeTranscriptStream = core.onTranscriptStreamEvent(broadcastTranscriptStreamEvent)
   unsubscribeDesktopEvent = core.onDesktopEvent(broadcastDesktopEvent)
-  createMainWindow(core.getSettings().theme)
+  if (__REPLAY_LAB__ && isDevMode && !app.isPackaged) {
+    void import('./lab/ipc').then(({ registerLab }) => {
+      registerLab(voiceprintMatcher, asrProvider)
+      createMainWindow(core!.getSettings().theme)
+    })
+  } else {
+    createMainWindow(core.getSettings().theme)
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

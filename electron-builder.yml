@@ -9,6 +9,8 @@ files:
   - "!**/.vscode/*"
   - "!src/*"
   - "!tests/*"
+  - "!test-results/**"
+  - "!音频/**"
   - "!.scratch/*"
   - "!docs/*"
   - "!electron.vite.config.*"

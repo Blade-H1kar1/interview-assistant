@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { LabBridge } from '@shared/replay-lab'
 import type {
   AskQuestionInput,
   AudioChannel,
@@ -204,3 +205,16 @@ const interviewAssistApi: InterviewAssistApi = {
 }
 
 contextBridge.exposeInMainWorld('interviewAssist', interviewAssistApi)
+
+declare const __REPLAY_LAB__: boolean
+if (__REPLAY_LAB__) {
+  const bridge: LabBridge = {
+    state: () => ipcRenderer.invoke('lab:state'),
+    run: batch => ipcRenderer.invoke('lab:run', batch),
+    stop: () => ipcRenderer.invoke('lab:stop'),
+    report: id => ipcRenderer.invoke('lab:report', id),
+    audio: () => ipcRenderer.invoke('lab:audio'),
+    save: id => ipcRenderer.invoke('lab:save', id)
+  }
+  contextBridge.exposeInMainWorld('replayLab', bridge)
+}

@@ -11,6 +11,7 @@ import type {
   OfflineLlmEngine,
   ReasoningEffort,
   ShortcutAction,
+  Speaker,
   VoiceprintDownloadProgress,
   VoiceprintModelStatus,
   WindowMode
@@ -194,6 +195,18 @@ export interface VoiceprintMatcherPort {
   deleteModel?(): VoiceprintModelStatusInfo
 }
 
+export type PipelineTraceStage = 'echo' | 'voiceprint' | 'phase' | 'trigger'
+
+export interface PipelineTraceEvent {
+  stage: PipelineTraceStage
+  action: string
+  reason: string
+  text?: string
+  channel?: AudioChannel
+  speaker?: Speaker
+  detail?: Record<string, string | number | boolean | null | undefined>
+}
+
 export interface ExternalPorts {
   desktopHost: DesktopHostPort
   llmClient?: LlmClientPort
@@ -203,4 +216,5 @@ export interface ExternalPorts {
   voiceprintMatcher?: VoiceprintMatcherPort
   clock?: Clock
   idGenerator?: () => string
+  onPipelineTrace?: (event: PipelineTraceEvent) => void
 }
