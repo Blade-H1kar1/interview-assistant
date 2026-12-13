@@ -443,6 +443,31 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     core2.close()
   })
 
+  it.each(['耳机', '拖尾结束'])('双路%s允许识别中复用相同词句', async mode => {
+    const asrProvider = new FakeAsrProvider()
+    const clock = new FakeClock()
+    const core = createApplicationCore({
+      dbPath: ':memory:', ports: { desktopHost: new FakeDesktopHost(), asrProvider, clock }
+    })
+    core.updateAsrConfig({ provider: 'dashscope', dashscope: { model: 'fun-asr-realtime', apiKey: 'test' } })
+    core.updateSettings({ transcribeMyVoice: true })
+    const session = core.createSession({ title: '双路', captureMode: 'dual' })
+    const events: TranscriptStreamEvent[] = []
+    core.onTranscriptStreamEvent(e => events.push(e))
+    await core.startAudioCapture(session.id)
+    for (let i = 0; i < 12; i++) {
+      clock.advanceMs(40)
+      core.pushAudioPcm('system', makeSinePcmMs(40, 12000))
+      core.pushAudioPcm('mic', makePcmMs(40, mode === '耳机' ? 0 : 3000))
+    }
+    const interim = { text: '分布式事务的实现方式', startMs: 0, endMs: 480, isFinal: false }
+    asrProvider.emitTranscript('system', interim)
+    if (mode === '拖尾结束') clock.advanceMs(201)
+    asrProvider.emitTranscript('mic', interim)
+    expect(events).toContainEqual(expect.objectContaining({ type: 'interim', channel: 'mic', text: interim.text }))
+    core.close()
+  })
+
   it('suppresses dual-mode speaker echo via audio gate, interim dedup, and bidirectional retraction with voiceprint protection', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()

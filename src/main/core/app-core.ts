@@ -1987,7 +1987,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
     }
 
-    const releaseManual = params.triggerType === 'manual' || (params.triggerType === 'text' && params.segmentIds?.length)
+    const releaseManual = params.triggerType === 'manual' || params.triggerType === 'text' || params.triggerType === 'screenshot'
       ? triggerEngine.recordManualTrigger(session.id, params.segmentIds, params.consumedInterim)
       : undefined
     const finalizeSkipped = (): null => {
@@ -2174,6 +2174,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
             triggerType: activeQaExecution.triggerType,
             questionText: activeQaExecution.questionText,
             segmentIds: activeQaExecution.segmentIds,
+            hasVisibleBody: activeQaStream?.requestId === activeQaExecution.requestId &&
+              Boolean(activeQaStream.briefAnswer.trim() || activeQaStream.detailedAnswer.trim()),
             startedAtMs: activeQaExecution.startedAtMs
           }
         : null,
@@ -2282,6 +2284,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       throw new Error('当前运行环境不支持截屏提问')
     }
 
+    triggerEngine.cancelAutomaticTriggers(targetId)
     screenshotCaptureInFlight = true
     let capturedDataUrl: string
     desktopHost.setWindowHidden?.(true)
@@ -2294,17 +2297,13 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     }
 
     try {
-      const record = await executeQaRequest({
+      return await executeQaRequest({
         sessionId: targetId,
         questionText: DEFAULT_SCREENSHOT_QUESTION_TEXT,
         imageDataUrl: capturedDataUrl,
         triggerType: 'screenshot',
         enableSkipGate: false
       })
-      if (record) {
-        triggerEngine.recordManualTrigger(targetId)
-      }
-      return record
     } catch (err) {
       // For global shortcuts, executeQaRequest already broadcast qa:streamEvent error;
       // swallow here so the shortcut handler does not emit a duplicate notice banner.
@@ -2490,7 +2489,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       }
       writeSettingRaw(APP_SETTINGS_KEY, JSON.stringify(nextSettings))
       if (currentSettings.silenceTriggerEnabled !== nextSettings.silenceTriggerEnabled) {
-        triggerEngine.onSilencePolicyChanged()
+        triggerEngine.cancelAutomaticTriggers()
       }
       syncDesktopHost(nextSettings, validatedPatch.floatingBounds !== undefined)
       if (validatedPatch.shortcuts !== undefined) {

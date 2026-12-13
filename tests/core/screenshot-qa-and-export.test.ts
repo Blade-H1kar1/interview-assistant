@@ -53,6 +53,24 @@ function setupCore() {
 }
 
 describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () => {
+  it.each(['text', 'screenshot'])('%s 提问前取消待发的停顿问题', async mode => {
+    const { core, clock, llmClient, asrProvider } = setupCore()
+    core.updateSettings({ silenceTriggerEnabled: true, silenceTimeoutMs: 600 })
+    const { id } = core.createSession({ title: '手动优先', captureMode: 'dual' })
+    await core.startAudioCapture(id)
+    asrProvider.emitTranscript('system', {
+      text: '请问线程池怎么配置？', startMs: 0, endMs: 1500, isFinal: true
+    })
+    const request = mode === 'text'
+      ? core.askQuestion({ sessionId: id, questionText: '手动提问' })
+      : core.triggerScreenshotQa(id)
+    clock.advanceMs(1000)
+    await request
+    await new Promise(resolve => setImmediate(resolve))
+    expect(llmClient.streamRequests).toHaveLength(1)
+    core.close()
+  })
+
   it('transiently hides window before screen capture, restores immediately after, streams multimodal Q&A, and persists image', async () => {
     const { core, desktopHost, llmClient } = setupCore()
     const session = core.createSession({ title: '算法一面' })

@@ -764,7 +764,8 @@ export class AsrSessionManager {
           this.echoDedup.updateSystemInterim(text, nowMs)
         } else if (channel === 'mic') {
           const gateMuted = this.echoGate.isSuppressingSpeakerEcho(nowMs)
-          const dedupMuted = !gateMuted && this.echoDedup.shouldSuppressMicInterim(text, nowMs)
+          const dedupMuted = !gateMuted && this.echoGate.hasSpeakerEchoRisk(nowMs) &&
+            this.echoDedup.shouldSuppressMicInterim(text, nowMs)
           if (gateMuted || dedupMuted) {
             this.deps.onTrace?.({
               stage: 'echo',

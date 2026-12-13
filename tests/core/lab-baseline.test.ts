@@ -35,6 +35,11 @@ it.runIf(!!label).each(['dual', 'mic'] as const)('全场缓存回放 %s', async 
   expect(questions[0].prompt).not.toContain('静默停顿门控')
   expect(questions.some(e => e.prompt?.includes('【结合项目】'))).toBe(false)
   const { diagnosis, ...metrics } = evaluate(report.events, true)
+  expect(metrics.waitMaxMs).toBeLessThanOrEqual(capture === 'mic' ? 900 : 3131)
+  if (capture === 'dual') {
+    expect(diagnosis.missedTurns).toHaveLength(0)
+    expect(report.events.some(e => e.reason === 'queued_question_expired')).toBe(true)
+  }
   report.status = 'done'
   report.diagnosis = diagnosis
   Object.assign(report.metrics, metrics)

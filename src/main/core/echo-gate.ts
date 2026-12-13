@@ -189,11 +189,11 @@ export class AdaptiveEchoGate {
   }
 
   isSuppressingSpeakerEcho(nowMs: number): boolean {
-    return (
-      this.lastMicMuted &&
-      this.couplingGain >= HEADPHONE_COUPLING_CUTOFF &&
-      this.getEffectiveSystemEnvelope(nowMs) > 0
-    )
+    return this.lastMicMuted && this.hasSpeakerEchoRisk(nowMs)
+  }
+
+  hasSpeakerEchoRisk(nowMs: number): boolean {
+    return this.couplingGain >= HEADPHONE_COUPLING_CUTOFF && this.getEffectiveSystemEnvelope(nowMs) > 0
   }
 
   getCouplingGain(): number {

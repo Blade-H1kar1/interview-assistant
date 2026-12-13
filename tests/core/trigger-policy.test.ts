@@ -225,6 +225,73 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       expect(questions()).toEqual([setup + ' ' + request, followUp, '为什么？'])
     })
 
+    it.each([true, false])('only takes over a stalled answer without visible text (visible=%s)', async (visible) => {
+      const { clock, llmClient, final, questions } = await setupTurns('dual')
+      const ready = llmClient.enqueueControlledStream()
+      final('为什么要使用缓存？')
+      clock.advanceMs(600)
+      const first = await ready
+      final('如何避免缓存击穿？')
+      clock.advanceMs(600)
+      if (visible) first.emitChunk('降低延迟')
+      clock.advanceMs(10_000)
+      await flushMicrotasks()
+      expect(first.aborted).toBe(!visible)
+      if (visible) first.finish()
+      await flushMicrotasks()
+      expect(questions().at(-1)).toBe('如何避免缓存击穿？')
+    })
+
+    it('expires queued questions from finalization while the candidate speaks', async () => {
+      const { clock, llmClient, final, questions, core } = await setupTurns('dual')
+      const ready = llmClient.enqueueControlledStream()
+      final('为什么要使用缓存？')
+      clock.advanceMs(600)
+      const first = await ready
+      final('如何避免缓存击穿？')
+      clock.advanceMs(600)
+      for (let i = 0; i < 3; i++) core.pushAudioPcm('mic', Buffer.alloc(1280, 16))
+      clock.advanceMs(2401)
+      first.finish('降低延迟')
+      await flushMicrotasks()
+      expect(questions()).toEqual(['为什么要使用缓存？'])
+    })
+
+    it('dispatches a delayed interviewer final during the speaking phase hold', async () => {
+      const { core, clock, final, questions } = await setupTurns('dual')
+      for (let i = 0; i < 3; i++) core.pushAudioPcm('mic', Buffer.alloc(1280, 16))
+      clock.advanceMs(55)
+      final('这三个字段的顺序也讲一下。')
+      clock.advanceMs(40)
+      core.pushAudioPcm('mic', Buffer.alloc(1280, 16))
+      await flushMicrotasks()
+      expect(questions()).toEqual(['这三个字段的顺序也讲一下。'])
+    })
+
+    it('holds each dual speech phase for 300 ms without losing the latest transition', async () => {
+      const { core, clock, asrProvider } = await setupTurns('dual')
+      const phases: string[] = []
+      core.onDesktopEvent(event => {
+        if (event.type === 'turnPhase') phases.push(event.phase)
+      })
+      const speak = () => {
+        for (let i = 0; i < 3; i++) core.pushAudioPcm('mic', Buffer.alloc(1280, 16))
+      }
+      speak()
+      clock.advanceMs(100)
+      asrProvider.emitTranscript('system', {
+        text: '如何处理', startMs: 100, endMs: 200, isFinal: false
+      })
+      clock.advanceMs(199)
+      expect(phases).toEqual(['user_speaking'])
+      clock.advanceMs(1)
+      speak()
+      clock.advanceMs(299)
+      expect(phases).toEqual(['user_speaking', 'listening'])
+      clock.advanceMs(1)
+      expect(phases).toEqual(['user_speaking', 'listening', 'user_speaking'])
+    })
+
     it('gives an isolated setup one skip-gated opportunity after two pauses', async () => {
       const { clock, llmClient, final, questions } = await setupTurns('dual')
       llmClient.nextChunks = [SKIP_GATE_TOKEN]
@@ -931,7 +998,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
     )
   })
 
-  it('auto-triggers pending interviewer question immediately in single-mic mode when candidate takes over without pausing', async () => {
+  it.each(['interim', 'final'])('dispatches the pending single-mic question when the candidate takes over with a %s', async (takeover) => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const asrProvider = new FakeAsrProvider()
@@ -995,7 +1062,22 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       isFinal: true
     })
 
-    // Only 100ms later (far shorter than silenceTimeoutMs=1800ms), candidate speaks and finalizes ("me")
+    if (takeover === 'interim') {
+      for (const elapsed of [100, 800, 499]) {
+        clock.advanceMs(elapsed)
+        asrProvider.emitTranscript('mic', {
+          text: '我觉得' + elapsed, startMs: 3600, endMs: 4800, isFinal: false
+        })
+      }
+      expect(llmClient.streamRequests).toHaveLength(0)
+      clock.advanceMs(1)
+      await flushMicrotasks()
+      expect(core.getSessionDetail(session.id)?.qaRecords.map(qa => qa.questionText)).toEqual([
+        '请问 Redis ZSet 底层为什么同时使用跳表和哈希表？'
+      ])
+      return
+    }
+
     clock.advanceMs(100)
     for (let i = 0; i < 6; i += 1) {
       core.pushAudioPcm('mic', makePcmMs(350, 2000))

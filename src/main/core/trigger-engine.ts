@@ -50,6 +50,7 @@ export interface TriggerEngineDeps {
 }
 
 export interface InFlightQaInfo {
+  hasVisibleBody: boolean
   sessionId: string
   triggerType: QaTriggerType
   startedAtMs: number
@@ -77,6 +78,9 @@ const MIN_POST_FINAL_SILENCE_BUFFER_MS = 0
 const CONTINUATION_MERGE_WINDOW_MS = 10_000
 const CONTEXT_PREFIX_WINDOW_MS = 15_000
 const USER_SPEAKING_IDLE_UNLOCK_MS = 2_500
+const MIC_QUESTION_GRACE_MS = 400
+const QUEUED_QUESTION_MAX_AGE_MS = 3_000
+const PHASE_HOLD_MS = 300
 const MIC_BARGE_IN_ACTIVE_FRAMES = 3
 const SYSTEM_UNLOCK_ACTIVE_FRAMES = 7
 const MIN_INTERIM_UNLOCK_EFFECTIVE_CHARS = 3
@@ -332,6 +336,8 @@ export class TriggerEngine {
   private consumedSystemInterimStartMs: number | null = null
   private lastManualConsumedInterim: ConsumedInterimRef | null = null
   private turnPhase: TurnPhase = 'listening'
+  private phaseTimer: TimerHandle | null = null
+  private phaseHoldUntilMs = 0
   private userSpeakingLastAtMs: number | null = null
   private userSpeakingTriggerSegmentId: string | null = null
   private micActiveStreak = 0
@@ -345,9 +351,20 @@ export class TriggerEngine {
     return this.turnPhase
   }
 
-  private setTurnPhase(next: TurnPhase): void {
+  private setTurnPhase(next: TurnPhase, reset = false): void {
+    this.phaseTimer?.cancel()
+    this.phaseTimer = null
+    if (reset) this.phaseHoldUntilMs = 0
     if (this.turnPhase === next) return
     const prev = this.turnPhase
+    const now = this.deps.clock.now().getTime()
+    if (next !== 'answering' && prev !== 'answering' && now < this.phaseHoldUntilMs) {
+      this.phaseTimer = scheduleWithClock(
+        this.deps.clock, () => this.setTurnPhase(next), this.phaseHoldUntilMs - now
+      )
+      return
+    }
+    this.phaseHoldUntilMs = !reset && this.deps.getCaptureMode() === 'dual' ? now + PHASE_HOLD_MS : 0
     this.turnPhase = next
     if (next !== 'user_speaking') {
       this.userSpeakingTriggerSegmentId = null
@@ -387,7 +404,7 @@ export class TriggerEngine {
         this.systemUnlockStreak = 0
         return
       }
-      if (this.turnPhase === 'user_speaking') {
+      if (this.turnPhase === 'user_speaking' || this.phaseTimer) {
         this.systemUnlockStreak += 1
         if (this.systemUnlockStreak >= SYSTEM_UNLOCK_ACTIVE_FRAMES) {
           this.systemUnlockStreak = 0
@@ -462,7 +479,8 @@ export class TriggerEngine {
     }
   }
 
-  onSilencePolicyChanged(): void {
+  cancelAutomaticTriggers(sessionId = this.activeSessionId): void {
+    if (sessionId !== this.activeSessionId) return
     this.cancelSilenceTimer()
     this.queueTimer?.cancel()
     this.queueTimer = null
@@ -480,6 +498,7 @@ export class TriggerEngine {
     const fresh = segmentIds.filter((id) => !this.consumedSegmentIds.has(id))
     for (const id of fresh) this.consumedSegmentIds.add(id)
     if (this.activeSessionId === sessionId) {
+      if (!segmentIds.length && !consumedInterim) this.cancelAutomaticTriggers()
       this.lastManualConsumedInterim = consumedInterim ?? null
       this.setTurnPhase('answering')
       for (const id of segmentIds) this.pending.delete(id)
@@ -502,7 +521,7 @@ export class TriggerEngine {
       .map((turn) => turn.filter((s) => s.id !== segmentId))
       .filter((turn) => turn.length > 0)
     this.recentContext = this.recentContext.filter((s) => s.id !== segmentId)
-    if (this.userSpeakingTriggerSegmentId === segmentId && this.turnPhase === 'user_speaking') {
+    if (this.userSpeakingTriggerSegmentId === segmentId) {
       this.userSpeakingTriggerSegmentId = null
       this.setTurnPhase('listening')
     }
@@ -573,7 +592,7 @@ export class TriggerEngine {
     this.userSpeakingTriggerSegmentId = null
     this.micActiveStreak = 0
     this.systemUnlockStreak = 0
-    this.setTurnPhase('listening')
+    this.setTurnPhase('listening', true)
   }
 
   private cancelSilenceTimer(): void {
@@ -631,15 +650,18 @@ export class TriggerEngine {
       if (
         captureMode === 'dual' &&
         event.channel === 'system' &&
-        this.turnPhase === 'user_speaking' &&
+        (this.turnPhase === 'user_speaking' || this.phaseTimer) &&
         countEffectiveChars(event.text) >= MIN_INTERIM_UNLOCK_EFFECTIVE_CHARS &&
         !isPureSmallTalk(event.text)
       ) {
         this.systemUnlockStreak = 0
         this.setTurnPhase('listening')
       }
-      // Cancel any pending silence countdown from an earlier final segment while speech is still in progress
-      this.cancelSilenceTimer()
+      if (captureMode === 'mic' && event.speaker === 'unknown') {
+        this.armSilenceTimer(event.sessionId, null)
+      } else {
+        this.cancelSilenceTimer()
+      }
     } else if (captureMode === 'dual' && event.channel === 'mic') {
       this.handleUserStartedSpeaking(event.sessionId, policy, nowMs, null)
     }
@@ -750,7 +772,7 @@ export class TriggerEngine {
       if (previous && policy.silenceTriggerEnabled) this.armSilenceTimer(event.sessionId, policy.silenceTimeoutMs)
       return
     }
-    if (this.turnPhase === 'user_speaking') {
+    if (this.turnPhase === 'user_speaking' || this.phaseTimer) {
       const stillSpeaking =
         event.segment.speaker === 'unknown' &&
         this.userSpeakingLastAtMs !== null &&
@@ -866,15 +888,37 @@ export class TriggerEngine {
     }
   }
 
-  private armSilenceTimer(sessionId: string, timeoutMs: number): void {
+  private micQuestionDeadline(): number | null {
+    const policy = this.deps.getPolicy()
+    let lastInterviewer: TranscriptSegment | undefined
+    let complete = false
+    for (const segment of this.pending.values()) {
+      if (segment.speaker !== 'interviewer') continue
+      lastInterviewer = segment
+      complete ||= classifySilenceCandidate(segment.text, policy.minTriggerCharCount) === 'complete'
+    }
+    return complete && lastInterviewer
+      ? Date.parse(lastInterviewer.createdAt) + policy.silenceTimeoutMs + MIC_QUESTION_GRACE_MS
+      : null
+  }
+
+  private armSilenceTimer(sessionId: string, timeoutMs: number | null): void {
     this.cancelSilenceTimer()
+    const deadline = this.deps.getCaptureMode() === 'mic' ? this.micQuestionDeadline() : null
+    // An unidentified interim suspends the ordinary pause, but cannot extend a confirmed question.
+    let delay = timeoutMs
+    if (deadline !== null) {
+      const remaining = Math.max(0, deadline - this.deps.clock.now().getTime())
+      delay = Math.min(timeoutMs ?? remaining, remaining)
+    }
+    if (delay === null) return
     this.silenceTimer = scheduleWithClock(
       this.deps.clock,
       () => {
         this.silenceTimer = null
         this.handleSilenceTimeout(sessionId)
       },
-      timeoutMs
+      delay
     )
   }
 
@@ -887,7 +931,7 @@ export class TriggerEngine {
     this.userSpeakingLastAtMs = nowMs
 
     // Accelerate pending finalized interviewer question if candidate starts responding before silence timeout expires
-    if (policy.silenceTriggerEnabled && this.turnPhase !== 'user_speaking') {
+    if (policy.silenceTriggerEnabled && this.pending.size) {
       this.tryDispatchSilenceCandidates(sessionId)
     }
 
@@ -902,7 +946,9 @@ export class TriggerEngine {
   private handleSilenceTimeout(sessionId: string): void {
     if (this.activeSessionId !== sessionId || !this.deps.getPolicy().silenceTriggerEnabled) return
     const channel = this.deps.getCaptureMode() === 'dual' ? 'system' : 'mic'
-    if (this.latestInterims[channel]?.text.trim()) {
+    const deadline = channel === 'mic' ? this.micQuestionDeadline() : null
+    if (this.latestInterims[channel]?.text.trim() &&
+        (deadline === null || this.deps.clock.now().getTime() < deadline)) {
       this.deps.onTrace?.({
         stage: 'trigger',
         action: 'suppressed',
@@ -947,13 +993,14 @@ export class TriggerEngine {
         text: this.queued.at(-1)?.map((s) => s.text).join(' '),
         detail: { queuedCount: this.queued.length }
       })
-      if (!this.queueTimer && inFlight.triggerType === 'silence') {
+      if (!this.queueTimer && inFlight.triggerType === 'silence' && !inFlight.hasVisibleBody) {
         this.queueTimer = scheduleWithClock(this.deps.clock, () => {
           this.queueTimer = null
           const active = this.deps.getInFlightQa()
-          if (active?.sessionId === sessionId && active.triggerType === 'silence' && this.queued.length &&
+          if (active?.sessionId === sessionId && active.triggerType === 'silence' && !active.hasVisibleBody &&
+              active.startedAtMs === inFlight.startedAtMs &&
               this.deps.getPolicy().silenceTriggerEnabled) {
-            this.sendQuestion(sessionId, this.queued.shift()!)
+            this.dispatchNextQueued(sessionId)
           }
         }, CONTINUATION_MERGE_WINDOW_MS)
       }
@@ -961,7 +1008,26 @@ export class TriggerEngine {
     }
     this.queueTimer?.cancel()
     this.queueTimer = null
-    this.sendQuestion(sessionId, this.queued.shift()!)
+    this.dispatchNextQueued(sessionId)
+  }
+
+  private dispatchNextQueued(sessionId: string): void {
+    const now = this.deps.clock.now().getTime()
+    while (this.queued.length) {
+      const turn = this.queued.shift()!
+      const ageMs = now - Date.parse(turn.at(-1)!.createdAt)
+      if (this.turnPhase !== 'user_speaking' || ageMs <= QUEUED_QUESTION_MAX_AGE_MS) {
+        this.sendQuestion(sessionId, turn)
+        return
+      }
+      this.deps.onTrace?.({
+        stage: 'trigger',
+        action: 'suppressed',
+        reason: 'queued_question_expired',
+        text: turn.map(segment => segment.text).join(' '),
+        detail: { ageMs }
+      })
+    }
   }
 
   private sendQuestion(
