@@ -268,7 +268,8 @@ export class VoiceprintService {
     }
     if (!profile || !pcm.length || !this.matcher || !this.hasReadyProfile()) return fallback
     try {
-      return await this.matcher.score(pcm, profile)
+      const score = await this.matcher.score(pcm, profile)
+      return this.getActiveProfile() === profile ? score : fallback
     } catch {
       return fallback
     }

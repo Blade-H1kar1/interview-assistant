@@ -234,3 +234,38 @@ it('单麦模式使用本轮声纹模板过滤我的发言', async () => {
   }))
   expect(input.report.events.some(event => event.kind === 'qa')).toBe(false)
 })
+
+it.each([
+  { tailMs: 1200, value: -2000, expected: true },
+  { tailMs: 1200, value: 2000, expected: false },
+  { tailMs: 700, value: -2000, expected: true },
+  { tailMs: 700, value: 2000, expected: false },
+  { tailMs: 700, value: -2000, expected: false, prefix: '查询性能已经优化。' },
+  { tailMs: 700, value: -2000, expected: false, question: '这个机制很稳定。' },
+  { tailMs: 1200, value: -2000, expected: true, prefix: '我先做了查询优化', gap: 0 }
+])('单麦长句只把换人追问送入触发链路 %j', async ({ tailMs, value, expected, prefix = '我先做了查询优化。', question = '那你怎么建索引？', gap = 150 }) => {
+  const { report, fixture, signal } = scenario()
+  Object.assign(report.config, { capture: 'mic', voiceprint: true })
+  const split = 5000
+  report.duration = split + tailMs
+  const tail = Buffer.alloc(tailMs * 32)
+  for (let i = 0; i < tail.length; i += 2) tail.writeInt16LE(value, i)
+  const event = {
+    text: prefix + question, isFinal: true, startMs: 0, endMs: report.duration,
+    words: [
+      { text: prefix, startMs: 0, endMs: split - gap },
+      { text: question, startMs: split, endMs: report.duration }
+    ]
+  }
+  const mixed = Buffer.concat([fixture.enrollment, fixture.enrollment.subarray(0, 1000 * 32), tail])
+  await runReplay({
+    report, signal, voiceprintMatcher: new FakeVoiceprintMatcher(),
+    fixture: { ...fixture, mixed, events: [{ atMs: report.duration, channel: 'mic', event }] }
+  })
+  expect(report.events.filter(e => e.kind === 'transcript')).toEqual([
+    expect.objectContaining({ text: event.text, speaker: 'me' })
+  ])
+  const questions = report.events.filter(e => e.kind === 'qa')
+  expect(questions.map(q => q.text)).toEqual(expected ? [question] : [])
+  if (expected && tailMs < 1000) expect(questions[0].prompt).toContain('静默停顿门控')
+})

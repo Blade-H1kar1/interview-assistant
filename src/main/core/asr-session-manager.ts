@@ -1,3 +1,4 @@
+import { reviewFollowup, type Followup } from './voiceprint-followup'
 import {
   DEFAULT_AUDIO_CAPTURE_STATUS,
   resolveDesiredAudioChannels,
@@ -104,7 +105,7 @@ export function resolveChannelSpeaker(captureMode: CaptureMode, channel: AudioCh
 
 export class AsrSessionManager {
   private readonly deps: AsrSessionManagerDeps
-  private readonly listeners = new Set<(event: TranscriptStreamEvent) => void>()
+  private readonly listeners = new Set<(event: TranscriptStreamEvent, followup?: Followup) => void>()
   private readonly micRingBuffer = new PcmRingBuffer({ maxDurationMs: 30_000 })
   private readonly echoGate = new AdaptiveEchoGate()
   private readonly echoDedup = new EchoDeduplicator({
@@ -131,7 +132,7 @@ export class AsrSessionManager {
     this.deps = deps
   }
 
-  onEvent(listener: (event: TranscriptStreamEvent) => void): () => void {
+  onEvent(listener: (event: TranscriptStreamEvent, followup?: Followup) => void): () => void {
     this.listeners.add(listener)
     return () => {
       this.listeners.delete(listener)
@@ -676,7 +677,8 @@ export class AsrSessionManager {
     speaker: Speaker,
     text: string,
     startMs: number,
-    endMs: number
+    endMs: number,
+    followup?: Followup
   ): TranscriptSegment | null {
     if (!this.activeSessionId) return null
     const segment = this.deps.persistFinalSegment({
@@ -692,7 +694,7 @@ export class AsrSessionManager {
       sessionId: this.activeSessionId,
       channel,
       segment
-    })
+    }, followup)
 
     return segment
   }
@@ -707,6 +709,8 @@ export class AsrSessionManager {
           this.recentScore = score
           this.emitMicInterim(event, text)
         })
+      } else if (this.pending) {
+        this.inOrder(Promise.resolve(), () => this.emitMicInterim(event, text))
       } else this.emitMicInterim(event, text)
       return
     }
@@ -716,16 +720,23 @@ export class AsrSessionManager {
       similarity: null, threshold: null, activeSpeechMs: 0, decision: 'uncertain'
     }
     const score = pcm?.length && this.deps.isVoiceprintReady?.() && this.deps.scoreMicSegment?.(pcm)
-    if (!score && !this.pending) return this.finishSingle(event, text, fallback)
+    if (!score && !this.pending) {
+      this.recentScore = null
+      return this.finishSingle(event, text, fallback)
+    }
     const generation = this.generation
     const result = Promise.resolve(score || fallback).then(async value => {
       const hint = generation === this.generation && value.decision === 'uncertain' && value.similarity !== null
         ? await this.scoreRecent() : null
-      return { value, hint }
+      const followup = generation === this.generation && value.decision === 'me' && pcm && this.deps.scoreMicSegment
+        ? await reviewFollowup(event, pcm, this.deps.scoreMicSegment, trace => {
+            if (generation === this.generation) this.deps.onTrace?.(trace)
+          }) : undefined
+      return { value, hint, followup }
     })
-    this.inOrder(result, ({ value, hint }) => {
+    this.inOrder(result, ({ value, hint, followup }) => {
       this.recentScore = hint
-      this.finishSingle(event, text, value)
+      this.finishSingle(event, text, value, followup)
     })
   }
 
@@ -743,7 +754,7 @@ export class AsrSessionManager {
     })
   }
 
-  private finishSingle(event: AsrTranscriptCallbackEvent, text: string, score: VoiceprintScoreResult) {
+  private finishSingle(event: AsrTranscriptCallbackEvent, text: string, score: VoiceprintScoreResult, followup?: Followup) {
     if (!this.activeSessionId) return
     let initialSpeaker: Speaker
     let needsSpeaker = false
@@ -761,7 +772,8 @@ export class AsrSessionManager {
       initialSpeaker,
       text,
       event.startMs,
-      event.endMs
+      event.endMs,
+      followup
     )
     this.deps.onTrace?.({
       stage: 'voiceprint',
@@ -953,9 +965,9 @@ export class AsrSessionManager {
     }
   }
 
-  private emit(event: TranscriptStreamEvent): void {
+  private emit(event: TranscriptStreamEvent, followup?: Followup): void {
     for (const listener of this.listeners) {
-      listener(event)
+      listener(event, followup)
     }
   }
 }

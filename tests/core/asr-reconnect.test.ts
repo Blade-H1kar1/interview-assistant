@@ -32,10 +32,38 @@ async function setup(provider: 'tencent' | 'dashscope', captureMode: 'dual' | 'm
     clock.advanceMs(ms)
     await new Promise<void>((resolve) => setImmediate(resolve))
   }
-  return { core, asrProvider, events, advance, session }
+  return { core, asrProvider, events, advance, session, voiceprintMatcher }
 }
 
 describe('语音识别断线恢复', () => {
+  it('重连后尾句复核扣除保活并使用新流基线，原文只写一次', async () => {
+    const { core, asrProvider, advance, session, voiceprintMatcher } = await setup('dashscope', 'mic')
+    const me = Buffer.alloc(5000 * 32, 8)
+    const other = Buffer.alloc(1200 * 32, 250)
+    await core.enrollVoiceprint(me)
+    core.pushAudioPcm('mic', me)
+    asrProvider.simulateUnexpectedClose('mic')
+    await advance(1000)
+    core.pushAudioPcm('mic', me)
+    asrProvider.simulateKeepaliveSent('mic', 160)
+    core.pushAudioPcm('mic', other)
+    voiceprintMatcher.extractedBuffers.length = 0
+    const text = '我完成了性能优化那索引呢'
+    asrProvider.emitTranscript('mic', {
+      text, startMs: 0, endMs: 6360, isFinal: true,
+      words: [
+        { text: '我完成了性能优化', startMs: 0, endMs: 4880 },
+        { text: '那索引呢', startMs: 5160, endMs: 6360 }
+      ]
+    })
+    await core.drainVoiceprint()
+    expect(voiceprintMatcher.extractedBuffers.map(pcm => pcm.length / 32)).toEqual([6200, 5000, 1200])
+    expect(voiceprintMatcher.extractedBuffers[2].equals(other)).toBe(true)
+    expect(core.getSessionDetail(session.id)!.transcriptSegments).toEqual([
+      expect.objectContaining({ text, speaker: 'me', startMs: 0, endMs: 6200 })
+    ])
+  })
+
   it('扣除多段保活，句和每个词分别按各自起止时间修正', () => {
     const event = {
       text: '如何重连', isFinal: true, startMs: 20, endMs: 820,

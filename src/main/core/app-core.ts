@@ -2204,8 +2204,11 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     clock
   })
 
-  const unsubscribeTriggerEngine = asrSessionManager.onEvent((event) => {
-    if (event.type !== 'segmentUpdated') triggerEngine.handleTranscriptEvent(event)
+  const unsubscribeTriggerEngine = asrSessionManager.onEvent((event, followup) => {
+    if (event.type === 'segmentUpdated') return
+    triggerEngine.handleTranscriptEvent(event.type === 'final' && followup
+      ? { ...event, segment: { ...event.segment, ...followup } }
+      : event)
   })
 
   function resolveTargetSessionId(explicitSessionId?: string): string | null {
