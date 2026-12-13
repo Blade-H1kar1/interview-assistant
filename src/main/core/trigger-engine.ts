@@ -606,6 +606,11 @@ export class TriggerEngine {
     return this.queued.at(-1) ?? this.manualFallback
   }
 
+  needsKeywordScore(text: string) {
+    const policy = this.deps.getPolicy()
+    return policy.keywordTriggerEnabled && !!findMatchedTriggerPhrase(text, policy.triggerPhrases)
+  }
+
   private handleInterim(event: Extract<TranscriptStreamEvent, { type: 'interim' }>): void {
     const nowMs = this.deps.clock.now().getTime()
     const normalizedText = normalizeForFilter(event.text)

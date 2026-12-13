@@ -1,13 +1,19 @@
+import { Worker } from 'node:worker_threads'
+import type { VoiceprintReference, VoiceprintScoreResult } from '../core/voiceprint-inference'
+import type { VoiceprintMatchResult } from '@shared/domain'
 import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { createWriteStream } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import {
   VOICEPRINT_MODEL_FILE_NAME,
-  VOICEPRINT_SAMPLE_RATE,
   type VoiceprintDownloadProgress
 } from '@shared/domain'
 import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../core/ports'
+
+declare const __VOICEPRINT_WORKER__: string | undefined
+const VOICEPRINT_WORKER_PATH = typeof __VOICEPRINT_WORKER__ === 'string'
+  ? __VOICEPRINT_WORKER__ : join(__dirname, 'voiceprint-worker.js')
 
 const DEFAULT_MODEL_DOWNLOAD_URLS = [
   `https://hf-mirror.com/csukuangfj/speaker-embedding-models/resolve/main/${VOICEPRINT_MODEL_FILE_NAME}`,
@@ -16,72 +22,79 @@ const DEFAULT_MODEL_DOWNLOAD_URLS = [
 
 const MIN_VALID_MODEL_BYTES = 1_000_000
 const CONNECT_TIMEOUT_MS = 15_000
-const HPF_ALPHA = 0.969
-const TARGET_RMS = 0.1
-const MIN_NORM_RMS = 1e-4
-const MIN_NORM_GAIN = 0.25
-const MAX_NORM_GAIN = 8.0
+type Task =
+  | { kind: 'warmup' }
+  | { kind: 'enroll'; pcm: Buffer }
+  | { kind: 'score' | 'verify'; pcm: Buffer; reference: VoiceprintReference }
 
-interface SherpaOnlineStream {
-  acceptWaveform(obj: { samples: Float32Array; sampleRate: number }): void
-  inputFinished(): void
+export type WorkerRequest = Task & { id: number }
+
+interface Pending {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: NodeJS.Timeout
 }
 
-interface SherpaSpeakerEmbeddingExtractor {
-  readonly dim: number
-  createStream(): SherpaOnlineStream
-  isReady(stream: SherpaOnlineStream): boolean
-  compute(stream: SherpaOnlineStream, enableExternalBuffer?: boolean): Float32Array
-}
+class InferenceWorker {
+  private worker?: Worker
+  private sequence = 0
+  private pending = new Map<number, Pending>()
 
-interface SherpaOnnxModule {
-  SpeakerEmbeddingExtractor: new (config: {
-    model: string
-    numThreads?: number
-    debug?: number
-    provider?: string
-  }) => SherpaSpeakerEmbeddingExtractor
-}
+  constructor(private modelPath: string, private numThreads: number) {}
 
-const nodeRequire = createRequire(import.meta.url)
-
-function pcm16LeToFloat32(pcm: Buffer): Float32Array {
-  const sampleCount = Math.floor(pcm.length / 2)
-  const samples = new Float32Array(sampleCount)
-  for (let i = 0; i < sampleCount; i += 1) {
-    samples[i] = pcm.readInt16LE(i * 2) / 32768
-  }
-  return samples
-}
-
-export function conditionRealAudioSamples(samples: Float32Array): Float32Array {
-  const len = samples.length
-  if (len === 0) return new Float32Array(0)
-
-  const filtered = new Float32Array(len)
-  let prevX = samples[0]
-  let prevY = 0
-  let sumSq = 0
-
-  for (let i = 0; i < len; i += 1) {
-    const x = samples[i]
-    const y = HPF_ALPHA * (prevY + x - prevX)
-    filtered[i] = y
-    prevX = x
-    prevY = y
-    sumSq += y * y
-  }
-
-  const rms = Math.sqrt(sumSq / len)
-  if (rms > MIN_NORM_RMS) {
-    const gain = Math.max(MIN_NORM_GAIN, Math.min(MAX_NORM_GAIN, TARGET_RMS / rms))
-    for (let i = 0; i < len; i += 1) {
-      const scaled = filtered[i] * gain
-      filtered[i] = scaled > 1 ? 1 : scaled < -1 ? -1 : scaled
+  private start() {
+    const worker = new Worker(VOICEPRINT_WORKER_PATH, {
+      workerData: { modelPath: this.modelPath, numThreads: this.numThreads }
+    })
+    worker.on('message', ({ id, result, error }) => {
+      const job = this.pending.get(id)
+      if (!job) return
+      clearTimeout(job.timer)
+      this.pending.delete(id)
+      if (error) job.reject(new Error(error))
+      else job.resolve(result)
+      if (!this.pending.size) worker.unref()
+    })
+    const failed = (error: Error) => {
+      if (worker === this.worker) this.stop(error)
     }
+    worker.on('error', failed)
+    worker.on('exit', () => failed(new Error('声纹工作线程已退出')))
+    this.worker = worker
+    return worker
   }
 
-  return filtered
+  async request<T>(task: Task): Promise<T> {
+    if (this.pending.size >= 8) throw new Error('声纹请求队列已满')
+    const worker = this.worker ?? this.start()
+    const id = ++this.sequence
+    const timeout = task.kind === 'score' ? 1500 : 15000
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => this.stop(new Error('声纹推理超时')), timeout)
+      this.pending.set(id, { resolve: value => resolve(value as T), reject, timer })
+      worker.ref()
+      try {
+        if ('pcm' in task) {
+          // A slice may share an entire recording. Transfer only its own bytes.
+          const pcm = Uint8Array.from(task.pcm)
+          worker.postMessage({ ...task, id, pcm }, [pcm.buffer])
+        } else worker.postMessage({ ...task, id })
+      } catch (error) {
+        this.stop(new Error(String(error)))
+      }
+    })
+  }
+
+  stop(error = new Error('声纹任务已取消')) {
+    const worker = this.worker
+    this.worker = undefined
+    for (const job of this.pending.values()) {
+      clearTimeout(job.timer)
+      job.reject(error)
+    }
+    this.pending.clear()
+    if (worker) void worker.terminate()
+  }
 }
 
 export interface SherpaVoiceprintMatcherOptions {
@@ -96,11 +109,8 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
   private readonly downloadUrls: string[]
   private readonly numThreads: number
 
-  private sherpaModule: SherpaOnnxModule | null = null
-  private moduleLoadError: string | null = null
-  private moduleChecked = false
-  private extractor: SherpaSpeakerEmbeddingExtractor | null = null
-  private extractorError: string | null = null
+  private readonly inference: InferenceWorker
+  private validator?: InferenceWorker
   private activeDownloadController: AbortController | null = null
   private downloadGeneration = 0
 
@@ -108,15 +118,17 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
     this.modelPath = join(options.modelsDir, options.modelFileName ?? VOICEPRINT_MODEL_FILE_NAME)
     this.downloadUrls = options.downloadUrls ?? DEFAULT_MODEL_DOWNLOAD_URLS
     this.numThreads = options.numThreads ?? 2
+    this.inference = new InferenceWorker(this.modelPath, this.numThreads)
   }
 
   getModelStatus(): VoiceprintModelStatusInfo {
-    const mod = this.loadSherpaModule()
-    if (!mod) {
+    try {
+      createRequire(import.meta.url).resolve('sherpa-onnx-node')
+    } catch {
       return {
         status: 'unavailable',
         modelPath: this.modelPath,
-        error: this.moduleLoadError ?? '本地声纹推理引擎未就绪，请检查客户端安装是否完整'
+        error: '本地声纹推理引擎未就绪，请检查客户端安装是否完整'
       }
     }
 
@@ -129,15 +141,6 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       }
     }
 
-    if (this.extractorError) {
-      return {
-        status: 'unavailable',
-        modelPath: this.modelPath,
-        sizeBytes: this.readModelFileSize(),
-        error: this.extractorError
-      }
-    }
-
     return {
       status: 'ready',
       modelPath: this.modelPath,
@@ -145,23 +148,29 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
     }
   }
 
-  extractEmbedding(pcm16kMono: Buffer): Float32Array | null {
-    if (pcm16kMono.length < 2) return null
+  warmup(): void {
+    if (this.hasValidModelFile()) void this.inference.request({ kind: 'warmup' }).catch(() => {})
+  }
 
-    const extractor = this.ensureExtractor()
-    if (!extractor) return null
+  close(): void {
+    this.cancelActiveDownload()
+    this.reset()
+  }
 
-    const samples = conditionRealAudioSamples(pcm16LeToFloat32(pcm16kMono))
-    const stream = extractor.createStream()
-    stream.acceptWaveform({ samples, sampleRate: VOICEPRINT_SAMPLE_RATE })
-    stream.inputFinished()
+  reset(): void {
+    this.inference.stop()
+  }
 
-    if (!extractor.isReady(stream)) {
-      return null
-    }
+  enroll(pcm: Buffer) {
+    return this.inference.request<Float32Array | null>({ kind: 'enroll', pcm })
+  }
 
-    const vector = extractor.compute(stream, false)
-    return vector && vector.length > 0 ? new Float32Array(vector) : null
+  verify(pcm: Buffer, reference: VoiceprintReference) {
+    return this.inference.request<VoiceprintMatchResult>({ kind: 'verify', pcm, reference })
+  }
+
+  score(pcm: Buffer, reference: VoiceprintReference) {
+    return this.inference.request<VoiceprintScoreResult>({ kind: 'score', pcm, reference })
   }
 
   async importModelFile(sourceFilePath: string): Promise<VoiceprintModelStatusInfo> {
@@ -288,7 +297,7 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
             percent: 100
           })
 
-          const status = this.commitAndValidateModelFile(tmpPath)
+          const status = await this.commitAndValidateModelFile(tmpPath)
           emitProgress({
             status: 'done',
             receivedBytes: stat.size,
@@ -330,13 +339,13 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
 
   deleteModel(): VoiceprintModelStatusInfo {
     this.cancelActiveDownload()
-    this.extractor = null
-    this.extractorError = null
+    this.reset()
     this.safeUnlink(this.modelPath)
     return this.getModelStatus()
   }
 
   private cancelActiveDownload(): void {
+    this.validator?.stop()
     this.downloadGeneration += 1
     if (this.activeDownloadController) {
       this.activeDownloadController.abort()
@@ -344,41 +353,24 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
     }
   }
 
-  private commitAndValidateModelFile(tmpPath: string): VoiceprintModelStatusInfo {
-    const mod = this.loadSherpaModule()
-    if (!mod) {
-      this.safeUnlink(tmpPath)
-      throw new Error(this.moduleLoadError ?? '本地声纹推理模块不可用')
-    }
-
-    // Validate the new ONNX file before replacing any existing file
+  private async commitAndValidateModelFile(tmpPath: string): Promise<VoiceprintModelStatusInfo> {
+    const generation = this.downloadGeneration
+    const validator = new InferenceWorker(tmpPath, this.numThreads)
+    this.validator = validator
     try {
-      const testExtractor = this.createExtractor(mod, tmpPath)
-      if (!testExtractor.dim || testExtractor.dim <= 0) {
-        throw new Error('模型维度无效')
-      }
+      await validator.request({ kind: 'warmup' })
+      if (generation !== this.downloadGeneration) throw new Error('模型安装已取消')
+      this.reset()
+      renameSync(tmpPath, this.modelPath)
+      this.warmup()
+      return this.getModelStatus()
     } catch {
       this.safeUnlink(tmpPath)
       throw new Error('模型校验失败，请确认选择了有效的 3D-Speaker CAM++ 模型文件')
+    } finally {
+      if (this.validator === validator) this.validator = undefined
+      validator.stop()
     }
-
-    this.extractor = null
-    this.extractorError = null
-    renameSync(tmpPath, this.modelPath)
-    this.ensureExtractor()
-    return this.getModelStatus()
-  }
-
-  private createExtractor(
-    mod: SherpaOnnxModule,
-    targetModelPath: string
-  ): SherpaSpeakerEmbeddingExtractor {
-    return new mod.SpeakerEmbeddingExtractor({
-      model: targetModelPath,
-      numThreads: this.numThreads,
-      debug: 0,
-      provider: 'cpu'
-    })
   }
 
   private readModelFileSize(): number | null {
@@ -397,41 +389,6 @@ export class SherpaOnnxVoiceprintMatcher implements VoiceprintMatcherPort {
       return stat.isFile() && stat.size >= MIN_VALID_MODEL_BYTES
     } catch {
       return false
-    }
-  }
-
-  private loadSherpaModule(): SherpaOnnxModule | null {
-    if (this.moduleChecked) {
-      return this.sherpaModule
-    }
-    this.moduleChecked = true
-    try {
-      const loaded = nodeRequire('sherpa-onnx-node') as SherpaOnnxModule
-      if (typeof loaded?.SpeakerEmbeddingExtractor !== 'function') {
-        this.moduleLoadError = '本地声纹推理引擎接口不完整，请重新安装客户端'
-        return null
-      }
-      this.sherpaModule = loaded
-      return loaded
-    } catch {
-      this.moduleLoadError = '本地声纹推理引擎未就绪，请检查客户端安装是否完整'
-      return null
-    }
-  }
-
-  private ensureExtractor(): SherpaSpeakerEmbeddingExtractor | null {
-    if (this.extractor) return this.extractor
-
-    const mod = this.loadSherpaModule()
-    if (!mod || !this.hasValidModelFile()) return null
-
-    try {
-      this.extractor = this.createExtractor(mod, this.modelPath)
-      this.extractorError = null
-      return this.extractor
-    } catch {
-      this.extractorError = '声纹模型初始化失败，请重新下载或导入模型'
-      return null
     }
   }
 

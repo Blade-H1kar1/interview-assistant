@@ -84,7 +84,10 @@ export interface AsrSessionManagerDeps {
   persistFinalSegment: (input: PersistTranscriptInput) => TranscriptSegment
   retractMicSegment?: (sessionId: string, segmentId: string) => void
   onSegmentPersisted?: (info: PersistedSegmentNotification) => void
-  scoreMicSegment?: (pcmSlice: Buffer) => VoiceprintScoreResult
+  scoreMicSegment?: (pcmSlice: Buffer) => Promise<VoiceprintScoreResult>
+  resetVoiceprint?: () => void
+  warmVoiceprint?: () => void
+  needsKeywordScore?: (text: string) => boolean
   isVoiceprintReady?: () => boolean
   canUseAiSpeakerAttribution?: () => boolean
   onChannelSpeechActivity?: (channel: AudioChannel, isActive: boolean, nowMs: number) => void
@@ -165,6 +168,7 @@ export class AsrSessionManager {
     this.captureMode = captureMode
     this.transcribeMyVoice = transcribeMyVoice
     this.active = true
+    if (this.deps.isVoiceprintReady?.()) this.deps.warmVoiceprint?.()
     this.micRingBuffer.clear()
     this.echoGate.reset()
     this.echoDedup.clear()
@@ -198,6 +202,7 @@ export class AsrSessionManager {
     this.captureMode = captureMode
     this.transcribeMyVoice = transcribeMyVoice
     if (modeChanged) {
+      this.resetScoring()
       this.echoGate.reset()
       this.echoDedup.clear()
       for (const queue of this.backlogs.values()) queue.timer?.cancel()
@@ -241,6 +246,7 @@ export class AsrSessionManager {
   }
 
   async stop(): Promise<AudioCaptureStatus> {
+    this.resetScoring()
     this.cancelAllReconnects()
     this.clearAllInterimStaleTimers()
     this.streamTimes.clear()
@@ -353,7 +359,38 @@ export class AsrSessionManager {
     return this.micRingBuffer.sliceByMs(startMs, endMs)
   }
 
-  scoreRecentMicVoiceprint(windowMs = 1600): VoiceprintScoreResult | null {
+  private generation = 0
+  private pending?: Promise<void>
+  private recentScore: VoiceprintScoreResult | null = null
+
+  private resetScoring() {
+    this.generation++
+    this.pending = undefined
+    this.recentScore = null
+    this.deps.resetVoiceprint?.()
+  }
+
+  async drainVoiceprint() {
+    while (this.pending) await this.pending
+  }
+
+  private inOrder<T>(job: Promise<T>, apply: (result: T) => void) {
+    const generation = this.generation
+    const task = Promise.all([this.pending, job]).then(([, result]) => {
+      if (generation === this.generation) apply(result)
+    }).catch(error => {
+      if (generation === this.generation && this.activeSessionId) {
+        this.emit({ type: 'error', channel: 'mic', sessionId: this.activeSessionId, message: String(error) })
+      }
+    }).finally(() => {
+      if (this.pending === task) this.pending = undefined
+    })
+    this.pending = task
+  }
+
+  scoreRecentMicVoiceprint() { return this.recentScore }
+
+  private scoreRecent(windowMs = 1600): Promise<VoiceprintScoreResult> | null {
     if (!this.deps.isVoiceprintReady?.() || !this.deps.scoreMicSegment) {
       return null
     }
@@ -664,25 +701,50 @@ export class AsrSessionManager {
     if (!this.activeSessionId) return
 
     if (!event.isFinal) {
-      this.armInterimStaleTimer(this.activeSessionId, 'mic')
-      this.emit({
-        type: 'interim',
-        sessionId: this.activeSessionId,
-        channel: 'mic',
-        speaker: 'unknown',
-        text,
-        startMs: event.startMs,
-        endMs: event.endMs
-      })
+      const keyword = this.deps.needsKeywordScore?.(text) && this.scoreRecent()
+      if (keyword) {
+        this.inOrder(keyword, score => {
+          this.recentScore = score
+          this.emitMicInterim(event, text)
+        })
+      } else this.emitMicInterim(event, text)
       return
     }
     this.clearInterimStaleTimer('mic')
+    const pcm = this.sliceMicForAsrRange(event.startMs, event.endMs)
+    const fallback: VoiceprintScoreResult = {
+      similarity: null, threshold: null, activeSpeechMs: 0, decision: 'uncertain'
+    }
+    const score = pcm?.length && this.deps.isVoiceprintReady?.() && this.deps.scoreMicSegment?.(pcm)
+    if (!score && !this.pending) return this.finishSingle(event, text, fallback)
+    const generation = this.generation
+    const result = Promise.resolve(score || fallback).then(async value => {
+      const hint = generation === this.generation && value.decision === 'uncertain' && value.similarity !== null
+        ? await this.scoreRecent() : null
+      return { value, hint }
+    })
+    this.inOrder(result, ({ value, hint }) => {
+      this.recentScore = hint
+      this.finishSingle(event, text, value)
+    })
+  }
 
-    const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
-    const score: VoiceprintScoreResult = pcmSlice && this.deps.scoreMicSegment
-      ? this.deps.scoreMicSegment(pcmSlice)
-      : { similarity: null, threshold: null, activeSpeechMs: 0, decision: 'uncertain' }
+  private emitMicInterim(event: AsrTranscriptCallbackEvent, text: string) {
+    if (!this.activeSessionId) return
+    this.armInterimStaleTimer(this.activeSessionId, 'mic')
+    this.emit({
+      type: 'interim',
+      sessionId: this.activeSessionId,
+      channel: 'mic',
+      speaker: 'unknown',
+      text,
+      startMs: event.startMs,
+      endMs: event.endMs
+    })
+  }
 
+  private finishSingle(event: AsrTranscriptCallbackEvent, text: string, score: VoiceprintScoreResult) {
+    if (!this.activeSessionId) return
     let initialSpeaker: Speaker
     let needsSpeaker = false
     if (score.decision === 'me' || score.decision === 'interviewer') {
@@ -709,6 +771,7 @@ export class AsrSessionManager {
       speaker: initialSpeaker,
       text,
       detail: {
+        segmentId: segment?.id,
         similarity: score.similarity,
         threshold: score.threshold,
         activeSpeechMs: score.activeSpeechMs,
@@ -814,35 +877,40 @@ export class AsrSessionManager {
         const pcmSlice = this.deps.isVoiceprintReady?.()
           ? this.sliceMicForAsrRange(event.startMs, event.endMs)
           : undefined
-        const decision = pcmSlice && this.deps.scoreMicSegment?.(pcmSlice).decision
-        const highConfidenceMe = decision === 'me'
-        if (!highConfidenceMe && this.echoDedup.isEcho(text, nowMs, range)) {
-          this.deps.onTrace?.({
-            stage: 'echo',
-            action: 'drop_final',
-            reason: 'echo_dedup_final',
-            channel: 'mic',
-            speaker,
-            text,
-            detail: { voiceprintDecision: decision ?? 'none' }
-          })
-          this.emit({
-            type: 'interimCleared',
-            sessionId: this.activeSessionId,
-            channel: 'mic'
-          })
-          return
-        }
-        const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
-        if (!segment) return
+        const finish = (decision?: VoiceprintScoreResult['decision']) => {
+          if (!this.activeSessionId) return
+          const highConfidenceMe = decision === 'me'
+          if (!highConfidenceMe && this.echoDedup.isEcho(text, nowMs, range)) {
+            this.deps.onTrace?.({
+              stage: 'echo',
+              action: 'drop_final',
+              reason: 'echo_dedup_final',
+              channel: 'mic',
+              speaker,
+              text,
+              detail: { voiceprintDecision: decision ?? 'none' }
+            })
+            this.emit({
+              type: 'interimCleared',
+              sessionId: this.activeSessionId,
+              channel: 'mic'
+            })
+            return
+          }
+          const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
+          if (!segment) return
 
-        this.echoDedup.recordMicSegment(segment.id, text, nowMs, highConfidenceMe, range)
-        this.deps.onSegmentPersisted?.({
-          sessionId: this.activeSessionId,
-          channel,
-          segment,
-          needsSpeaker: false
-        })
+          this.echoDedup.recordMicSegment(segment.id, text, nowMs, highConfidenceMe, range)
+          this.deps.onSegmentPersisted?.({
+            sessionId: this.activeSessionId,
+            channel,
+            segment,
+            needsSpeaker: false
+          })
+        }
+        const score = pcmSlice && this.deps.scoreMicSegment?.(pcmSlice)
+        if (score || this.pending) this.inOrder(Promise.resolve(score), value => finish(value?.decision))
+        else finish()
         return
       }
 

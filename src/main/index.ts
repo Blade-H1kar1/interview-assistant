@@ -538,7 +538,7 @@ app.whenReady().then(() => {
   unsubscribeDesktopEvent = core.onDesktopEvent(broadcastDesktopEvent)
   if (__REPLAY_LAB__ && isDevMode && !app.isPackaged) {
     void import('./lab/ipc').then(({ registerLab }) => {
-      registerLab(voiceprintMatcher, asrProvider)
+      registerLab(new SherpaOnnxVoiceprintMatcher({ modelsDir: join(app.getPath('userData'), 'models', 'voiceprint') }), asrProvider)
       createMainWindow(core!.getSettings().theme)
     })
   } else {

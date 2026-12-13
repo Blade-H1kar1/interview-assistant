@@ -185,6 +185,7 @@ export interface ApplicationCore {
   testAsrConnection(override?: UpdateAsrConfigInput): Promise<AsrConnectionTestResult>
   startAudioCapture(sessionId: string): Promise<AudioCaptureStatus>
   stopAudioCapture(): Promise<AudioCaptureStatus>
+  drainVoiceprint(): Promise<void>
   getAudioCaptureStatus(): AudioCaptureStatus
   pushAudioPcm(channel: AudioChannel, pcmData: Uint8Array | Buffer): void
   sliceMicPcmBuffer(startMs: number, endMs: number): Buffer
@@ -234,11 +235,11 @@ export interface ApplicationCore {
   enrollVoiceprint(
     pcmData: Uint8Array | Buffer,
     options?: VoiceprintEnrollOptions
-  ): VoiceprintProfileSummary
+  ): Promise<VoiceprintProfileSummary>
   selectVoiceprint(profileId: string): VoiceprintProfileSummary
   deleteVoiceprint(profileId?: string): VoiceprintProfileSummary
   updateVoiceprintThreshold(threshold: number, profileId?: string): VoiceprintProfileSummary
-  verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult
+  verifyVoiceprint(pcmData: Uint8Array | Buffer): Promise<VoiceprintMatchResult>
   importVoiceprintModel(filePath: string): Promise<VoiceprintProfileSummary>
   downloadVoiceprintModel(
     onProgress?: (progress: VoiceprintDownloadProgress) => void
@@ -1266,6 +1267,9 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         voiceprintScore
       })
     },
+    warmVoiceprint: () => voiceprintMatcher?.warmup?.(),
+    resetVoiceprint: () => voiceprintService.reset(),
+    needsKeywordScore: text => triggerEngine.needsKeywordScore(text),
     scoreMicSegment: (pcmSlice) => voiceprintService.scoreSegment(pcmSlice),
     isVoiceprintReady: () => voiceprintService.hasReadyProfile(),
     canUseAiSpeakerAttribution: () =>
@@ -2756,6 +2760,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return asrSessionManager.stop()
     },
 
+    drainVoiceprint: () => asrSessionManager.drainVoiceprint(),
+
     getAudioCaptureStatus(): AudioCaptureStatus {
       return asrSessionManager.getStatus()
     },
@@ -3461,7 +3467,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     enrollVoiceprint(
       pcmData: Uint8Array | Buffer,
       options?: VoiceprintEnrollOptions
-    ): VoiceprintProfileSummary {
+    ): Promise<VoiceprintProfileSummary> {
       return voiceprintService.enroll(pcmData, options)
     },
 
@@ -3477,7 +3483,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       return voiceprintService.updateThreshold(threshold, profileId)
     },
 
-    verifyVoiceprint(pcmData: Uint8Array | Buffer): VoiceprintMatchResult {
+    verifyVoiceprint(pcmData: Uint8Array | Buffer): Promise<VoiceprintMatchResult> {
       return voiceprintService.verify(pcmData)
     },
 
@@ -3504,6 +3510,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       unsubscribeTriggerEngine()
       triggerEngine.reset()
       void asrSessionManager.stop()
+      voiceprintMatcher?.close?.()
       db.close()
     }
   }

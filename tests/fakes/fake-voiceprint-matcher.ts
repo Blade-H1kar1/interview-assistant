@@ -1,3 +1,4 @@
+import { enrollAudio, verifyAudio, scoreAudio, type VoiceprintReference } from '../../src/main/core/voiceprint-inference'
 import type { VoiceprintDownloadProgress } from '@shared/domain'
 import type { VoiceprintMatcherPort, VoiceprintModelStatusInfo } from '../../src/main/core/ports'
 
@@ -22,6 +23,10 @@ export class FakeVoiceprintMatcher implements VoiceprintMatcherPort {
   getModelStatus(): VoiceprintModelStatusInfo {
     return { ...this.modelStatus }
   }
+
+  async enroll(pcm: Buffer) { return enrollAudio(this, pcm) }
+  async verify(pcm: Buffer, ref: VoiceprintReference) { return verifyAudio(this, pcm, ref) }
+  async score(pcm: Buffer, ref: VoiceprintReference) { return scoreAudio(this, pcm, ref) }
 
   extractEmbedding(pcm16kMono: Buffer): Float32Array | null {
     this.extractedBuffers.push(Buffer.from(pcm16kMono))

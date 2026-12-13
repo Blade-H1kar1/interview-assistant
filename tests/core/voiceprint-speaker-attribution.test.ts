@@ -8,7 +8,7 @@ import { openDatabase } from '../../src/main/core/db'
 import { computePcmRms } from '../../src/main/core/echo-gate'
 import { extractActiveSpeechPcm, hasActiveSpeech } from '../../src/main/core/pcm-vad'
 import { SKIP_GATE_TOKEN } from '../../src/main/core/prompt-builder'
-import { conditionRealAudioSamples } from '../../src/main/adapters/sherpa-voiceprint-matcher'
+import { conditionRealAudioSamples } from '../../src/main/adapters/voiceprint-conditioning'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -53,7 +53,7 @@ afterEach(() => {
 })
 
 describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI Transcript Polish', () => {
-  it('enrolls, persists across restarts, calibrates similarity, updates threshold, and deletes voiceprint profile', () => {
+  it('enrolls, persists across restarts, calibrates similarity, updates threshold, and deletes voiceprint profile', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const voiceprintMatcher = new FakeVoiceprintMatcher()
@@ -69,21 +69,21 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     expect(initial.modelStatus).toBe('ready')
     expect(initial.threshold).toBe(0.55)
 
-    expect(() => core.enrollVoiceprint(makePcmMs(2000, 2000))).toThrow(/3/)
+    await expect(core.enrollVoiceprint(makePcmMs(2000, 2000))).rejects.toThrow(/3/)
 
-    const enrolled = core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '办公室麦克风' })
+    const enrolled = await core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '办公室麦克风' })
     expect(enrolled.enrolled).toBe(true)
     expect(enrolled.name).toBe('办公室麦克风')
     expect(enrolled.profiles).toHaveLength(1)
     expect(enrolled.embeddingDim).toBe(4)
 
-    expect(core.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(true)
-    expect(core.verifyVoiceprint(makePcmMs(1500, 500)).matched).toBe(true)
-    expect(core.verifyVoiceprint(makePcmMs(1500, -2000)).matched).toBe(false)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, 2000))).matched).toBe(true)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, 500))).matched).toBe(true)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, -2000))).matched).toBe(false)
 
     const updated = core.updateVoiceprintThreshold(0.7)
     expect(updated.threshold).toBe(0.7)
-    expect(core.verifyVoiceprint(makePcmMs(1500, 500)).matched).toBe(false)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, 500))).matched).toBe(false)
     core.close()
 
     const restarted = createApplicationCore({
@@ -91,7 +91,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       ports: { desktopHost, voiceprintMatcher, clock }
     })
     expect(restarted.getVoiceprintProfile().threshold).toBe(0.7)
-    expect(restarted.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(true)
+    expect((await restarted.verifyVoiceprint(makePcmMs(1500, 2000))).matched).toBe(true)
 
     const deleted = restarted.deleteVoiceprint()
     expect(deleted.enrolled).toBe(false)
@@ -109,19 +109,19 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       ports: { desktopHost, voiceprintMatcher, clock }
     })
 
-    const first = core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '笔记本麦克风' })
+    const first = await core.enrollVoiceprint(makePcmMs(4000, 2000), { name: '笔记本麦克风' })
     const firstId = first.activeProfileId!
     clock.advanceMs(1000)
-    const second = core.enrollVoiceprint(makePcmMs(5000, -2000), { name: '导入录音样本' })
+    const second = await core.enrollVoiceprint(makePcmMs(5000, -2000), { name: '导入录音样本' })
     const secondId = second.activeProfileId!
 
     expect(second.profiles).toHaveLength(2)
     expect(second.activeProfileId).toBe(secondId)
-    expect(core.verifyVoiceprint(makePcmMs(1500, -2000)).matched).toBe(true)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, -2000))).matched).toBe(true)
 
     const switched = core.selectVoiceprint(firstId)
     expect(switched.activeProfileId).toBe(firstId)
-    expect(core.verifyVoiceprint(makePcmMs(1500, 2000)).matched).toBe(true)
+    expect((await core.verifyVoiceprint(makePcmMs(1500, 2000))).matched).toBe(true)
 
     const afterDelete = core.deleteVoiceprint(firstId)
     expect(afterDelete.profiles).toHaveLength(1)
@@ -180,7 +180,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
     })
     core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-test', apiKey: 'sk-test' })
-    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+    await core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
 
     const session = core.createSession({ title: '时间轴零漂移测试', captureMode: 'mic' })
     await core.startAudioCapture(session.id)
@@ -193,6 +193,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2000,
       isFinal: true
     })
+    await core.drainVoiceprint()
 
     // 2. Idle keepalive frames sent to cloud (5 * 160ms = 800ms NOT in local ring buffer)
     for (let i = 0; i < 5; i += 1) {
@@ -207,6 +208,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 4800,
       isFinal: true
     })
+    await core.drainVoiceprint()
 
     // 4. Unexpected disconnect + reconnect -> cloud clock resets to 0, ring buffer is at 4000ms
     asrProvider.simulateUnexpectedClose('mic', 'code=1006')
@@ -224,6 +226,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2320,
       isFinal: true
     })
+    await core.drainVoiceprint()
 
     // High-confidence static voiceprint matched all 3 with 0 LLM calls
     expect(llmClient.completeRequests).toHaveLength(0)
@@ -252,7 +255,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     })
     core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'gpt-test', apiKey: 'sk-test' })
     const resume = core.createResume({ title: '资深后端简历', content: '秘密简历内容_不应出现在轻量认人请求中' })
-    core.enrollVoiceprint(makePcmMs(4000, 2000)) // threshold 0.55
+    await core.enrollVoiceprint(makePcmMs(4000, 2000)) // threshold 0.55
 
     const session = core.createSession({
       title: '单麦轻量 AI 判别测试',
@@ -280,6 +283,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2000,
       isFinal: true
     })
+    await core.drainVoiceprint()
     expect(llmClient.completeRequests).toHaveLength(0)
 
     // 2. Gray-zone voiceprint (+500 => sim 0.60, within [0.43, 0.65] uncertain band) -> immediate unknown, then async lightweight AI -> 'me'
@@ -291,9 +295,9 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 4000,
       isFinal: true
     })
+    await core.drainVoiceprint()
 
-    // Immediately persisted as 'unknown'
-    expect(core.getSessionDetail(session.id)!.transcriptSegments[1].speaker).toBe('unknown')
+    expect(events.some(e => e.type === 'final' && e.segment.startMs === 2000 && e.segment.speaker === 'unknown')).toBe(true)
 
     await flushAsync()
 
@@ -309,6 +313,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     asrProvider.emitTranscript('mic', {
       text: '熔断阈值怎么选择？', startMs: 4000, endMs: 6000, isFinal: true
     })
+    await core.drainVoiceprint()
     await flushAsync()
     expect(core.getSessionDetail(session.id)!.transcriptSegments.at(-1)?.speaker).toBe('unknown')
     expect(llmClient.completeRequests).toHaveLength(1)
@@ -484,7 +489,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       dashscope: { model: 'fun-asr-realtime', apiKey: 'sk-dash-valid' }
     })
     core.updateSettings({ transcribeMyVoice: true })
-    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+    await core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
 
     const session = core.createSession({ title: '双路外放防重测试', captureMode: 'dual' })
     const events: TranscriptStreamEvent[] = []
@@ -510,6 +515,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2200,
       isFinal: false
     })
+    await core.drainVoiceprint()
     const micInterims = events.filter((e) => e.type === 'interim' && e.channel === 'mic')
     expect(micInterims).toHaveLength(0)
 
@@ -520,6 +526,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 1800,
       isFinal: false
     })
+    await core.drainVoiceprint()
     asrProvider.emitTranscript('system', {
       text: '数据库的校验你是怎么验证的？',
       startMs: 1000,
@@ -532,6 +539,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2850,
       isFinal: true
     })
+    await core.drainVoiceprint()
     expect(events.some((e) => e.type === 'interimCleared' && e.channel === 'mic')).toBe(true)
 
     // 3. Bidirectional retraction: mic finalizes 400ms BEFORE system finalizes a fresh sentence (non-me echo audio)
@@ -544,6 +552,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 2000,
       isFinal: true
     })
+    await core.drainVoiceprint()
     const echoSegId = core.getSessionDetail(session.id)!.transcriptSegments.at(-1)!.id
 
     clock.advanceMs(400)
@@ -575,6 +584,7 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
       endMs: 4040,
       isFinal: true
     })
+    await core.drainVoiceprint()
     clock.advanceMs(300)
     asrProvider.emitTranscript('system', {
       text: '分布式锁怎么实现自动续期？',
@@ -718,4 +728,47 @@ describe('ApplicationCore — Single-Mic Attribution, Dual-Mode Anti-Echo & AI T
     await core.stopAudioCapture()
     core.close()
   })
+})
+
+it('同文定稿按到达次序写入，故障降级且停止采集后丢弃迟到评分', async () => {
+  const matcher = new FakeVoiceprintMatcher()
+  const asrProvider = new FakeAsrProvider()
+  const core = createApplicationCore({
+    dbPath: ':memory:', ports: { desktopHost: new FakeDesktopHost(), asrProvider, voiceprintMatcher: matcher }
+  })
+  core.updateAsrConfig({ provider: 'dashscope', dashscope: { model: 'fun-asr-realtime', apiKey: 'lab' } })
+  await core.enrollVoiceprint(makePcmMs(4000, 2000))
+  const { id } = core.createSession({ title: '异步声纹', captureMode: 'mic' })
+  await core.startAudioCapture(id)
+  const score = matcher.score.bind(matcher)
+  let release!: () => void
+  matcher.score = async (...args) => {
+    await new Promise<void>(resolve => { release = resolve })
+    return score(...args)
+  }
+  const emit = (startMs: number, value: number) => {
+    core.pushAudioPcm('mic', makePcmMs(1500, value))
+    asrProvider.emitTranscript('mic', { startMs, endMs: startMs + 1500, isFinal: true, text: '怎么优化？' })
+  }
+  emit(0, 2000)
+  const first = release
+  matcher.score = async () => { throw new Error('声纹推理超时') }
+  emit(1500, -2000)
+  matcher.score = score
+  emit(3000, -2000)
+  first()
+  await core.drainVoiceprint()
+  const speakers = () => core.getSessionDetail(id)!.transcriptSegments.map(s => s.speaker)
+  expect(speakers()).toEqual(['me', 'unknown', 'interviewer'])
+  matcher.score = async (...args) => {
+    await new Promise<void>(resolve => { release = resolve })
+    return score(...args)
+  }
+  emit(4500, 2000)
+  await core.stopAudioCapture()
+  await core.startAudioCapture(id)
+  release()
+  await flushAsync()
+  expect(speakers()).toHaveLength(3)
+  core.close()
 })

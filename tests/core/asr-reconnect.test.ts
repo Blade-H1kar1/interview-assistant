@@ -86,7 +86,7 @@ describe('语音识别断线恢复', () => {
 
   it('补发中溢出时暂停声纹切片，下一次建连使用新基线', async () => {
     const { core, asrProvider, advance, session } = await setup('tencent', 'mic')
-    core.enrollVoiceprint(Buffer.alloc(4000 * 32, 8))
+    await core.enrollVoiceprint(Buffer.alloc(4000 * 32, 8))
     asrProvider.simulateUnexpectedClose('mic')
     core.pushAudioPcm('mic', Buffer.alloc(2000 * 32, 250))
     await advance(1000)
@@ -98,6 +98,7 @@ describe('语音识别断线恢复', () => {
     expect(previous.stopped).toBe(true)
     core.pushAudioPcm('mic', Buffer.alloc(1200 * 32, 8))
     asrProvider.emitTranscript('mic', event)
+    await core.drainVoiceprint()
     expect(core.getSessionDetail(session.id)!.transcriptSegments.map(s => s.speaker))
       .toEqual(['unknown', 'me'])
   })
@@ -140,7 +141,7 @@ describe('语音识别断线恢复', () => {
     ['dashscope', 100]
   ] as const)('%s 按实时速率按序补发未发送音频，保活偏移不改变本人判断', async (provider, frameMs) => {
     const { core, asrProvider, advance, session } = await setup(provider, 'mic')
-    core.enrollVoiceprint(Buffer.alloc(4000 * 32, 8))
+    await core.enrollVoiceprint(Buffer.alloc(4000 * 32, 8))
     core.pushAudioPcm('mic', Buffer.alloc(32 * 200, 9))
     const old = asrProvider.getActiveStream('mic')!
     asrProvider.simulateUnexpectedClose('mic')
@@ -162,6 +163,7 @@ describe('语音识别断线恢复', () => {
     asrProvider.emitTranscript('mic', final)
     asrProvider.emitTranscript('mic', final)
     asrProvider.emitTranscript('mic', { ...final, text: '面试官提问', startMs: 1360, endMs: 2560 })
+    await core.drainVoiceprint()
     const segments = core.getSessionDetail(session.id)!.transcriptSegments
     expect(segments.map(s => [s.text, s.speaker])).toEqual([['本人回答', 'me'], ['面试官提问', 'interviewer']])
   })

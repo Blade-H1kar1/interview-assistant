@@ -1,3 +1,5 @@
+import type { VoiceprintReference, VoiceprintScoreResult } from './voiceprint-inference'
+import type { VoiceprintMatchResult } from '@shared/domain'
 import type {
   AsrConnectionTestResult,
   AsrProviderType,
@@ -187,7 +189,12 @@ export interface VoiceprintModelStatusInfo {
 
 export interface VoiceprintMatcherPort {
   getModelStatus(): VoiceprintModelStatusInfo
-  extractEmbedding(pcm16kMono: Buffer): Float32Array | null
+  enroll(pcm: Buffer): Promise<Float32Array | null>
+  verify(pcm: Buffer, reference: VoiceprintReference): Promise<VoiceprintMatchResult>
+  score(pcm: Buffer, reference: VoiceprintReference): Promise<VoiceprintScoreResult>
+  close?(): void
+  warmup?(): void
+  reset?(): void
   importModelFile?(sourceFilePath: string): Promise<VoiceprintModelStatusInfo>
   downloadModel?(
     onProgress?: (progress: VoiceprintDownloadProgress) => void

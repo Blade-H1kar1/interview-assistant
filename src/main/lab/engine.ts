@@ -49,6 +49,7 @@ function observeTranscripts(core: ApplicationCore, report: LabReport, fail: (mes
       segments.delete(event.segmentId)
     }
   })
+  return segments
 }
 
 function observeQuestions(report: LabReport, now: () => number, fail: (message: string) => void) {
@@ -118,6 +119,7 @@ async function feedAudio(
       const { channel, event } = events[index++]
       replay.emitTranscript(channel, event)
     }
+    if (clock) await core.drainVoiceprint()
     await setImmediate()
   }
   if (report.config.mode === 'asr') {
@@ -190,6 +192,7 @@ export async function runReplay(input: ReplayInput): Promise<void> {
       }
     })
   }
+  let segments: Map<string, LabEvent>
   const core = createApplicationCore({
     dbPath: ':memory:',
     ports: {
@@ -198,10 +201,9 @@ export async function runReplay(input: ReplayInput): Promise<void> {
       voiceprintMatcher: config.voiceprint ? voiceprintMatcher : undefined,
       onPipelineTrace: (event) => {
         const at = time()
-        // 单麦分类轨迹紧随对应的定稿事件同步发出。
         if (event.stage === 'voiceprint' && event.action === 'classify' && typeof event.detail?.similarity === 'number') {
-          const row = report.events.at(-1)
-          if (row?.kind === 'transcript' && row.text === event.text) row.similarity = event.detail.similarity
+          const row = segments.get(String(event.detail.segmentId))
+          if (row) row.similarity = event.detail.similarity
         }
         report.events.push({
           kind: 'trace',
@@ -217,6 +219,8 @@ export async function runReplay(input: ReplayInput): Promise<void> {
       }
     }
   })
+  const cancel = () => voiceprintMatcher?.reset?.()
+  signal.addEventListener('abort', cancel, { once: true })
   try {
     core.updateLlmConfig({
       model: config.model || 'offline', apiKey: 'lab', baseUrl: 'https://example.invalid/v1'
@@ -232,18 +236,20 @@ export async function runReplay(input: ReplayInput): Promise<void> {
       transcriptPolishLevel: ai ? config.polish : 'off'
     })
     if (config.voiceprint) {
-      core.enrollVoiceprint(fixture.enrollment)
+      await core.enrollVoiceprint(fixture.enrollment)
       core.updateVoiceprintThreshold(config.threshold)
     }
     const { id } = core.createSession({ title: '测试工作台', captureMode: config.capture })
-    observeTranscripts(core, report, fail, time)
+    segments = observeTranscripts(core, report, fail, time)
     core.onQaStreamEvent(qa.record)
     await core.startAudioCapture(id)
     origin = now()
     await feedAudio(input, core, replay, clock, origin, check)
+    await core.drainVoiceprint()
     if (clock) clock.advanceMs(3000)
     else await wait(config.silence + (live ? 1000 : 100), undefined, { signal })
     await setImmediate()
+    await core.drainVoiceprint()
     while (qa.pending.size || background) {
       check()
       if (clock) {
@@ -253,6 +259,7 @@ export async function runReplay(input: ReplayInput): Promise<void> {
     }
     check()
   } finally {
+    signal.removeEventListener('abort', cancel)
     core.close()
   }
 }

@@ -33,6 +33,10 @@ export default defineConfig(async ({ command }) => {
 
   return {
     main: {
+      build: { rollupOptions: { input: {
+        index: resolve('src/main/index.ts'),
+        'voiceprint-worker': resolve('src/main/adapters/voiceprint-worker.ts')
+      } } },
       plugins: [externalizeDepsPlugin({ include: ['pdfjs-dist'] })],
       define: {
         ...lab,

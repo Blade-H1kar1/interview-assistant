@@ -1031,7 +1031,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       silenceTimeoutMs: 1000,
       minTriggerCharCount: 6
     })
-    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+    await core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
 
     const session = core.createSession({ title: '单麦抢答触发测试', captureMode: 'mic' })
     await core.startAudioCapture(session.id)
@@ -1046,6 +1046,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 1600,
       isFinal: true
     })
+    await core.drainVoiceprint()
     clock.advanceMs(2000)
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(0)
@@ -1061,6 +1062,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 3600,
       isFinal: true
     })
+    await core.drainVoiceprint()
 
     if (takeover === 'interim') {
       for (const elapsed of [100, 800, 499]) {
@@ -1088,6 +1090,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 5700,
       isFinal: true
     })
+    await core.drainVoiceprint()
     await flushMicrotasks()
 
     expect(llmClient.streamRequests).toHaveLength(1)
@@ -1407,7 +1410,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       silenceTimeoutMs: 500,
       minTriggerCharCount: 6
     })
-    core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
+    await core.enrollVoiceprint(makePcmMs(4000, 2000)) // "me" = +2000
 
     const session = core.createSession({ title: '单麦过滤我发言与短句防打断', captureMode: 'mic' })
     await core.startAudioCapture(session.id)
@@ -1421,6 +1424,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 2000,
       isFinal: true
     })
+    await core.drainVoiceprint()
     clock.advanceMs(550)
     const firstStream = await firstStreamReady
     firstStream.emitChunk('1. 先分类失败原因。')
@@ -1450,6 +1454,7 @@ describe('ApplicationCore — Trigger Policy Engine & Anti-False-Trigger', () =>
       endMs: 4000,
       isFinal: true
     })
+    await core.drainVoiceprint()
     await flushMicrotasks()
     expect(llmClient.streamRequests).toHaveLength(1)
   })
