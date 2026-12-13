@@ -140,7 +140,8 @@ import type {
   Clock,
   ExternalPorts,
   LlmChatMessage,
-  LlmResolvedConfig
+  LlmResolvedConfig,
+  LlmUsage
 } from './ports'
 import {
   buildQaMessages,
@@ -1997,9 +1998,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
     const releaseManual = params.triggerType === 'manual' || params.triggerType === 'text' || params.triggerType === 'screenshot'
       ? triggerEngine.recordManualTrigger(session.id, params.segmentIds, params.consumedInterim)
       : undefined
+    let lastUsage: LlmUsage | undefined
     const finalizeSkipped = (): null => {
       releaseManual?.()
-      appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming() })
+      appendLlmResponseLog(debugLogFilePath, { status: 'skipped', timing: buildTiming(), usage: lastUsage })
       emitQaEvent({
         type: 'skipped',
         requestId,
@@ -2016,6 +2018,10 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           messages,
           signal: abortController.signal,
           reasoningEffort,
+          onUsage: (usage) => {
+            if (myGeneration !== qaGeneration) return
+            lastUsage = usage
+          },
           onReasoningDelta: (chunk) => {
             if (myGeneration !== qaGeneration || !chunk) return
             const nowReasoningMs = clock.now().getTime()
@@ -2036,7 +2042,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       )
 
       if (myGeneration !== qaGeneration) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming() })
+        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming(), usage: lastUsage })
         return null
       }
 
@@ -2051,11 +2057,12 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       appendLlmResponseLog(debugLogFilePath, {
         status: 'done',
         rawAnswer,
-        timing: buildTiming()
+        timing: buildTiming(),
+        usage: lastUsage
       })
     } catch (err) {
       if (myGeneration !== qaGeneration) {
-        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming() })
+        appendLlmResponseLog(debugLogFilePath, { status: 'aborted', timing: buildTiming(), usage: lastUsage })
         return null
       }
       if (streamController.skipped) {
@@ -2066,7 +2073,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       appendLlmResponseLog(debugLogFilePath, {
         status: 'error',
         message,
-        timing: buildTiming()
+        timing: buildTiming(),
+        usage: lastUsage
       })
       emitQaEvent({
         type: 'error',

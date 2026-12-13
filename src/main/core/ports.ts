@@ -95,11 +95,19 @@ export interface LlmResolvedConfig {
   model: string
 }
 
+export interface LlmUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cachedPromptTokens: number
+}
+
 export interface LlmStreamRequest extends LlmResolvedConfig {
   messages: LlmChatMessage[]
   signal?: AbortSignal
   reasoningEffort?: ReasoningEffort
   onReasoningDelta?: (chunk: string) => void
+  onUsage?: (usage: LlmUsage) => void
 }
 
 export interface LlmCompleteRequest extends LlmResolvedConfig {
@@ -108,6 +116,7 @@ export interface LlmCompleteRequest extends LlmResolvedConfig {
   temperature?: number
   maxTokens?: number
   reasoningEffort?: ReasoningEffort
+  onUsage?: (usage: LlmUsage) => void
 }
 
 export interface LlmClientPort {

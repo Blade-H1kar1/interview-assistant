@@ -1,10 +1,36 @@
 import OpenAI from 'openai'
 import type { LabReport } from '@shared/replay-lab'
-import { buildReasoningParams } from '../adapters/openai-llm-client'
-import type { AsrProviderPort, LlmClientPort, LlmStreamRequest } from '../core/ports'
+import { buildReasoningParams, extractLlmUsage } from '../adapters/openai-llm-client'
+import type { AsrProviderPort, LlmClientPort, LlmStreamRequest, LlmUsage } from '../core/ports'
 import type { TimedTranscript } from '../../../tests/core/bailian-capture'
 
 export const labBaseURL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+
+interface ModelPricePerMillionCny {
+  input: number
+  cachedInput: number
+  output: number
+}
+
+// Reference DashScope CNY prices per 1M tokens (used for comparable cost estimation)
+const MODEL_PRICING_CNY: Array<{ match: RegExp; price: ModelPricePerMillionCny }> = [
+  { match: /^qwen3\.7-plus|^qwen-plus/i, price: { input: 0.8, cachedInput: 0.16, output: 2.0 } },
+  { match: /^qwen3\.5-flash|^qwen-flash|^qwen-turbo/i, price: { input: 0.3, cachedInput: 0.06, output: 0.6 } },
+  { match: /^qwen3-max|^qwen-max/i, price: { input: 2.4, cachedInput: 0.48, output: 9.6 } },
+  { match: /^deepseek-chat/i, price: { input: 2.0, cachedInput: 0.2, output: 3.0 } }
+]
+
+export function estimateUsageCostCny(model: string, usage: LlmUsage): number | undefined {
+  const entry = MODEL_PRICING_CNY.find((item) => item.match.test(model.trim()))
+  if (!entry) return undefined
+  const uncachedPrompt = Math.max(0, usage.promptTokens - usage.cachedPromptTokens)
+  return (
+    (uncachedPrompt * entry.price.input +
+      usage.cachedPromptTokens * entry.price.cachedInput +
+      usage.completionTokens * entry.price.output) /
+    1_000_000
+  )
+}
 
 export function recordingProvider(provider: AsrProviderPort, events: TimedTranscript[]): AsrProviderPort {
   let origin = 0
@@ -36,6 +62,29 @@ function estimateTokens(text: string) {
   return Math.ceil(units / 4)
 }
 
+function recordUsageMetrics(
+  report: LabReport,
+  requestModel: string,
+  usage: LlmUsage,
+  row?: LabReport['events'][number]
+): void {
+  const metrics = report.metrics
+  metrics.tokens += usage.totalTokens
+  metrics.promptTokens = (metrics.promptTokens ?? 0) + usage.promptTokens
+  metrics.cachedPromptTokens = (metrics.cachedPromptTokens ?? 0) + usage.cachedPromptTokens
+  metrics.completionTokens = (metrics.completionTokens ?? 0) + usage.completionTokens
+  if (metrics.promptTokens > 0) {
+    metrics.cacheHitRate = metrics.cachedPromptTokens / metrics.promptTokens
+  }
+  if (row) row.tokens = usage.totalTokens
+  const reqCost = estimateUsageCostCny(requestModel, usage)
+  if (reqCost === undefined) return
+  metrics.estimatedCostCny = (metrics.estimatedCostCny ?? 0) + reqCost
+  if (report.duration > 0) {
+    metrics.estimatedHourlyCostCny = (metrics.estimatedCostCny * 3_600_000) / report.duration
+  }
+}
+
 export function meteredClient(
   apiKey: string, budget: { remaining: number }, report: LabReport, controller: AbortController
 ): LlmClientPort & { drain(): Promise<void> } {
@@ -43,7 +92,11 @@ export function meteredClient(
   const pending = new Set<Promise<void>>()
   const metrics = report.metrics
   metrics.batchRemaining = budget.remaining
-  async function request(input: LlmStreamRequest, delta: (chunk: string) => void, limit = 4096) {
+  async function request(
+    input: LlmStreamRequest & { temperature?: number },
+    delta: (chunk: string) => void,
+    limit = 4096
+  ) {
     const signal = input.signal ? AbortSignal.any([controller.signal, input.signal]) : controller.signal
     signal.throwIfAborted()
     const messages = input.messages.map(({ role, content }) => {
@@ -68,18 +121,22 @@ export function meteredClient(
     const row = input.onReasoningDelta
       ? [...report.events].reverse().find(e => e.kind === 'qa')
       : undefined
-    let used: number | undefined
+    let usage: LlmUsage | null = null
     let text = ''
     let reasoning = ''
+    const requestModel = input.model?.trim() || report.config.model
     try {
       const stream = await sdk.chat.completions.create({
-        model: report.config.model, messages, stream: true, max_tokens: output,
+        model: requestModel, messages, stream: true, max_tokens: output,
+        ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
         stream_options: { include_usage: true },
-        ...buildReasoningParams(input.reasoningEffort, labBaseURL, report.config.model)
+        ...buildReasoningParams(input.reasoningEffort, labBaseURL, requestModel)
       }, { signal })
       for await (const chunk of stream) {
-        if (chunk.usage && Number.isSafeInteger(chunk.usage.total_tokens) && chunk.usage.total_tokens > 0) {
-          used = chunk.usage.total_tokens
+        const extracted = extractLlmUsage(chunk.usage)
+        if (extracted) {
+          usage = extracted
+          input.onUsage?.(extracted)
         }
         const part = chunk.choices[0]?.delta
         if (part && 'reasoning_content' in part && typeof part.reasoning_content === 'string') {
@@ -100,15 +157,15 @@ export function meteredClient(
       controller.abort(failure)
       throw failure
     } finally {
+      const used = usage?.totalTokens
       const charge = used ?? reserve + estimateTokens(text) + estimateTokens(reasoning)
       budget.remaining += reserve + output - charge
       metrics.batchRemaining = Math.max(0, budget.remaining)
-      if (used === undefined) {
+      if (!usage) {
         metrics.unknownUsage++
         metrics.estimatedTokens = (metrics.estimatedTokens ?? 0) + charge
       } else {
-        metrics.tokens += used
-        if (row) row.tokens = used
+        recordUsageMetrics(report, requestModel, usage, row)
       }
       pending.delete(settled)
       release()

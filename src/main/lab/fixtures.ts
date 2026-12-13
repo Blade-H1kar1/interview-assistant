@@ -1,9 +1,44 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { z } from 'zod'
 import { VOICEPRINT_PCM_BYTES_PER_MS as stride, type AudioChannel, type CaptureMode } from '@shared/domain'
 import type { LabEvent } from '@shared/replay-lab'
 import { readPcm, readTracks, tracePath, type TimedTranscript } from '../../../tests/core/bailian-capture'
+
+export const LabScenarioEntrySchema = z.discriminatedUnion('kind', [
+  z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.literal('bailian'),
+    scene: z.number().int().min(0).max(6)
+  }),
+  z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    kind: z.literal('custom'),
+    audioMixPath: z.string().min(1),
+    audioSystemPath: z.string().min(1).optional(),
+    audioMicPath: z.string().min(1).optional(),
+    enrollmentPath: z.string().min(1).optional(),
+    asrCachePath: z.string().min(1).optional(),
+    reference: z.array(
+      z.object({
+        start: z.number().min(0),
+        end: z.number().min(0),
+        speaker: z.enum(['interviewer', 'me']),
+        text: z.string()
+      })
+    )
+  })
+])
+
+export const LabScenarioManifestSchema = z.object({
+  scenarios: z.array(LabScenarioEntrySchema).min(1)
+})
+
+export type LabScenarioEntry = z.infer<typeof LabScenarioEntrySchema>
+export type LabScenarioManifest = z.infer<typeof LabScenarioManifestSchema>
 
 export interface LabFixture {
   tracks: Record<AudioChannel, Buffer>
@@ -98,4 +133,69 @@ export function loadScene(scene: number, capture: CaptureMode) {
   const enrollment = tracks.mic.subarray(sample.start * stride, sample.end * stride)
   const fixture: LabFixture = { tracks: sliced, mixed, events, enrollment }
   return { fixture, reference, offset, duration: until - offset, cached: !!saved, cache }
+}
+
+function stripWavHeaderIfPresent(raw: Buffer): Buffer {
+  if (raw.length > 44 && raw.toString('ascii', 0, 4) === 'RIFF') {
+    const dataOffset = raw.indexOf('data')
+    if (dataOffset >= 0 && dataOffset + 8 <= raw.length) {
+      return raw.subarray(dataOffset + 8)
+    }
+    return raw.subarray(44)
+  }
+  return raw
+}
+
+export function defaultBailianManifest(): LabScenarioManifest {
+  const names = sceneNames()
+  return {
+    scenarios: names.map((name, index) => ({
+      id: `bailian-${index}`,
+      name,
+      kind: 'bailian' as const,
+      scene: index
+    }))
+  }
+}
+
+export function loadScenarioEntry(entry: LabScenarioEntry, capture: CaptureMode) {
+  if (entry.kind === 'bailian') {
+    return loadScene(entry.scene, capture)
+  }
+  const mixed = stripWavHeaderIfPresent(readFileSync(entry.audioMixPath))
+  const system = entry.audioSystemPath
+    ? stripWavHeaderIfPresent(readFileSync(entry.audioSystemPath))
+    : mixed
+  const mic = entry.audioMicPath
+    ? stripWavHeaderIfPresent(readFileSync(entry.audioMicPath))
+    : mixed
+  const enrollment = entry.enrollmentPath
+    ? stripWavHeaderIfPresent(readFileSync(entry.enrollmentPath))
+    : mic.subarray(0, Math.min(mic.length, 8_000 * stride))
+  const reference: LabEvent[] = entry.reference.map((row) => ({
+    kind: 'reference',
+    start: row.start,
+    end: row.end,
+    speaker: row.speaker,
+    text: row.text
+  }))
+  const duration = Math.floor(mixed.length / stride)
+  const cached = Boolean(entry.asrCachePath && existsSync(entry.asrCachePath))
+  const events: TimedTranscript[] = cached
+    ? (JSON.parse(readFileSync(entry.asrCachePath!, 'utf8')) as TimedTranscript[])
+    : scripted(reference, capture, 0)
+  const fixture: LabFixture = {
+    tracks: { system, mic },
+    mixed,
+    enrollment,
+    events
+  }
+  return {
+    fixture,
+    reference,
+    offset: 0,
+    duration,
+    cached,
+    cache: entry.asrCachePath ?? cachePath(capture, mixed, { system, mic })
+  }
 }

@@ -10,7 +10,7 @@ import type {
   QaTriggerType,
   ReasoningEffort
 } from '@shared/domain'
-import type { LlmChatMessage } from './ports'
+import type { LlmChatMessage, LlmUsage } from './ports'
 
 export interface LlmRequestLogParams {
   logDir: string
@@ -168,19 +168,33 @@ function formatTimingLine(timing: LlmResponseTiming): string {
   return `- timing: ttft=${ttftLabel}, reasoning=${reasoningMsLabel}${charsSuffix}, total=${totalLabel}`
 }
 
+function formatUsageLine(usage: LlmUsage): string {
+  const hitRate =
+    usage.promptTokens > 0
+      ? `${((usage.cachedPromptTokens / usage.promptTokens) * 100).toFixed(1)}%`
+      : 'n/a'
+  return `- usage: prompt=${usage.promptTokens}, cached=${usage.cachedPromptTokens} (hit=${hitRate}), completion=${usage.completionTokens}, total=${usage.totalTokens}`
+}
+
 export function appendLlmResponseLog(
   filePath: string | null,
   result:
-    | { status: 'done'; rawAnswer: string; timing?: LlmResponseTiming }
-    | { status: 'skipped'; timing?: LlmResponseTiming }
-    | { status: 'aborted'; reason?: string; timing?: LlmResponseTiming }
-    | { status: 'error'; message: string; timing?: LlmResponseTiming }
+    | { status: 'done'; rawAnswer: string; timing?: LlmResponseTiming; usage?: LlmUsage }
+    | { status: 'skipped'; timing?: LlmResponseTiming; usage?: LlmUsage }
+    | { status: 'aborted'; reason?: string; timing?: LlmResponseTiming; usage?: LlmUsage }
+    | { status: 'error'; message: string; timing?: LlmResponseTiming; usage?: LlmUsage }
 ): void {
   if (!filePath) return
   try {
     const lines = ['---', '', `## Response (${result.status})`, '']
     if (result.timing) {
-      lines.push(formatTimingLine(result.timing), '')
+      lines.push(formatTimingLine(result.timing))
+    }
+    if (result.usage) {
+      lines.push(formatUsageLine(result.usage))
+    }
+    if (result.timing || result.usage) {
+      lines.push('')
     }
     if (result.status === 'done') {
       lines.push(result.rawAnswer)

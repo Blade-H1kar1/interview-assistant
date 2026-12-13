@@ -11,7 +11,8 @@ import type {
   LlmClientPort,
   LlmCompleteRequest,
   LlmResolvedConfig,
-  LlmStreamRequest
+  LlmStreamRequest,
+  LlmUsage
 } from '../core/ports'
 
 const DASHSCOPE_LOW_THINKING_BUDGET = 256
@@ -36,6 +37,40 @@ const OPENAI_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> 
 
 const REASONING_UNSUPPORTED_PATTERN =
   /reasoning_effort|thinking|unknown parameter|unrecognized|unsupported/i
+const STREAM_OPTIONS_UNSUPPORTED_PATTERN =
+  /stream_options|include_usage|unknown parameter|unrecognized|unsupported/i
+
+export function extractLlmUsage(rawUsage: unknown): LlmUsage | null {
+  if (!rawUsage || typeof rawUsage !== 'object') return null
+  const u = rawUsage as {
+    prompt_tokens?: unknown
+    completion_tokens?: unknown
+    total_tokens?: unknown
+    prompt_cache_hit_tokens?: unknown
+    prompt_tokens_details?: { cached_tokens?: unknown }
+  }
+  const promptTokens = typeof u.prompt_tokens === 'number' && u.prompt_tokens >= 0 ? u.prompt_tokens : 0
+  const completionTokens =
+    typeof u.completion_tokens === 'number' && u.completion_tokens >= 0 ? u.completion_tokens : 0
+  const totalTokens =
+    typeof u.total_tokens === 'number' && u.total_tokens > 0
+      ? u.total_tokens
+      : promptTokens + completionTokens
+  if (totalTokens <= 0 && promptTokens <= 0) return null
+  const cachedFromDetails = u.prompt_tokens_details?.cached_tokens
+  const cachedPromptTokens =
+    typeof cachedFromDetails === 'number' && cachedFromDetails >= 0
+      ? cachedFromDetails
+      : typeof u.prompt_cache_hit_tokens === 'number' && u.prompt_cache_hit_tokens >= 0
+        ? u.prompt_cache_hit_tokens
+        : 0
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cachedPromptTokens: Math.min(cachedPromptTokens, promptTokens || cachedPromptTokens)
+  }
+}
 
 function isDashScopeTarget(baseUrl?: string, model?: string): boolean {
   const lowerBaseUrl = (baseUrl ?? '').toLowerCase()
@@ -177,13 +212,15 @@ export class OpenAiLlmClient implements LlmClientPort {
     request: LlmStreamRequest,
     reasoningParams: Record<string, unknown>,
     onDelta: (chunk: string) => void,
-    onOutputEmitted: () => void
+    onOutputEmitted: () => void,
+    includeUsage = true
   ): Promise<string> {
     const stream = await client.chat.completions.create(
       {
         model: request.model,
         messages: toOpenAiMessages(request.messages),
         stream: true,
+        ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
         ...reasoningParams
       } as ChatCompletionCreateParamsStreaming,
       { signal: request.signal }
@@ -191,6 +228,10 @@ export class OpenAiLlmClient implements LlmClientPort {
 
     let fullText = ''
     for await (const chunk of stream) {
+      const usage = extractLlmUsage(chunk.usage)
+      if (usage) {
+        request.onUsage?.(usage)
+      }
       const deltaObj = chunk.choices[0]?.delta as
         | { content?: string | null; reasoning_content?: string | null; reasoning?: string | null }
         | undefined
@@ -208,6 +249,18 @@ export class OpenAiLlmClient implements LlmClientPort {
     return fullText
   }
 
+  private resolveUnsupportedRetry(
+    err: unknown,
+    emittedOutput: boolean,
+    hasReasoningEffort: boolean
+  ): { dropReasoning: boolean; dropStreamOptions: boolean } | null {
+    if (emittedOutput || !(err instanceof OpenAI.APIError)) return null
+    if (err.status !== 400 && err.status !== 422) return null
+    const dropReasoning = hasReasoningEffort && isReasoningParamUnsupportedError(err)
+    const dropStreamOptions = STREAM_OPTIONS_UNSUPPORTED_PATTERN.test(err.message)
+    return dropReasoning || dropStreamOptions ? { dropReasoning, dropStreamOptions } : null
+  }
+
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
     const client = this.getClient(request)
     const hasImage = requestContainsImage(request.messages)
@@ -217,26 +270,29 @@ export class OpenAiLlmClient implements LlmClientPort {
       request.model
     )
     let emittedOutput = false
+    const markEmitted = (): void => {
+      emittedOutput = true
+    }
 
     try {
-      return await this.runStreamAttempt(client, request, reasoningParams, onDelta, () => {
-        emittedOutput = true
-      })
+      return await this.runStreamAttempt(client, request, reasoningParams, onDelta, markEmitted)
     } catch (err) {
-      if (
-        request.reasoningEffort !== undefined &&
-        !emittedOutput &&
-        isReasoningParamUnsupportedError(err)
-      ) {
-        try {
-          return await this.runStreamAttempt(client, request, {}, onDelta, () => {
-            emittedOutput = true
-          })
-        } catch (retryErr) {
-          throw new Error(formatLlmError(retryErr, hasImage))
-        }
+      const retry = this.resolveUnsupportedRetry(err, emittedOutput, request.reasoningEffort !== undefined)
+      if (!retry) {
+        throw new Error(formatLlmError(err, hasImage))
       }
-      throw new Error(formatLlmError(err, hasImage))
+      try {
+        return await this.runStreamAttempt(
+          client,
+          request,
+          retry.dropReasoning ? {} : reasoningParams,
+          onDelta,
+          markEmitted,
+          !retry.dropStreamOptions
+        )
+      } catch (retryErr) {
+        throw new Error(formatLlmError(retryErr, hasImage))
+      }
     }
   }
 
@@ -256,6 +312,10 @@ export class OpenAiLlmClient implements LlmClientPort {
       } as ChatCompletionCreateParamsNonStreaming,
       { signal: request.signal }
     )
+    const usage = extractLlmUsage(response.usage)
+    if (usage) {
+      request.onUsage?.(usage)
+    }
     return response.choices[0]?.message?.content?.trim() ?? ''
   }
 

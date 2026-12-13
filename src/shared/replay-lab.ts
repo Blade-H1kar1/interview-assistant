@@ -92,6 +92,12 @@ export interface LabReport {
     e2eFirstMs?: number
     qaCounts?: LabQaCounts
     tokens: number
+    promptTokens?: number
+    cachedPromptTokens?: number
+    completionTokens?: number
+    cacheHitRate?: number
+    estimatedCostCny?: number
+    estimatedHourlyCostCny?: number
     unknownUsage: number
     estimatedTokens?: number
     batchRemaining?: number

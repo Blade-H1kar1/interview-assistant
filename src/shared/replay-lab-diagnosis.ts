@@ -10,8 +10,12 @@ function fmtTime(ms: number): string {
   return `${formatTimestampMs(safe)}.${String(safe % 1000).padStart(3, '0')}`
 }
 
-function fmtPct(value?: number): string {
+export function formatPct(value?: number): string {
   return value == null ? 'N/A' : `${(value * 100).toFixed(1)}%`
+}
+
+export function formatHourlyCost(hourlyCostCny?: number): string {
+  return hourlyCostCny == null ? 'N/A' : `¥${hourlyCostCny.toFixed(2)}/h`
 }
 
 function latency(values: number[]) {
@@ -84,6 +88,12 @@ function nearbyEvents(events: LabEvent[], start: number, end: number, kinds: Lab
 
 export function usageSummary(m: LabReport['metrics']): string {
   const parts = [`已确认 ${m.tokens.toLocaleString()} Token`]
+  if (m.cacheHitRate != null) {
+    parts.push(`前缀缓存命中 ${formatPct(m.cacheHitRate)}`)
+  }
+  if (m.estimatedHourlyCostCny != null) {
+    parts.push(`估算 ${formatHourlyCost(m.estimatedHourlyCostCny)}`)
+  }
   if (m.unknownUsage) {
     const estimate = m.estimatedTokens == null ? '用量未知' : `估算 ${m.estimatedTokens.toLocaleString()} Token`
     parts.push(`另有 ${m.unknownUsage} 次请求${estimate}`)
@@ -112,12 +122,14 @@ export function formatAiDiagnosis(report: LabReport, sceneName: string): string 
     `## 2. 核心指标`,
     `| 指标 | 数值 |`,
     `| --- | --- |`,
-    `| 转写准确率 | ${fmtPct(m.accuracy)}${m.rawAccuracy != null && c.polish !== 'off' ? ` (精修前 ${fmtPct(m.rawAccuracy)})` : ''} |`,
-    `| 说话人准确率 | ${fmtPct(m.speakerAccuracy)} |`,
-    `| 估算误触发率 | ${fmtPct(m.falseRate)} |`,
-    `| 估算漏触发率 | ${fmtPct(m.missedRate)} |`,
+    `| 转写准确率 | ${formatPct(m.accuracy)}${m.rawAccuracy != null && c.polish !== 'off' ? ` (精修前 ${formatPct(m.rawAccuracy)})` : ''} |`,
+    `| 说话人准确率 | ${formatPct(m.speakerAccuracy)} |`,
+    `| 估算误触发率 | ${formatPct(m.falseRate)} |`,
+    `| 估算漏触发率 | ${formatPct(m.missedRate)} |`,
     `| 问答终态分布 | ${m.qaCounts ? `done=${m.qaCounts.done}, skipped=${m.qaCounts.skipped}, aborted=${m.qaCounts.aborted}, error=${m.qaCounts.error}` : 'N/A'} |`,
     `| Token 用量 | ${c.mode === 'ai' ? usageSummary(m) : 'N/A'} |`,
+    `| 前缀缓存命中率 | ${c.mode === 'ai' ? formatPct(m.cacheHitRate) : 'N/A'} |`,
+    `| 估算小时成本 | ${c.mode === 'ai' ? formatHourlyCost(m.estimatedHourlyCostCny) : 'N/A'} |`,
     ``,
     `| 延迟 | 中位数 | P95 | 最大值 |`,
     `| --- | --- | --- | --- |`,
