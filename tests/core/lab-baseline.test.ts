@@ -30,6 +30,10 @@ it.runIf(!!label).each(['dual', 'mic'] as const)('全场缓存回放 %s', async 
   expect(report.position).toBe(duration)
   expect(report.events.some(e => e.kind === 'qa' && e.waitMs != null)).toBe(true)
   if (voiceprintMatcher) expect(report.events.some(e => e.kind === 'transcript' && e.similarity != null)).toBe(true)
+  const questions = report.events.filter(e => e.kind === 'qa')
+  expect(questions[0].text).toContain('先说说你最近负责的项目')
+  expect(questions[0].prompt).not.toContain('静默停顿门控')
+  expect(questions.some(e => e.prompt?.includes('【结合项目】'))).toBe(false)
   const { diagnosis, ...metrics } = evaluate(report.events, true)
   report.status = 'done'
   report.diagnosis = diagnosis

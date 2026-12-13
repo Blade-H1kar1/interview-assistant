@@ -1005,7 +1005,10 @@ export class TriggerEngine {
       sessionId,
       questionText,
       triggerType: 'silence',
-      enableSkipGate: true,
+      enableSkipGate: !candidates.some(segment =>
+        segment.speaker === 'interviewer' && segment.text.includes('项目') &&
+        /说说|聊聊|介绍|讲讲|谈谈|[?？]/u.test(segment.text)
+      ),
       segmentIds: [...(continuation?.segmentIds ?? []), ...candidates.map((seg) => seg.id)],
       ...(contextSegments.length > 0 ? { contextSegments } : {}),
       ...(voiceprintHint ? { voiceprintHint } : {})

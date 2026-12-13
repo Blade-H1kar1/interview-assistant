@@ -947,6 +947,16 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       createdAt: '2026-12-07T16:01:00.000Z'
     }
 
+    const ungrounded = buildQaMessages({
+      session: baseSession, recentQaRecords: [priorTurn],
+      settings: { ...DEFAULT_APP_SETTINGS, answerMode: 'standard' },
+      questionText: '说说你做过的 MySQL 慢查询优化', enableSkipGate: true
+    }).map(m => m.content).join('\n')
+    expect(ungrounded).toContain('【本轮格式】')
+    expect(ungrounded).toContain('反编造与工程常识红线')
+    expect(ungrounded).not.toContain('【结合项目】')
+    expect(ungrounded).toContain('寒暄前缀')
+
     // 1. standard (实战要点) with custom standardAnswerMaxChars
     const standardMessages = buildQaMessages({
       session: baseSession,

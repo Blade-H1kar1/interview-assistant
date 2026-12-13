@@ -28,9 +28,9 @@ interface AnswerModeSpec {
   readonly label: string
   readonly usesTwoSections: boolean
   readonly resolveTargetChars: (settings: AppSettings) => number
-  readonly formatInstruction: (targetChars: number) => readonly string[]
+  readonly formatInstruction: (targetChars: number, hasMaterials: boolean) => readonly string[]
   readonly example: readonly string[]
-  readonly perTurnDirective: (targetChars: number) => string
+  readonly perTurnDirective: (targetChars: number, hasMaterials: boolean) => string
 }
 
 function clampTargetChars(
@@ -77,12 +77,12 @@ const ANSWER_MODE_SPECS: Record<AnswerMode, AnswerModeSpec> = {
         MAX_STANDARD_ANSWER_CHARS,
         DEFAULT_STANDARD_ANSWER_CHARS
       ),
-    formatInstruction: (targetChars) => [
+    formatInstruction: (targetChars, hasMaterials) => [
       '为保证首字零延迟，不要输出任何标题前缀，严格按以下两段结构直接输出：',
       '第一行直接给出一行核心要点逻辑链抓手：`要点A → 要点B → 要点C`，让求职者半秒抓住整题主干。',
       '第二行单独输出分隔符 `---`。',
       `分隔符下方按 \`1.\`、\`2.\`、\`3.\` 编号输出 2–4 条高密度要点（总字数目标约 ${targetChars} 字，允许 ±30 字），用精炼大白话讲清原理、关键对比或工程实践，并将**核心关键词/技术术语加粗**方便半秒扫读；涉及代码或对比时可按需使用代码块或表格。`,
-      '当问题与求职者简历或知识库中的真实项目强相关时，将真实项目实践单列为高光要点并以 `**【结合项目】**` 开头，直接带出资料中的真实做法与具体量化指标。'
+      ...(hasMaterials ? ['当问题与求职者简历或知识库中的真实项目强相关时，将真实项目实践单列为高光要点并以 `**【结合项目】**` 开头，直接带出资料中的真实做法与具体量化指标。'] : [])
     ],
     example: [
       'Hash 无范围查 → 红黑树太高磁盘 IO 多 → B+ 树矮胖 + 叶子链表扫范围快',
@@ -91,8 +91,8 @@ const ANSWER_MODE_SPECS: Record<AnswerMode, AnswerModeSpec> = {
       '2. **红黑树**是二叉树，千万级数据下树高二十多层，查一次要几十次**磁盘 IO**，延迟扛不住。',
       '3. **B+ 树**非叶子节点只存索引不存数据，单页能存上千个指针，树特别“矮胖”，千万级数据只需 **3–4 层**（最多三四次 IO）；所有数据落在叶子节点并连成**双向链表**，范围查询和排序顺着链表扫就行。'
     ],
-    perTurnDirective: (targetChars) =>
-      `实战要点（必须完整输出：首行核心要点逻辑链抓手 + 换行 --- + 2–4 条加粗关键词编号要点 + 强匹配项目用 **【结合项目】** 提炼，目标约 ${targetChars} 字（允许 ±30 字），严禁只输出首行抓手）`
+    perTurnDirective: (targetChars, hasMaterials) =>
+      `实战要点（必须完整输出：首行核心要点逻辑链抓手 + 换行 --- + 2–4 条加粗关键词编号要点${hasMaterials ? ' + 强匹配项目用 **【结合项目】** 提炼' : ''}，目标约 ${targetChars} 字（允许 ±30 字），严禁只输出首行抓手）`
   }
 }
 
@@ -164,7 +164,7 @@ function buildJobContextBlock(session: InterviewSession): string {
   return `【当前面试岗位上下文】\n${lines.join('\n')}`
 }
 
-function buildFormatInstruction(settings: AppSettings): string {
+function buildFormatInstruction(settings: AppSettings, hasMaterials: boolean): string {
   const spec = ANSWER_MODE_SPECS[settings.answerMode]
   const targetChars = spec.resolveTargetChars(settings)
   const customOverrideHint =
@@ -174,7 +174,7 @@ function buildFormatInstruction(settings: AppSettings): string {
 
   const lines = [
     `【输出模式：${spec.label}】${customOverrideHint}`,
-    ...spec.formatInstruction(targetChars)
+    ...spec.formatInstruction(targetChars, hasMaterials)
   ]
   if (settings.answerStyle === 'default') {
     lines.push(
@@ -211,10 +211,10 @@ function buildStyleInstruction(settings: AppSettings): string {
   ].join('\n')
 }
 
-function buildPerTurnDirective(settings: AppSettings, shouldReinforce: boolean): string {
+function buildPerTurnDirective(settings: AppSettings, hasMaterials: boolean, shouldReinforce: boolean): string {
   if (!shouldReinforce) return ''
   const spec = ANSWER_MODE_SPECS[settings.answerMode]
-  return `【本轮格式】${spec.perTurnDirective(spec.resolveTargetChars(settings))}`
+  return `【本轮格式】${spec.perTurnDirective(spec.resolveTargetChars(settings), hasMaterials)}`
 }
 
 function buildScreenshotDirective(hasImage: boolean): string {
@@ -233,6 +233,7 @@ export function buildSkipGateInstruction(): string {
     '【静默停顿门控】',
     `当前内容来自停顿自动触发。请先判断其是否需要作答：`,
     `- 必须跳过（严格只输出单个字符 ${SKIP_GATE_TOKEN}，无任何解释或标点）：纯寒暄、设备/网络确认、无实质问题的过渡语，以及求职者（「我」）本人的陈述或自问自答。`,
+    '同一段话中，寒暄前缀后有实质提问或开放式项目引导时必须作答，禁止输出跳过标记。例如“你好，先说说你最近负责的项目吧”。',
     `- 必须作答（直接按上述格式输出，不加任何标记前缀）：面试官提出的技术/业务提问、追问、开放式项目引导（如“聊聊你的第一个项目”）以及反问邀请（如“你对我们有什么想问的吗”）。`
   ].join('\n')
 }
@@ -385,6 +386,7 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
   } = params
 
   const hasResume = Boolean(resume && resume.content.trim())
+  const hasMaterials = hasResume || session.mountedKbIds.length > 0 || directKnowledgeBlocks.length > 0 || retrievedKnowledgeBlocks.length > 0
   const resumeBlock =
     hasResume && resume
       ? `【求职者个人简历：${resume.title}】\n请结合以下个人经历自然作答，优先引用真实项目细节与量化成果：\n${resume.content.trim()}`
@@ -403,10 +405,10 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     buildJobContextBlock(session),
     resumeBlock,
     directKnowledgeBlock,
-    buildResumePracticeHint(hasResume || directKnowledgeBlocks.length > 0),
+    buildResumePracticeHint(hasMaterials),
     buildQuestionAdaptationRules(),
     // Keep output format & oral style rules at the tail of system prompt so long docs never dilute them
-    buildFormatInstruction(settings),
+    buildFormatInstruction(settings, hasMaterials),
     buildStyleInstruction(settings)
   ].filter(Boolean)
 
@@ -448,7 +450,7 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     questionBlock,
     hasImage
       ? buildScreenshotDirective(true)
-      : buildPerTurnDirective(settings, historySlice.length > 0 || directKnowledgeBlocks.length > 0),
+      : buildPerTurnDirective(settings, hasMaterials, historySlice.length > 0 || directKnowledgeBlocks.length > 0),
     resolvedGatingBlock,
     voiceprintHint?.trim() || ''
   ].filter(Boolean)
