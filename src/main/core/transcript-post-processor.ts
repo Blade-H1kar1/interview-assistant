@@ -237,7 +237,6 @@ export class TranscriptPostProcessor {
   private readonly sessionQueues = new Map<string, Promise<void>>()
   private readonly sessionControllers = new Map<string, Set<AbortController>>()
   private readonly pendingSpeakerIds = new Set<string>()
-  private readonly speakerWaiters = new Map<string, Set<() => void>>()
   private readonly manualOverrideIds = new Set<string>()
 
   constructor(deps: TranscriptPostProcessorDeps) {
@@ -247,7 +246,7 @@ export class TranscriptPostProcessor {
 
   markManualSpeakerOverride(segmentId: string): void {
     if (this.pendingSpeakerIds.has(segmentId)) this.manualOverrideIds.add(segmentId)
-    this.resolveSpeakerPending(segmentId)
+    this.pendingSpeakerIds.delete(segmentId)
   }
 
   enqueue(task: PostProcessTask): boolean {
@@ -283,7 +282,7 @@ export class TranscriptPostProcessor {
         controllers.delete(controller)
         this.manualOverrideIds.delete(task.segment.id)
         if (task.needsSpeaker) {
-          this.resolveSpeakerPending(task.segment.id)
+          this.pendingSpeakerIds.delete(task.segment.id)
         }
         if (this.sessionQueues.get(task.sessionId) === next) {
           this.sessionQueues.delete(task.sessionId)
@@ -293,58 +292,6 @@ export class TranscriptPostProcessor {
 
     this.sessionQueues.set(task.sessionId, next)
     return true
-  }
-
-  hasPendingSpeakerAttribution(segmentIds: string[]): boolean {
-    return segmentIds.some((id) => this.pendingSpeakerIds.has(id))
-  }
-
-  async waitForSpeakerResolution(segmentIds: string[], maxWaitMs = 5_000): Promise<void> {
-    const pending = segmentIds.filter((id) => this.pendingSpeakerIds.has(id))
-    if (pending.length === 0) return
-
-    await new Promise<void>((resolve) => {
-      let settled = false
-      const remaining = new Set(pending)
-
-      const finish = (): void => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        for (const id of pending) {
-          const set = this.speakerWaiters.get(id)
-          if (set) {
-            set.delete(onSegmentDone)
-            if (set.size === 0) {
-              this.speakerWaiters.delete(id)
-            }
-          }
-        }
-        resolve()
-      }
-
-      const onSegmentDone = (): void => {
-        for (const id of Array.from(remaining)) {
-          if (!this.pendingSpeakerIds.has(id)) {
-            remaining.delete(id)
-          }
-        }
-        if (remaining.size === 0) {
-          finish()
-        }
-      }
-
-      for (const id of pending) {
-        let set = this.speakerWaiters.get(id)
-        if (!set) {
-          set = new Set()
-          this.speakerWaiters.set(id, set)
-        }
-        set.add(onSegmentDone)
-      }
-
-      const timer = setTimeout(finish, maxWaitMs)
-    })
   }
 
   cancelSession(sessionId: string): void {
@@ -366,20 +313,7 @@ export class TranscriptPostProcessor {
     }
     this.sessionControllers.clear()
     this.sessionQueues.clear()
-    for (const id of Array.from(this.pendingSpeakerIds)) {
-      this.resolveSpeakerPending(id)
-    }
-  }
-
-  private resolveSpeakerPending(segmentId: string): void {
-    this.pendingSpeakerIds.delete(segmentId)
-    const waiters = this.speakerWaiters.get(segmentId)
-    if (waiters) {
-      this.speakerWaiters.delete(segmentId)
-      for (const notify of waiters) {
-        notify()
-      }
-    }
+    this.pendingSpeakerIds.clear()
   }
 
   private async runTask(

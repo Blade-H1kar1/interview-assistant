@@ -754,14 +754,39 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
       ].join('\n')
 
       const parsedTags = parseChunkEnrichmentResponse(noisyCliResponse)
-      const updated = updateKnowledgeChunksSearchTags(db, 'doc-1', [
+      let reads = 0
+      const countedDb = {
+        exec: db.exec.bind(db),
+        close: db.close.bind(db),
+        prepare(sql: string) {
+          const statement = db.prepare(sql)
+          return {
+            run: statement.run.bind(statement),
+            get(...args: unknown[]) { reads++; return statement.get(...args) },
+            all(...args: unknown[]) { reads++; return statement.all(...args) }
+          }
+        }
+      }
+      const query = () => {
+        reads = 0
+        return retrieveKnowledgeContext(countedDb, ['kb-1'], 'MySQL 太慢怎么解决？')
+      }
+      const cold = query()
+      expect(reads).toBeLessThanOrEqual(4)
+      expect(query()).toEqual(cold)
+      expect(reads).toBe(2)
+      db.prepare('UPDATE knowledge_bases SET updated_at = ? WHERE id = ?').run('2026-12-08', 'kb-1')
+      expect(query()).toEqual(cold)
+      expect(reads).toBe(4)
+      const updated = updateKnowledgeChunksSearchTags(countedDb, 'doc-1', [
         { chunkId: chunk20.id, tags: parsedTags.get(chunk20.chunkIndex) ?? [] },
         { chunkId: chunk75.id, tags: parsedTags.get(chunk75.chunkIndex) ?? [] }
       ])
       expect(updated).toBe(2)
 
       // 1. Colloquial slow-MySQL query must retrieve #20 and #75 ahead of #12 via enriched search_tags
-      const slowMysqlResult = retrieveKnowledgeContext(db, ['kb-1'], 'MySQL 太慢怎么解决？')
+      const slowMysqlResult = query()
+      expect(reads).toBe(4)
       expect(slowMysqlResult.retrievedBlocks.length).toBeGreaterThanOrEqual(2)
       expect(
         slowMysqlResult.retrievedBlocks.some((b) => b.includes('## 二、MySQL 与 SQL 调优（11题）'))

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TranscriptStreamEvent } from '@shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { adjustTranscriptTime } from '../../src/main/core/asr-session-manager'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeVoiceprintMatcher } from '../fakes/fake-voiceprint-matcher'
@@ -35,6 +36,24 @@ async function setup(provider: 'tencent' | 'dashscope', captureMode: 'dual' | 'm
 }
 
 describe('语音识别断线恢复', () => {
+  it('扣除多段保活，句和每个词分别按各自起止时间修正', () => {
+    const event = {
+      text: '如何重连', isFinal: true, startMs: 20, endMs: 820,
+      words: [
+        { text: '如何', startMs: 20, endMs: 180 },
+        { text: '重连', startMs: 460, endMs: 820 }
+      ]
+    }
+    expect(adjustTranscriptTime(event, [{ start: 100, duration: 160 }, { start: 500, duration: 160 }]))
+      .toEqual({
+        ...event, endMs: 500,
+        words: [
+          { text: '如何', startMs: 20, endMs: 100 },
+          { text: '重连', startMs: 300, endMs: 500 }
+        ]
+      })
+  })
+
   it('recognizes a repeated question at the same local offset after reconnect', async () => {
     const { core, session, asrProvider, advance } = await setup('tencent', 'dual')
     const event = { startMs: 0, endMs: 800, text: '为什么？', isFinal: true }
@@ -63,6 +82,45 @@ describe('语音识别断线恢复', () => {
     await advance(2500)
     expect(system.receivedChunks).toHaveLength(1)
     expect(asrProvider.getActiveStream('system')!.receivedChunks).toHaveLength(0)
+  })
+
+  it('补发中溢出时暂停声纹切片，下一次建连使用新基线', async () => {
+    const { core, asrProvider, advance, session } = await setup('tencent', 'mic')
+    core.enrollVoiceprint(Buffer.alloc(4000 * 32, 8))
+    asrProvider.simulateUnexpectedClose('mic')
+    core.pushAudioPcm('mic', Buffer.alloc(2000 * 32, 250))
+    await advance(1000)
+    const previous = asrProvider.getActiveStream('mic')!
+    core.pushAudioPcm('mic', Buffer.alloc(100 * 32, 250))
+    const event = { text: '我的项目经历', startMs: 0, endMs: 1200, isFinal: true }
+    previous.callbacks.onTranscript(event)
+    await advance(1000)
+    expect(previous.stopped).toBe(true)
+    core.pushAudioPcm('mic', Buffer.alloc(1200 * 32, 8))
+    asrProvider.emitTranscript('mic', event)
+    expect(core.getSessionDetail(session.id)!.transcriptSegments.map(s => s.speaker))
+      .toEqual(['unknown', 'me'])
+  })
+
+  it('双路补发溢出期间保留同文定稿，重连后恢复回声回撤', async () => {
+    const { core, asrProvider, advance, session } = await setup('tencent', 'dual')
+    const channels = ['mic', 'system'] as const
+    for (const channel of channels) {
+      asrProvider.simulateUnexpectedClose(channel)
+      core.pushAudioPcm(channel, Buffer.alloc(2000 * 32))
+    }
+    await advance(1000)
+    const event = { text: '介绍一下项目经历', startMs: 0, endMs: 800, isFinal: true }
+    for (const channel of channels) {
+      const previous = asrProvider.getActiveStream(channel)!
+      core.pushAudioPcm(channel, Buffer.alloc(100 * 32))
+      previous.callbacks.onTranscript(event)
+    }
+    const speakers = () => core.getSessionDetail(session.id)!.transcriptSegments.map(s => s.speaker)
+    expect(speakers()).toEqual(['me', 'interviewer'])
+    await advance(1000)
+    for (const channel of channels) asrProvider.emitTranscript(channel, event)
+    expect(speakers()).toEqual(['me', 'interviewer', 'interviewer'])
   })
 
   it('discards stale audio when the first reconnect fails and resumes live', async () => {

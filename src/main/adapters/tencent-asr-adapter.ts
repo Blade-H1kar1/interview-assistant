@@ -10,7 +10,8 @@ import type {
   AsrResolvedConfig,
   AsrStreamCallbacks,
   AsrStreamSession,
-  AsrTranscriptCallbackEvent
+  AsrTranscriptCallbackEvent,
+  AsrWordTiming
 } from '../core/ports'
 
 const DEFAULT_TENCENT_WS_BASE = 'wss://asr.cloud.tencent.com/asr/v2'
@@ -74,7 +75,8 @@ export function buildTencentAsrUrl(params: TencentUrlParams): string {
     timestamp: String(timestamp),
     vad_silence_time: String(DEFAULT_TENCENT_VAD_SILENCE_TIME_MS),
     voice_format: '1',
-    voice_id: voiceId
+    voice_id: voiceId,
+    word_info: '1'
   }
   if (hotwordList) {
     queryPairs.hotword_list = hotwordList
@@ -105,6 +107,7 @@ interface RawTencentPayload {
     start_time?: number
     end_time?: number
     voice_text_str?: string
+    word_list?: { word: string; start_time: number; end_time: number }[]
   }
 }
 
@@ -130,10 +133,19 @@ export function parseTencentAsrMessage(rawData: string): ParsedTencentMessage {
     if (!text && !isFinal) {
       return payload.final === 1 ? { kind: 'final' } : { kind: 'ignore' }
     }
+    const words: AsrWordTiming[] = []
+    const list = payload.result.word_list
+    for (const item of Array.isArray(list) ? list : []) {
+      if (typeof item?.word !== 'string' || !item.word.trim()) continue
+      const { start_time: startMs, end_time: endMs } = item
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs < startMs) continue
+      words.push({ text: item.word, startMs, endMs })
+    }
     return {
       kind: 'transcript',
       event: {
         text,
+        ...(words.length ? { words } : {}),
         startMs: typeof payload.result.start_time === 'number' ? payload.result.start_time : 0,
         endMs: typeof payload.result.end_time === 'number' ? payload.result.end_time : 0,
         isFinal

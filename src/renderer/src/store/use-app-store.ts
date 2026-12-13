@@ -286,6 +286,27 @@ async function runSessionTransition(
   }
 }
 
+// Overlapping detail loads share the event backlog. Only the latest may install its snapshot.
+interface TranscriptHydration {
+  sessionId?: string
+  events: TranscriptStreamEvent[]
+  latestStatus?: AudioCaptureStatus
+}
+
+let hydration: TranscriptHydration | null = null
+
+function beginHydration(sessionId?: string) {
+  const load: TranscriptHydration = { sessionId, events: hydration?.events ?? [], latestStatus: hydration?.latestStatus }
+  hydration = load
+  return load
+}
+
+function finishHydration(load: typeof hydration, replay: AppState['handleTranscriptStreamEvent']) {
+  if (!load || hydration !== load) return
+  hydration = null
+  load.events.forEach(replay)
+}
+
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   busy: false,
@@ -316,11 +337,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   knowledgeDocumentsByKbId: {},
 
   bootstrap: async () => {
+    const load = beginHydration()
+    const previousDesktop = get().desktopWindowState
     try {
       set({ busy: true, error: null })
       const [
         settings,
-        desktopWindowState,
+        initialDesktop,
         llmConfig,
         asrConfig,
         voiceprintProfile,
@@ -344,16 +367,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         window.interviewAssist.listKnowledgeBases()
       ])
 
-      const targetSessionId =
-        desktopWindowState.activeSessionId ?? audioCaptureStatus.sessionId ?? null
-      const activeSessionDetail =
-        targetSessionId && (isFloatingOverlayWindow() || audioCaptureStatus.active)
-          ? await window.interviewAssist.getSessionDetail(targetSessionId)
-          : null
+      if (hydration !== load) return
+      if (get().desktopWindowState === previousDesktop) set({ desktopWindowState: initialDesktop })
+      const targetSession = () => {
+        const status = load.latestStatus ?? audioCaptureStatus
+        const desktopId = get().desktopWindowState.activeSessionId
+        if (isFloatingOverlayWindow()) return desktopId ?? status.sessionId
+        return status.active ? status.sessionId ?? desktopId : null
+      }
+      let activeSessionDetail = null
+      for (let target = targetSession(); target; target = targetSession()) {
+        const detail = await window.interviewAssist.getSessionDetail(target)
+        if (hydration !== load) return
+        if (target !== targetSession()) continue
+        activeSessionDetail = detail
+        break
+      }
 
       set({
         settings,
-        desktopWindowState,
         llmConfig,
         asrConfig,
         voiceprintProfile,
@@ -371,7 +403,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         busy: false
       })
     } catch (err) {
-      set({ error: formatErrorMessage(err), initialized: true, busy: false })
+      if (hydration === load) set({ error: formatErrorMessage(err), initialized: true, busy: false })
+    } finally {
+      finishHydration(load, get().handleTranscriptStreamEvent)
     }
   },
 
@@ -528,12 +562,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (event.type === 'windowState') {
       set({ desktopWindowState: event.state })
       const nextSessionId = event.state.activeSessionId
-      const currentSessionId = get().activeSessionDetail?.session.id ?? null
-      if (isFloatingOverlayWindow() && nextSessionId && nextSessionId !== currentSessionId) {
-        void window.interviewAssist.getSessionDetail(nextSessionId).then((detail) => {
-          set({ activeSessionDetail: detail })
-        })
+      if (!isFloatingOverlayWindow() || !get().initialized) return
+      const currentSessionId = hydration?.sessionId ?? get().activeSessionDetail?.session.id ?? null
+      if (nextSessionId === currentSessionId) return
+      if (!nextSessionId) {
+        set({ activeSessionDetail: null, interimTranscripts: {} })
+        finishHydration(hydration, get().handleTranscriptStreamEvent)
+        return
       }
+      const load = beginHydration(nextSessionId)
+      void window.interviewAssist.getSessionDetail(nextSessionId).then((detail) => {
+        if (hydration === load) set({ activeSessionDetail: detail, interimTranscripts: {} })
+      }).catch((err) => {
+        if (hydration === load) set({ error: formatErrorMessage(err) })
+      }).finally(() => finishHydration(load, get().handleTranscriptStreamEvent))
       return
     }
 
@@ -677,6 +719,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   handleTranscriptStreamEvent: (event) => {
+    if (hydration) {
+      hydration.events.push(event)
+      if (event.type === 'status') hydration.latestStatus = event.status
+      return
+    }
     if (event.type === 'status') {
       set({
         audioCaptureStatus: event.status,
@@ -698,6 +745,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
       return
     }
+
+    if (
+      (event.type === 'interim' || event.type === 'interimCleared' || event.type === 'final') &&
+      event.sessionId !== get().activeSessionDetail?.session.id
+    ) return
 
     if (event.type === 'interim') {
       set((state) => ({
@@ -832,26 +884,32 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openSession: async (id) => {
+    const load = beginHydration(id)
     try {
       set({ busy: true, error: null })
       const [detail, desktopWindowState] = await Promise.all([
         window.interviewAssist.getSessionDetail(id),
         window.interviewAssist.setActiveSession(id)
       ])
+      if (hydration !== load) return
       set({
         activeSessionDetail: detail,
+        interimTranscripts: {},
         desktopWindowState,
         activeNav: 'interviews',
         busy: false
       })
     } catch (err) {
-      set({ error: formatErrorMessage(err), busy: false })
+      if (hydration === load) set({ error: formatErrorMessage(err), busy: false })
+    } finally {
+      finishHydration(load, get().handleTranscriptStreamEvent)
     }
   },
 
   closeSession: () => {
     const wasCapturing = get().audioCaptureStatus.active
-    set({ activeSessionDetail: null })
+    set({ activeSessionDetail: null, interimTranscripts: {}, busy: false })
+    finishHydration(hydration, get().handleTranscriptStreamEvent)
     void window.interviewAssist.setActiveSession(null)
     if (wasCapturing) {
       void get().stopAudioCapture()
@@ -1009,7 +1067,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (pendingQa?.requestId !== event.requestId || pendingQa.sessionId !== event.sessionId) return
+    const matchesStream = streamingQa?.requestId === event.requestId &&
+      streamingQa.sessionId === event.sessionId
+    if (pendingQa?.requestId !== event.requestId || pendingQa.sessionId !== event.sessionId) {
+      if (matchesStream && (event.type === 'aborted' || event.type === 'error')) {
+        set({ streamingQa: { ...streamingQa, interrupted: true } })
+      }
+      return
+    }
     if (event.type === 'delta') {
       if (pendingQa.type !== 'start' || !hasAnswer(event)) return
       set({
@@ -1044,7 +1109,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set({
       pendingQa: null,
-      streamingQa: streamingQa?.requestId === event.requestId
+      streamingQa: matchesStream
         ? { ...streamingQa, interrupted: true }
         : streamingQa,
       ...(event.type === 'error' ? { error: event.message } : {})

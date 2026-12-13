@@ -20,6 +20,7 @@ const IDF_MIN_WEIGHT = 0.25
 const IDF_MAX_WEIGHT = 2.0
 const DISTINCTIVE_TOKEN_MIN_IDF = 1.0
 const OVERFLOW_PINNED_BOOST = 2.0
+const MAX_CACHED_FREQUENCIES = 4096
 const MAX_PRIMARY_QUERY_TOKENS = 24
 const MAX_CONTEXT_QUERY_TOKENS = 16
 const SHORT_FOLLOWUP_MAX_TOKENS = 2
@@ -372,12 +373,23 @@ export function splitDocumentIntoChunks(content: string): string[] {
   return chunks
 }
 
+interface FrequencyCache {
+  scope: string
+  totalChunks: number
+  frequencies: Map<string, number>
+}
+
+// One cache generation per connection. Every index mutation expires the generation.
+const frequencyCache = new WeakMap<SqliteDb, FrequencyCache>()
+
 export function deleteDocumentChunks(db: SqliteDb, docId: string): void {
+  frequencyCache.delete(db)
   db.prepare('DELETE FROM knowledge_chunks_fts WHERE doc_id = ?').run(docId)
   db.prepare('DELETE FROM knowledge_chunks WHERE doc_id = ?').run(docId)
 }
 
 export function deleteKnowledgeBaseChunks(db: SqliteDb, kbId: string): void {
+  frequencyCache.delete(db)
   db.prepare('DELETE FROM knowledge_chunks_fts WHERE kb_id = ?').run(kbId)
   db.prepare('DELETE FROM knowledge_chunks WHERE kb_id = ?').run(kbId)
 }
@@ -474,6 +486,7 @@ export function updateKnowledgeChunksSearchTags(
      VALUES (?, ?, ?, ?)`
   )
 
+  frequencyCache.delete(db)
   let updatedCount = 0
   for (const update of updates) {
     const chunkRow = selectChunk.get(update.chunkId, docId) as
@@ -652,6 +665,7 @@ export interface RetrievedKnowledgeContext {
 }
 
 interface MountedDocRow {
+  kb_version: string
   doc_id: string
   kb_id: string
   kb_name: string
@@ -695,11 +709,12 @@ function isDistinctiveToken(token: string, idfWeight: number): boolean {
 
 function computeTokenIdfProfile(params: {
   db: SqliteDb
-  kbIds: string[]
+  kbVersions: Map<string, string>
   excludedDocIds: string[]
   tokens: string[]
 }): TokenIdfProfile {
-  const { db, kbIds, excludedDocIds, tokens } = params
+  const { db, kbVersions, excludedDocIds, tokens } = params
+  const kbIds = [...kbVersions.keys()].sort()
   const uniqueTokens = Array.from(new Set(tokens.filter(Boolean)))
   const weights = new Map<string, number>()
   if (uniqueTokens.length === 0 || kbIds.length === 0) {
@@ -712,40 +727,35 @@ function computeTokenIdfProfile(params: {
       ? `AND doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
       : ''
 
-  const totalRow = db
-    .prepare(
-      `SELECT COUNT(*) AS total
-       FROM knowledge_chunks
-       WHERE kb_id IN (${kbPlaceholders})
-         ${excludeDocClause}`
-    )
-    .get(...kbIds, ...excludedDocIds) as { total?: number } | undefined
+  const scope = JSON.stringify([kbIds.map(id => [id, kbVersions.get(id)]), [...excludedDocIds].sort()])
+  let cache = frequencyCache.get(db)
+  if (cache?.scope !== scope) {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS total FROM knowledge_chunks
+       WHERE kb_id IN (${kbPlaceholders}) ${excludeDocClause}`
+    ).get(...kbIds, ...excludedDocIds)
+    cache = { scope, totalChunks: Number(row?.total ?? 0), frequencies: new Map() }
+    frequencyCache.set(db, cache)
+  }
+  const { totalChunks, frequencies } = cache
+  if (!totalChunks) return { weights, totalChunks }
 
-  const totalChunks = Number(totalRow?.total ?? 0)
-  if (totalChunks <= 0) {
-    return { weights, totalChunks: 0 }
+  if (frequencies.size + uniqueTokens.length > MAX_CACHED_FREQUENCIES) frequencies.clear()
+  const missing = uniqueTokens.filter(token => !frequencies.has(token))
+  if (missing.length) {
+    const rows = db.prepare(
+      `SELECT terms.key AS idx, COUNT(*) AS df
+       FROM json_each(?) terms CROSS JOIN knowledge_chunks_fts
+       WHERE kb_id IN (${kbPlaceholders}) ${excludeDocClause}
+         AND knowledge_chunks_fts MATCH terms.value
+       GROUP BY terms.key`
+    ).all(JSON.stringify(missing.map(token => buildFtsMatchClause([token]))), ...kbIds, ...excludedDocIds)
+    for (const token of missing) frequencies.set(token, 0)
+    for (const row of rows) frequencies.set(missing[Number(row.idx)], Number(row.df))
   }
 
-  const excludeFtsClause =
-    excludedDocIds.length > 0
-      ? `AND fts.doc_id NOT IN (${excludedDocIds.map(() => '?').join(', ')})`
-      : ''
-
-  const countDfStmt = db.prepare(
-    `SELECT COUNT(*) AS df
-     FROM knowledge_chunks_fts fts
-     WHERE fts.kb_id IN (${kbPlaceholders})
-       ${excludeFtsClause}
-       AND knowledge_chunks_fts MATCH ?`
-  )
-
   for (const token of uniqueTokens) {
-    const tokenClause = buildFtsMatchClause([token])
-    if (!tokenClause) continue
-    const dfRow = countDfStmt.get(...kbIds, ...excludedDocIds, tokenClause) as
-      | { df?: number }
-      | undefined
-    const df = Math.max(0, Number(dfRow?.df ?? 0))
+    const df = frequencies.get(token) ?? 0
     const rawIdf = Math.log((totalChunks + 1) / (df + 1)) + 0.5
     weights.set(token, clamp(rawIdf, IDF_MIN_WEIGHT, IDF_MAX_WEIGHT))
   }
@@ -882,7 +892,7 @@ export function retrieveKnowledgeContext(
   const docs = db
     .prepare(
       `SELECT d.id AS doc_id, d.kb_id, kb.name AS kb_name, d.title AS doc_title,
-              d.content, d.char_count, d.is_pinned
+              d.content, d.char_count, d.is_pinned, kb.updated_at AS kb_version
        FROM knowledge_documents d
        INNER JOIN knowledge_bases kb ON kb.id = d.kb_id
        WHERE d.kb_id IN (${placeholders})
@@ -986,7 +996,7 @@ export function retrieveKnowledgeContext(
 
   const idfProfile = computeTokenIdfProfile({
     db,
-    kbIds: uniqueKbIds,
+    kbVersions: new Map(docs.map(doc => [doc.kb_id, doc.kb_version])),
     excludedDocIds,
     tokens: [...primaryTokens, ...contextTokens]
   })

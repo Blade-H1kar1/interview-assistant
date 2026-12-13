@@ -27,7 +27,7 @@ const saved = {
 }
 let snapshot: StreamingQaSnapshot | null = null
 const fixtures = {
-  [ipc.SETTINGS_GET]: DEFAULT_APP_SETTINGS,
+  [ipc.SETTINGS_GET]: { ...DEFAULT_APP_SETTINGS, floatingShowLiveTranscript: true },
   [ipc.DESKTOP_GET_STATE]: { ...DEFAULT_DESKTOP_WINDOW_STATE, activeSessionId: sessionId },
   [ipc.LLM_CONFIG_GET]: DEFAULT_LLM_CONFIG,
   [ipc.ASR_CONFIG_GET]: DEFAULT_ASR_CONFIG,
@@ -35,12 +35,21 @@ const fixtures = {
   [ipc.PHONE_MIC_GET_STATUS]: DEFAULT_PHONE_MIC_STATUS,
   [ipc.AUDIO_GET_STATUS]: { ...DEFAULT_AUDIO_CAPTURE_STATUS, active: true, sessionId },
   [ipc.SESSIONS_LIST]: [session],
-  [ipc.SESSIONS_GET]: { session, qaRecords: [saved], transcriptSegments: [] },
   [ipc.RESUMES_LIST]: [],
   [ipc.KBS_LIST]: []
 }
 for (const [channel, value] of Object.entries(fixtures)) ipcMain.handle(channel, () => value)
 ipcMain.handle(ipc.QA_GET_ACTIVE_STREAM, () => snapshot)
+ipcMain.handle(ipc.SESSIONS_GET, ({ sender }) => {
+  sender.send(ipc.TRANSCRIPT_STREAM_EVENT, {
+    type: 'final', sessionId, channel: 'system',
+    segment: {
+      id: 'live', sessionId, text: '启动期间的转写', speaker: 'interviewer',
+      startMs: 0, endMs: 500, isFinal: true, createdAt: saved.createdAt
+    }
+  })
+  return { session, qaRecords: [saved], transcriptSegments: [] }
+})
 
 async function readAnswer(win: BrowserWindow): Promise<string> {
   return win.webContents.executeJavaScript(`
@@ -60,7 +69,9 @@ async function openView(mode: string, expected: string): Promise<BrowserWindow> 
   })
   await win.loadFile(resolve('out/renderer/index.html'), { query: { window: mode } })
   for (let i = 0; i < 60; i++) {
-    if ((await readAnswer(win)) === expected) return win
+    if ((await readAnswer(win)) !== expected) continue
+    assert.ok(await win.webContents.executeJavaScript("document.body.innerText.includes('启动期间的转写')"), mode)
+    return win
   }
   throw new Error(`${mode} 启动后未显示预期正文`)
 }
@@ -86,7 +97,12 @@ async function replay(): Promise<void> {
   await send({ type: 'start', ...question, requestId: 'partial' })
   expected = '仍在阅读的答案。'
   await send({ type: 'delta', sessionId, requestId: 'partial', delta: expected, ...body(expected) })
+  await send({ type: 'start', ...question, requestId: 'next' })
   await send({ type: 'aborted', sessionId, requestId: 'partial' })
+  for (const win of windows) {
+    assert.equal(await win.webContents.executeJavaScript("document.body.innerText.includes('生成中')"), false)
+  }
+  await send({ type: 'aborted', sessionId, requestId: 'next' })
   snapshot = { ...question, requestId: 'partial', ...body(expected), interrupted: true }
   windows[1].destroy()
   windows[1] = await openView('floating', expected)

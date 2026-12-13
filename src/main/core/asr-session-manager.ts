@@ -35,14 +35,24 @@ interface AudioBacklog {
 }
 
 interface StreamTime {
-  origin: number
+  baseline: 'gap' | { origin: number; micBaseMs: number }
   sentMs: number
   silence: { start: number; duration: number }[]
 }
 
-function audioTime(stream: StreamTime, ms: number): number {
-  return ms - stream.silence.reduce((total, gap) =>
+export function adjustTranscriptTime(
+  event: AsrTranscriptCallbackEvent,
+  silence: StreamTime['silence']
+): AsrTranscriptCallbackEvent {
+  if (!silence.length) return event
+  const audioTime = (ms: number): number => ms - silence.reduce((total, gap) =>
     total + Math.min(gap.duration, Math.max(0, ms - gap.start)), 0)
+  const adjust = <T extends { startMs: number; endMs: number }>(range: T): T => ({
+    ...range, startMs: audioTime(range.startMs), endMs: audioTime(range.endMs)
+  })
+  const adjusted = adjust(event)
+  if (event.words) adjusted.words = event.words.map(adjust)
+  return adjusted
 }
 
 const TAIL_ROUNDING_TOLERANCE_MS = 250
@@ -113,7 +123,6 @@ export class AsrSessionManager {
   private readonly recentFinals = new Set<string>()
   private readonly streamTimes = new Map<AudioChannel, StreamTime>()
   private readonly backlogs = new Map<AudioChannel, AudioBacklog>()
-  private micStreamBaseMs = 0
 
   constructor(deps: AsrSessionManagerDeps) {
     this.deps = deps
@@ -159,7 +168,6 @@ export class AsrSessionManager {
     this.micRingBuffer.clear()
     this.echoGate.reset()
     this.echoDedup.clear()
-    this.micStreamBaseMs = 0
 
     const desiredChannels = resolveDesiredAudioChannels(captureMode, transcribeMyVoice)
     try {
@@ -217,7 +225,6 @@ export class AsrSessionManager {
       if (!this.activeStreams.has(channel) && !this.reconnectingChannels.has(channel)) {
         if (channel === 'mic') {
           this.micRingBuffer.clear()
-          this.micStreamBaseMs = 0
         }
         try {
           await this.openChannel(provider, config, channel)
@@ -248,7 +255,6 @@ export class AsrSessionManager {
     this.activeSessionId = null
     this.echoGate.reset()
     this.echoDedup.clear()
-    this.micStreamBaseMs = 0
 
     const status = this.getStatus()
     this.emit({ type: 'status', status })
@@ -315,11 +321,15 @@ export class AsrSessionManager {
   private dropBacklog(channel: AudioChannel): void {
     this.backlogs.get(channel)?.timer?.cancel()
     this.backlogs.delete(channel)
-    if (this.activeStreams.has(channel)) {
-      // Audio omitted mid-stream makes subsequent cross-channel time comparisons unreliable.
-      const time = this.streamTimes.get(channel)
-      if (time) time.origin = NaN
-      if (channel === 'mic') this.micStreamBaseMs = NaN
+    const time = this.streamTimes.get(channel)
+    if (time) time.baseline = 'gap'
+    const stream = this.activeStreams.get(channel)
+    if (stream) {
+      // Keep the token for trailing finals until openChannel installs the next stream.
+      this.activeStreams.delete(channel)
+      this.reconnectingChannels.add(channel)
+      void stream.stop().catch(() => {})
+      this.scheduleReconnect(channel, 1, '补发音频超出缓冲上限')
     }
     this.emit({ type: 'error', sessionId: this.activeSessionId, channel,
       message: '断线期间部分语音未能恢复，转写可能有缺口' })
@@ -451,14 +461,12 @@ export class AsrSessionManager {
     const token = ++this.nextStreamToken
     this.channelTokens.set(channel, token)
 
-    const time: StreamTime = { origin: this.deps.clock.now().getTime(), sentMs: 0, silence: [] }
+    const time: StreamTime = { baseline: 'gap', sentMs: 0, silence: [] }
     this.streamTimes.set(channel, time)
     const stream = await provider.openStream(config, channel, {
       onTranscript: (ev) => {
         if (!this.active || this.channelTokens.get(channel) !== token) return
-        this.handleTranscript(channel, {
-          ...ev, startMs: audioTime(time, ev.startMs), endMs: audioTime(time, ev.endMs)
-        })
+        this.handleTranscript(channel, adjustTranscriptTime(ev, time.silence))
       },
       onError: (message) => {
         if (!this.active || this.channelTokens.get(channel) !== token) return
@@ -491,9 +499,9 @@ export class AsrSessionManager {
     const now = this.deps.clock.now().getTime()
     if (backlog && now - backlog.since > MAX_BACKLOG_MS) this.dropBacklog(channel)
     const bufferedMs = (this.backlogs.get(channel)?.data.length ?? 0) / PCM_BYTES_PER_MS
-    time.origin = now - bufferedMs
-    if (channel === 'mic') {
-      this.micStreamBaseMs = this.micRingBuffer.getTotalDurationMs() - bufferedMs
+    time.baseline = {
+      origin: now - bufferedMs,
+      micBaseMs: channel === 'mic' ? this.micRingBuffer.getTotalDurationMs() - bufferedMs : 0
     }
 
     this.activeStreams.set(channel, stream)
@@ -609,13 +617,11 @@ export class AsrSessionManager {
     }
   }
 
-  private sliceMicForAsrRange(asrStartMs: number, asrEndMs: number): Buffer {
-    if (!Number.isFinite(this.micStreamBaseMs)) return Buffer.alloc(0)
-    const bufStartMs = Math.max(0, this.micStreamBaseMs + asrStartMs)
-    const bufEndMs = Math.max(
-      bufStartMs,
-      this.micStreamBaseMs + asrEndMs
-    )
+  private sliceMicForAsrRange(asrStartMs: number, asrEndMs: number): Buffer | undefined {
+    const baseline = this.streamTimes.get('mic')?.baseline
+    if (!baseline || baseline === 'gap') return undefined
+    const bufStartMs = Math.max(0, baseline.micBaseMs + asrStartMs)
+    const bufEndMs = Math.max(bufStartMs, baseline.micBaseMs + asrEndMs)
     if (bufEndMs <= bufStartMs) {
       return Buffer.alloc(0)
     }
@@ -673,7 +679,7 @@ export class AsrSessionManager {
     this.clearInterimStaleTimer('mic')
 
     const pcmSlice = this.sliceMicForAsrRange(event.startMs, event.endMs)
-    const score: VoiceprintScoreResult = this.deps.scoreMicSegment
+    const score: VoiceprintScoreResult = pcmSlice && this.deps.scoreMicSegment
       ? this.deps.scoreMicSegment(pcmSlice)
       : { similarity: null, threshold: null, activeSpeechMs: 0, decision: 'uncertain' }
 
@@ -800,13 +806,15 @@ export class AsrSessionManager {
 
     this.clearInterimStaleTimer(channel)
 
-    if (this.captureMode === 'dual') {
-      const origin = this.streamTimes.get(channel)?.origin ?? NaN
+    const baseline = this.streamTimes.get(channel)?.baseline
+    if (this.captureMode === 'dual' && baseline && baseline !== 'gap') {
+      const { origin } = baseline
       const range = { startMs: origin + event.startMs, endMs: origin + event.endMs }
       if (channel === 'mic') {
-        const decision = this.deps.isVoiceprintReady?.()
-          ? this.deps.scoreMicSegment?.(this.sliceMicForAsrRange(event.startMs, event.endMs)).decision
+        const pcmSlice = this.deps.isVoiceprintReady?.()
+          ? this.sliceMicForAsrRange(event.startMs, event.endMs)
           : undefined
+        const decision = pcmSlice && this.deps.scoreMicSegment?.(pcmSlice).decision
         const highConfidenceMe = decision === 'me'
         if (!highConfidenceMe && this.echoDedup.isEcho(text, nowMs, range)) {
           this.deps.onTrace?.({
@@ -865,6 +873,7 @@ export class AsrSessionManager {
       }
     }
 
+    if (channel === 'system') this.echoDedup.clearSystemInterim()
     const segment = this.persistAndEmitFinal(channel, speaker, text, event.startMs, event.endMs)
     if (segment) {
       this.deps.onSegmentPersisted?.({

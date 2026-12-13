@@ -125,6 +125,7 @@ export function App(): React.JSX.Element {
       if (queued) queued.push(event)
       else handleQaStreamEvent(event)
     })
+    const unsubscribeTranscript = window.interviewAssist.onTranscriptStreamEvent(handleTranscriptStreamEvent)
     void bootstrap().then(() => {
       queued?.forEach(handleQaStreamEvent)
       queued = null
@@ -132,13 +133,9 @@ export function App(): React.JSX.Element {
     return () => {
       queued = null
       unsubscribe()
+      unsubscribeTranscript()
     }
-  }, [bootstrap, handleQaStreamEvent])
-
-  React.useEffect(() => {
-    if (!window.interviewAssist) return
-    return window.interviewAssist.onTranscriptStreamEvent(handleTranscriptStreamEvent)
-  }, [handleTranscriptStreamEvent])
+  }, [bootstrap, handleQaStreamEvent, handleTranscriptStreamEvent])
 
   React.useEffect(() => {
     if (!window.interviewAssist) return

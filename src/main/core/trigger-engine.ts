@@ -38,7 +38,6 @@ export interface TriggerEngineDeps {
   getInFlightQa: () => InFlightQaInfo | null
   onCandidateSegmentCorrectedToMe?: (sessionId: string, segmentId: string) => void
   onTurnPhaseChanged?: (sessionId: string | null, phase: TurnPhase) => void
-  waitForPendingSpeakerAttribution?: (segmentIds: string[]) => Promise<void>
   scoreRecentMicSpeech?: () => {
     decision: 'me' | 'interviewer' | 'uncertain'
     similarity: number | null

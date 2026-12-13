@@ -62,11 +62,12 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
     expect(parsed.searchParams.get('vad_silence_time')).toBe('500')
     expect(parsed.searchParams.get('voice_format')).toBe('1')
     expect(parsed.searchParams.get('voice_id')).toBe('voice-fixed-001')
+    expect(parsed.searchParams.get('word_info')).toBe('1')
 
     // Independent expected HMAC-SHA1 signature verification
     const expectedSignSource =
       'asr.cloud.tencent.com/asr/v2/1250000001?' +
-      'engine_model_type=16k_zh&expired=1700086400&hotword_list=React|10,Electron|10&needvad=1&nonce=123456&secretid=AKID_TEST_ID&timestamp=1700000000&vad_silence_time=500&voice_format=1&voice_id=voice-fixed-001'
+      'engine_model_type=16k_zh&expired=1700086400&hotword_list=React|10,Electron|10&needvad=1&nonce=123456&secretid=AKID_TEST_ID&timestamp=1700000000&vad_silence_time=500&voice_format=1&voice_id=voice-fixed-001&word_info=1'
     const expectedSignature = createHmac('sha1', 'SECRET_KEY_VALUE')
       .update(expectedSignSource)
       .digest('base64')
@@ -83,7 +84,12 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
           slice_type: 1,
           start_time: 1200,
           end_time: 2600,
-          voice_text_str: '请问你在项目里'
+          voice_text_str: '请问你在项目里',
+          word_list: [
+            { word: '请问', start_time: 1200, end_time: 1600 },
+            null,
+            { word: '你在项目里', start_time: 1600, end_time: 2600 }
+          ]
         }
       })
     )
@@ -93,6 +99,10 @@ describe('TencentAsrAdapter — Protocol Contract', () => {
         text: '请问你在项目里',
         startMs: 1200,
         endMs: 2600,
+        words: [
+          { text: '请问', startMs: 1200, endMs: 1600 },
+          { text: '你在项目里', startMs: 1600, endMs: 2600 }
+        ],
         isFinal: false
       }
     })
