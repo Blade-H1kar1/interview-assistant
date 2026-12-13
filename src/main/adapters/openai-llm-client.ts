@@ -14,7 +14,15 @@ import type {
   LlmStreamRequest
 } from '../core/ports'
 
-const DEEPSEEK_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> = {
+const DASHSCOPE_LOW_THINKING_BUDGET = 256
+
+const DASHSCOPE_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> = {
+  none: { enable_thinking: false },
+  low: { enable_thinking: true, thinking_budget: DASHSCOPE_LOW_THINKING_BUDGET },
+  high: { enable_thinking: true }
+}
+
+const THINKING_OBJECT_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> = {
   none: { reasoning_effort: 'none', thinking: { type: 'disabled' } },
   low: { reasoning_effort: 'low', thinking: { type: 'enabled' } },
   high: { reasoning_effort: 'high', thinking: { type: 'enabled' } }
@@ -29,10 +37,28 @@ const OPENAI_REASONING_PARAMS: Record<ReasoningEffort, Record<string, unknown>> 
 const REASONING_UNSUPPORTED_PATTERN =
   /reasoning_effort|thinking|unknown parameter|unrecognized|unsupported/i
 
-function isDeepSeekTarget(baseUrl?: string, model?: string): boolean {
+function isDashScopeTarget(baseUrl?: string, model?: string): boolean {
   const lowerBaseUrl = (baseUrl ?? '').toLowerCase()
   const lowerModel = (model ?? '').trim().toLowerCase()
-  return lowerBaseUrl.includes('deepseek') || lowerModel.startsWith('deepseek')
+  return (
+    lowerBaseUrl.includes('dashscope') ||
+    lowerModel.startsWith('qwen') ||
+    lowerModel.startsWith('qwq')
+  )
+}
+
+function isThinkingObjectTarget(baseUrl?: string, model?: string): boolean {
+  const lowerBaseUrl = (baseUrl ?? '').toLowerCase()
+  const lowerModel = (model ?? '').trim().toLowerCase()
+  return (
+    lowerBaseUrl.includes('deepseek') ||
+    lowerModel.startsWith('deepseek') ||
+    lowerBaseUrl.includes('volces.com') ||
+    lowerBaseUrl.includes('volcengine') ||
+    lowerModel.startsWith('doubao') ||
+    lowerBaseUrl.includes('bigmodel.cn') ||
+    lowerModel.startsWith('glm-')
+  )
 }
 
 export function buildReasoningParams(
@@ -43,9 +69,11 @@ export function buildReasoningParams(
   if (reasoningEffort === undefined) {
     return {}
   }
-  const table = isDeepSeekTarget(baseUrl, model)
-    ? DEEPSEEK_REASONING_PARAMS
-    : OPENAI_REASONING_PARAMS
+  const table = isDashScopeTarget(baseUrl, model)
+    ? DASHSCOPE_REASONING_PARAMS
+    : isThinkingObjectTarget(baseUrl, model)
+      ? THINKING_OBJECT_REASONING_PARAMS
+      : OPENAI_REASONING_PARAMS
   return { ...table[reasoningEffort] }
 }
 

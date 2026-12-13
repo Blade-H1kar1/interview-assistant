@@ -269,6 +269,35 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
       reasoning_effort: 'high',
       thinking: { type: 'enabled' }
     })
+    expect(
+      buildReasoningParams(
+        'none',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'qwen3.7-plus'
+      )
+    ).toEqual({ enable_thinking: false })
+    expect(
+      buildReasoningParams(
+        'low',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        'qwen3.7-plus'
+      )
+    ).toEqual({ enable_thinking: true, thinking_budget: 256 })
+    expect(buildReasoningParams('high', 'https://proxy.local/v1', 'qwen3-max')).toEqual({
+      enable_thinking: true
+    })
+    expect(
+      buildReasoningParams('none', 'https://ark.cn-beijing.volces.com/api/v3', 'doubao-seed-1-6')
+    ).toEqual({
+      reasoning_effort: 'none',
+      thinking: { type: 'disabled' }
+    })
+    expect(
+      buildReasoningParams('low', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4.5')
+    ).toEqual({
+      reasoning_effort: 'low',
+      thinking: { type: 'enabled' }
+    })
   })
 
   it('retries streamChat once without reasoning params when server returns 400 unsupported parameter', async () => {
