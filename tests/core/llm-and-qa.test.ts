@@ -690,7 +690,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     core.close()
   })
 
-  it('parses zero-prefix-tax separator format and compacts older turns while keeping recent 2 turns full', async () => {
+  it('parses zero-prefix-tax separator format and compacts older turns while keeping recent 4 turns full', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
     const llmClient = new FakeLlmClient()
@@ -726,28 +726,60 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
       'Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表'
     )
 
-    // Add 3 more turns so turn 1 falls outside the recent-2 full window
-    for (let i = 2; i <= 4; i += 1) {
+    // An early question survives long follow-ups without injecting abridged assistant replies.
+    for (let i = 2; i <= 26; i += 1) {
       clock.advanceMs(5000)
-      llmClient.nextChunks = [`要点${i}\n---\n详述正文第${i}轮唯一标记`]
-      await core.askQuestion({ sessionId: session.id, questionText: `问题 ${i}` })
+      llmClient.nextChunks = ['要点' + i + '\n---\n详述正文第' + i + '轮唯一标记']
+      await core.askQuestion({ sessionId: session.id, questionText: '问题 ' + i })
     }
-
-    const fourthMessages = llmClient.streamRequests[3].messages
-    const assistantHistory = fourthMessages
-      .filter((m) => m.role === 'assistant')
-      .map((m) => String(m.content))
-    // Older turn 1 must NOT be injected as a bare single-line assistant message (prevents few-shot format drift)
-    expect(assistantHistory).toHaveLength(2)
-    // Turn 2 and Turn 3 (recent 2) retain full rawAnswer
-    expect(assistantHistory[0]).toContain('详述正文第2轮唯一标记')
-    expect(assistantHistory[1]).toContain('详述正文第3轮唯一标记')
-    // Turn 1 summary is preserved in the final user message context block instead
-    const finalUserText = String(fourthMessages[fourthMessages.length - 1].content)
+    const messages = llmClient.streamRequests[11].messages
+    const history = messages.filter((m) => m.role === 'assistant')
+    expect(history).toHaveLength(4)
+    for (const [i, turn] of history.entries()) {
+      expect(turn.content).toContain('详述正文第' + (8 + i) + '轮唯一标记')
+    }
+    const finalUserText = String(messages[messages.length - 1].content)
     expect(finalUserText).toContain('【前序已答问题摘要')
+    expect(finalUserText).toContain('第 1 轮｜问：为什么 MySQL 索引不用 Hash')
+    expect(finalUserText).not.toContain('第 8 轮｜问：')
     expect(finalUserText).toContain('Hash 无范围查 → 红黑树太高 → B+ 树矮胖+链表')
+    expect(finalUserText).not.toContain('详述正文第7轮唯一标记')
+    expect(JSON.stringify(llmClient.streamRequests[24].messages)).toContain('为什么 MySQL 索引不用 Hash')
+    expect(JSON.stringify(llmClient.streamRequests[25].messages)).not.toContain('为什么 MySQL 索引不用 Hash')
 
     unsubscribe()
+    core.close()
+  })
+
+  it('keeps the setup and final constraint when a recent question or answer is too long', async () => {
+    const llmClient = new FakeLlmClient()
+    const core = createApplicationCore({
+      dbPath: createTempDbPath(),
+      ports: { desktopHost: new FakeDesktopHost(), llmClient }
+    })
+    core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'test', apiKey: 'fake' })
+    core.updateSettings({ answerMode: 'fast' })
+    const sessionId = core.createSession().id
+    llmClient.nextChunks = ['先排序']
+    await core.askQuestion({
+      sessionId, questionText: '给定有序数组' + '很长的背景'.repeat(400) + '只能用常数空间'
+    })
+    llmClient.nextChunks = ['尝试双指针' + '长'.repeat(1700) + '多余的结尾']
+    await core.askQuestion({ sessionId, questionText: '还能优化吗？' })
+    llmClient.nextChunks = ['维护集合']
+    await core.askQuestion({ sessionId, questionText: '改成无序数组，允许线性空间呢？' })
+
+    const messages = llmClient.streamRequests[2].messages
+    expect(messages.map(m => m.role)).toEqual(['system', 'user'])
+    expect(String(messages[0].content)).toContain('以面试官最新修正为准')
+    const user = String(messages[1].content)
+    expect(user).toContain('第 1 轮｜问：给定有序数组')
+    expect(user).toContain('只能用常数空间')
+    expect(user).toContain('第 2 轮｜问：还能优化吗？')
+    expect(user).toContain('尝试双指针')
+    expect(user).not.toContain('多余的结尾')
+    expect(user).not.toContain('很长的背景'.repeat(50))
+    expect(user).toContain('改成无序数组，允许线性空间呢？')
     core.close()
   })
 
@@ -811,11 +843,11 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     const assistantMessages = messages
       .filter((m) => m.role === 'assistant')
       .map((m) => String(m.content))
-    // Only the complete recent turn (Turn 5) stays as an assistant message; older 4 + degraded Turn 6 are excluded
-    expect(assistantMessages).toHaveLength(1)
-    expect(assistantMessages[0]).toContain('CAS 乐观锁 → AQS 同步框架')
-    expect(assistantMessages[0]).toContain('---')
-    expect(assistantMessages[0]).toContain('1. CAS 靠 CPU 原子指令。')
+    // Turns 3–5 are complete, turn 6 is degraded.
+    expect(assistantMessages).toHaveLength(3)
+    expect(assistantMessages[2]).toContain('CAS 乐观锁 → AQS 同步框架')
+    expect(assistantMessages[2]).toContain('---')
+    expect(assistantMessages[2]).toContain('1. CAS 靠 CPU 原子指令。')
 
     const finalUserText = String(messages[messages.length - 1].content)
     expect(finalUserText).toContain('【前序已答问题摘要')
@@ -983,6 +1015,7 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(standardUser).toContain('【本轮格式】实战要点')
     expect(standardUser).toContain('目标约 300 字')
     expect(standardUser).toContain('高置信原题保真规则')
+    expect(standardUser).toContain('若示例与面试官最新修正冲突，以面试官的条件为准')
     expect(standardUser).toContain('【高置信原题命中')
     expect(standardUser).toContain('12s 降至 400ms')
 

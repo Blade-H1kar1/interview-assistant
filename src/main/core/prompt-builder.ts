@@ -14,8 +14,9 @@ import {
 } from '@shared/domain'
 import type { LlmChatMessage } from './ports'
 
-export const MAX_HISTORY_TURNS = 6
-const RECENT_FULL_HISTORY_TURNS = 2
+export const MAX_HISTORY_TURNS = 24
+const RECENT_FULL_HISTORY_TURNS = 4
+const MAX_FULL_HISTORY_MESSAGE_CHARS = 1600
 const MAX_RECENT_TRANSCRIPT_CHARS = 2400
 
 const SPEAKER_LABEL: Record<Speaker, string> = {
@@ -267,6 +268,7 @@ function buildResumePracticeHint(hasMaterials: boolean): string {
 function buildQuestionAdaptationRules(): string {
   return [
     '【题型结构自适应与元追问处理】',
+    '- 连续追问沿用原题条件，以面试官最新修正为准。回顾前文时按轮次查找题设。历史助手回答只作参考，以实际对话为准。',
     '- 原理/八股题：按「因果原理 + 关键方案对比 + 实际工程衔接」展开。',
     '- 项目深挖/故障复盘题：按「业务痛点 → 根因定位/排查手段 → 具体落地动作 → 真实结果」展开，切勿生硬套用八股对比模板。',
     '- 系统设计/架构题：按「需求与边界 → 核心设计与数据流 → 兜底降级与权衡取舍」拆解。',
@@ -280,7 +282,7 @@ function buildRetrievedKnowledgeBlock(blocks: string[]): string {
   return [
     '【本轮动态检索到的知识库片段】',
     '以下为针对当前问题临时检索出的补充参考片段，仅在相关时自然引用：',
-    '高置信原题保真规则：若片段带有 `【高置信原题命中` 标记，请将其中的核心论点、真实数据指标与专业技术表述直接作为回答主干，严禁稀释或改写丢弃其中的具体项目细节；仅按当前输出模式调整排版结构与口语节奏。',
+    '高置信原题保真规则：若片段带有 `【高置信原题命中` 标记，优先保留与当前题设一致的核心论点、真实指标和项目细节。若示例与面试官最新修正冲突，以面试官的条件为准。',
     '',
     blocks.join('\n\n')
   ].join('\n')
@@ -334,20 +336,20 @@ function buildPriorQaSummaryBlock(records: QaRecord[]): string {
   if (records.length === 0) return ''
   const lines = records
     .map((record) => {
-      const question = record.questionText.trim().replace(/\s+/g, ' ').slice(0, 120)
-      const summary = (
-        record.briefAnswer.trim() ||
-        record.detailedAnswer.trim().slice(0, 120) ||
-        record.rawAnswer.trim().slice(0, 120)
-      ).replace(/\s+/g, ' ')
+      const question = record.questionText.trim().replace(/\s+/g, ' ')
+      const summary = (record.briefAnswer.trim() || record.detailedAnswer.trim() || record.rawAnswer.trim())
+        .replace(/\s+/g, ' ')
+        .slice(0, 120)
       if (!question && !summary) return ''
-      return `- 问：${question || '（无题干）'}｜已答要点：${summary || '（无）'}`
+      // Keep both the setup and the final constraint of long spoken questions.
+      const prompt = question.length <= 320 ? question : question.slice(0, 200) + '…' + question.slice(-120)
+      return `- 第 ${record.sequenceNo} 轮｜问：${prompt || '（无题干）'}｜助手建议：${summary || '（无）'}`
     })
     .filter(Boolean)
 
   if (lines.length === 0) return ''
   return [
-    '【前序已答问题摘要（仅用于防重复与衔接，切勿模仿此简写格式）】',
+    '【前序已答问题摘要（按轮次回查题设，切勿模仿此简写格式）】',
     lines.join('\n')
   ].join('\n')
 }
@@ -423,7 +425,11 @@ export function buildQaMessages(params: BuildQaMessagesParams): LlmChatMessage[]
     const fullAssistantText = isRecentTurn
       ? resolveFullAssistantHistoryText(record, settings.answerMode)
       : null
-    if (fullAssistantText !== null) {
+    if (
+      fullAssistantText !== null &&
+      fullAssistantText.length <= MAX_FULL_HISTORY_MESSAGE_CHARS &&
+      record.questionText.length <= MAX_FULL_HISTORY_MESSAGE_CHARS
+    ) {
       messages.push({ role: 'user', content: record.questionText })
       messages.push({ role: 'assistant', content: fullAssistantText })
     } else {
