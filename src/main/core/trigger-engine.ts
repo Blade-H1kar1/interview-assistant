@@ -513,6 +513,13 @@ export class TriggerEngine {
     }
   }
 
+  forgetHistory(sessionId: string, segmentIds: string[]): void {
+    for (const id of segmentIds) this.consumedSegmentIds.delete(id)
+    if (this.activeSessionId !== sessionId) return
+    this.clearTransientState()
+    this.activeSessionId = null
+  }
+
   removeSegment(segmentId: string): void {
     this.pending.delete(segmentId)
     this.manualFallback = this.manualFallback.filter((s) => s.id !== segmentId)

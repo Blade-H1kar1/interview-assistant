@@ -432,6 +432,7 @@ export type DesktopEvent =
   | {
       type: 'sessionChanged'
       sessionId: string
+      historyCleared?: boolean
     }
   | {
       type: 'shortcutAction'

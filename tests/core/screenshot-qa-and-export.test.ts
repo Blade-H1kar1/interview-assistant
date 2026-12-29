@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { QaStreamEvent } from '../../src/shared/domain'
 import { createApplicationCore } from '../../src/main/core/app-core'
+import { openDatabase } from '../../src/main/core/db'
 import { FakeAsrProvider } from '../fakes/fake-asr-provider'
 import { FakeClock, FakeDesktopHost } from '../fakes/fake-desktop-host'
 import { FakeLlmClient } from '../fakes/fake-llm-client'
@@ -68,6 +69,119 @@ describe('ApplicationCore — Screenshot Q&A & Clipboard Image Persistence', () 
     await request
     await new Promise(resolve => setImmediate(resolve))
     expect(llmClient.streamRequests).toHaveLength(1)
+    core.close()
+  })
+
+  it('清空当前会话的问答、转写与关联图片，保留配置、其他会话及后续提问', async () => {
+    const { core, asrProvider, llmClient } = setupCore()
+    const resume = core.createResume({ title: '当前简历', content: '客户端' })
+    const doc = core.createKnowledgeDocument({ title: '示例文档', content: '测试知识' })
+    const session = core.createSession({
+      title: '当前会话', position: '客户端', jd: '开发', captureMode: 'dual',
+      hotwords: ['测试热词'], resumeId: resume.id, mountedKbIds: [doc.id]
+    })
+    const other = core.createSession({ title: '其他会话' })
+    const keep = await core.askQuestion({ sessionId: other.id, imageDataUrl: TINY_PNG_DATA_URL })
+    const otherBefore = core.getSessionDetail(other.id)
+    const { id } = session
+    const saved = await core.askQuestion({
+      sessionId: id, imageDataUrl: TINY_PNG_DATA_URL, questionText: '要删除的旧问题'
+    })
+    await core.startAudioCapture(id)
+    asrProvider.emitTranscript('system', {
+      text: '要清除的转写', startMs: 0, endMs: 1500, isFinal: true
+    })
+    expect(() => core.clearSessionHistory(id, 1, 1)).toThrow('停止实时转写')
+    await core.stopAudioCapture()
+    const before = core.getSessionDetail(id)!
+    expect(before.transcriptSegments).toHaveLength(1)
+    expect(() => core.clearSessionHistory(id, 1, 0)).toThrow('历史记录已变化')
+    expect(core.getSessionDetail(id)).toEqual(before)
+    expect(existsSync(saved.imagePath!)).toBe(true)
+    core.clearSessionHistory(id, 1, 1)
+    expect(core.getSessionDetail(id)).toEqual({
+      session: { ...before.session, qaCount: 0 }, qaRecords: [], transcriptSegments: []
+    })
+    expect(core.getSessionDetail(other.id)).toEqual(otherBefore)
+    expect(existsSync(keep.imagePath!)).toBe(true)
+    expect(existsSync(saved.imagePath!)).toBe(false)
+    expect(await core.quickAnswer(id)).toBeNull()
+    const fresh = await core.askQuestion({ sessionId: id, questionText: '重新开始' })
+    expect(fresh.sequenceNo).toBe(1)
+    expect(JSON.stringify(llmClient.streamRequests.at(-1)?.messages)).not.toMatch(/要清除的转写|要删除的旧问题/)
+    core.close()
+  })
+
+  it('清空仅有转写的复盘会话，不影响正在采集的其他会话', async () => {
+    const { core, asrProvider } = setupCore()
+    const { id } = core.createSession({ title: '只有转写', captureMode: 'dual' })
+    await core.startAudioCapture(id)
+    asrProvider.emitTranscript('system', {
+      text: '这是转写片段', startMs: 0, endMs: 1500, isFinal: true
+    })
+    await core.stopAudioCapture()
+    const ended = core.endSession(id)
+    const other = core.createSession({ title: '另一个', captureMode: 'dual' })
+    await core.startAudioCapture(other.id)
+    asrProvider.emitTranscript('system', {
+      text: '另一场的提问', startMs: 0, endMs: 1200, isFinal: true
+    })
+    core.clearSessionHistory(id, 0, 1)
+    expect(core.getSessionDetail(id)).toEqual({ session: ended, qaRecords: [], transcriptSegments: [] })
+    expect(core.getAudioCaptureStatus().sessionId).toBe(other.id)
+    expect((await core.quickAnswer(other.id))?.questionText).toContain('另一场')
+    expect(() => core.clearSessionHistory('missing', 0, 0)).toThrow(/not found/i)
+    core.close()
+  })
+
+  it('生成中拒绝清空，中断后清除临时回答', async () => {
+    const { core, llmClient } = setupCore()
+    const { id } = core.createSession()
+    const stream = llmClient.enqueueControlledStream()
+    const answer = core.askQuestion({ sessionId: id, questionText: '问题' })
+    const ctrl = await stream
+    expect(() => core.clearSessionHistory(id, 0, 0)).toThrow('本次提问完成')
+    ctrl.emitChunk('### 核心要点\n- 测试正在生成的回答')
+    ctrl.fail(new Error('测试中断'))
+    await expect(answer).rejects.toThrow()
+    expect(core.getActiveQaStream()?.interrupted).toBe(true)
+    core.clearSessionHistory(id, 0, 0)
+    expect(core.getActiveQaStream()).toBeNull()
+    core.close()
+  })
+
+  it('附件路径指向其他会话时保留该图片，并提示清理不完整', async () => {
+    const { dbPath, core } = setupCore()
+    const { id } = core.createSession()
+    const current = await core.askQuestion({ sessionId: id, questionText: '当前问题' })
+    const other = await core.askQuestion({
+      sessionId: core.createSession().id, imageDataUrl: TINY_PNG_DATA_URL
+    })
+    const db = openDatabase(dbPath)
+    db.prepare('UPDATE qa_records SET image_path = ? WHERE id = ?').run(other.imagePath, current.id)
+    db.close()
+    expect(() => core.clearSessionHistory(id, 1, 0)).toThrow('1 个图片附件未能删除')
+    expect(core.getSessionDetail(id)?.qaRecords).toHaveLength(0)
+    expect(existsSync(other.imagePath!)).toBe(true)
+    core.close()
+  })
+
+  it('清空转写失败时回滚问答删除，保留截图', async () => {
+    const { dbPath, core, asrProvider } = setupCore()
+    const { id } = core.createSession({ captureMode: 'dual' })
+    const rec = await core.askQuestion({ sessionId: id, imageDataUrl: TINY_PNG_DATA_URL })
+    await core.startAudioCapture(id)
+    asrProvider.emitTranscript('system', {
+      text: '回滚测试', startMs: 0, endMs: 1000, isFinal: true
+    })
+    await core.stopAudioCapture()
+    const before = core.getSessionDetail(id)
+    const db = openDatabase(dbPath)
+    db.exec("CREATE TRIGGER reject_clear BEFORE DELETE ON transcript_segments BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+    db.close()
+    expect(() => core.clearSessionHistory(id, 1, 1)).toThrow(/blocked/)
+    expect(core.getSessionDetail(id)).toEqual(before)
+    expect(existsSync(rec.imagePath!)).toBe(true)
     core.close()
   })
 

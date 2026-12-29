@@ -106,3 +106,32 @@ it('悬浮窗口启动与切换面试会话期间保留转写，迟到的详情�
   await new Promise(resolve => setTimeout(resolve, 0))
   expect(state().activeSessionDetail?.session.id).toBe('latest')
 })
+
+it('清空历史后移除对应会话的中断回答和临时转写，忽略其他会话的清空事件', async () => {
+  vi.stubGlobal('window', { interviewAssist: {
+    listSessions: async () => [],
+    getSessionDetail: async (id: string) => detail(id),
+    setActiveSession: async (id: string) => desktop(id)
+  } })
+  await state().openSession('new')
+  state().handleTranscriptStreamEvent(final)
+  state().handleTranscriptStreamEvent(interim)
+  const send = state().handleQaStreamEvent
+  const request = { sessionId: 'new', requestId: 'partial' }
+  send({
+    ...request, type: 'start', sequenceNo: 1, questionText: '问题',
+    triggerType: 'silence', sourceBadges: []
+  })
+  send({ ...request, type: 'delta', delta: '答', rawAnswer: '答', briefAnswer: '答', detailedAnswer: '' })
+  send({ ...request, type: 'aborted' })
+  const cleared = (sessionId: string) =>
+    state().handleDesktopEvent({ type: 'sessionChanged', sessionId, historyCleared: true })
+  cleared('other')
+  expect(state().streamingQa?.interrupted).toBe(true)
+  expect(state().interimTranscripts.system?.text).toBe('识别中')
+  expect(state().activeSessionDetail?.transcriptSegments).toHaveLength(1)
+  cleared('new')
+  expect(state().streamingQa).toBeNull()
+  expect(state().interimTranscripts).toEqual({})
+  await vi.waitFor(() => expect(state().activeSessionDetail?.transcriptSegments).toHaveLength(0))
+})

@@ -193,6 +193,7 @@ export interface ApplicationCore {
   endSession(id: string): InterviewSession
   resumeSession(id: string): InterviewSession
   deleteSession(id: string): void
+  clearSessionHistory(id: string, qaCount: number, segmentCount: number): void
   exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>
@@ -2927,6 +2928,62 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
         }
       }
       emitDesktopEvent({ type: 'sessionChanged', sessionId: id })
+    },
+
+    clearSessionHistory(id, qaCount, segmentCount): void {
+      if (asrSessionManager.getActiveSessionId() === id || captureTargetSessionId === id) {
+        throw new Error('请先停止实时转写，再清空历史')
+      }
+      if (activeQaExecution?.sessionId === id || screenshotCaptureInFlight) {
+        throw new Error('请等待本次提问完成，再清空历史')
+      }
+
+      // Check the confirmation counts and delete both kinds of history under one write lock.
+      db.exec('BEGIN IMMEDIATE')
+      let segmentIds: string[]
+      let images: Array<{ id: string; image_path: string | null }>
+      try {
+        requireSessionById(id)
+        segmentIds = db.prepare('SELECT id FROM transcript_segments WHERE session_id = ?')
+          .all(id).map(row => String(row.id))
+        images = db.prepare('SELECT id, image_path FROM qa_records WHERE session_id = ?')
+          .all(id) as typeof images
+        if (images.length !== qaCount || segmentIds.length !== segmentCount) {
+          throw new Error('历史记录已变化，请重新确认')
+        }
+        db.prepare('DELETE FROM qa_records WHERE session_id = ?').run(id)
+        db.prepare('DELETE FROM transcript_segments WHERE session_id = ?').run(id)
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+
+      transcriptPostProcessor.cancelSession(id)
+      triggerEngine.forgetHistory(id, segmentIds)
+      if (interruptedAnswer?.sessionId === id) interruptedAnswer = null
+
+      // Remove only files belonging to the deleted rows, never the entire folder.
+      let failed = 0
+      for (const row of images) {
+        const path = row.image_path
+        if (!path) continue
+        if (
+          !attachmentsRootDir ||
+          dirname(path) !== join(attachmentsRootDir, id) ||
+          basename(path, extname(path)) !== row.id
+        ) {
+          failed++
+          continue
+        }
+        try {
+          deleteSessionImageFile(attachmentsRootDir, path)
+        } catch {
+          failed++
+        }
+      }
+      emitDesktopEvent({ type: 'sessionChanged', sessionId: id, historyCleared: true })
+      if (failed) throw new Error('历史记录已清空，仍有 ' + failed + ' 个图片附件未能删除')
     },
 
     async exportSessionMarkdown(
