@@ -109,8 +109,8 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     expect(result.message).toContain('认证失败')
   })
 
-  it('returns ok=true with latencyMs when connection test succeeds', async () => {
-    const { baseUrl } = await startMockServer((_req, res) => {
+  it('uses max_completion_tokens for the connection probe and returns latency', async () => {
+    const { baseUrl, requests } = await startMockServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(
         JSON.stringify({
@@ -132,6 +132,9 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
 
     expect(result.ok).toBe(true)
     expect(typeof result.latencyMs).toBe('number')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].body.max_completion_tokens).toBe(5)
+    expect(requests[0].body).not.toHaveProperty('max_tokens')
   })
 
   it('sends OpenAI multimodal image_url content parts in /chat/completions', async () => {
@@ -211,7 +214,7 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     ).rejects.toThrow(/不支持图片/)
   })
 
-  it('sends non-streaming completeChat with temperature and max_tokens', async () => {
+  it('sends non-streaming completeChat with temperature and max_completion_tokens', async () => {
     const { baseUrl, requests } = await startMockServer((_req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(
@@ -241,7 +244,8 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     expect(requests).toHaveLength(1)
     expect(requests[0].body.stream).toBe(false)
     expect(requests[0].body.temperature).toBe(0)
-    expect(requests[0].body.max_tokens).toBe(16)
+    expect(requests[0].body.max_completion_tokens).toBe(16)
+    expect(requests[0].body).not.toHaveProperty('max_tokens')
   })
 
   it('maps reasoningEffort params for OpenAI-compatible and DeepSeek targets', () => {
@@ -300,7 +304,7 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     })
   })
 
-  it('retries streamChat once without reasoning params when server returns 400 unsupported parameter', async () => {
+  it('keeps other options when only reasoning_effort is rejected', async () => {
     let attempt = 0
     const { baseUrl, requests } = await startMockServer((req, res) => {
       attempt += 1
@@ -343,7 +347,8 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     expect(chunks).toEqual(['fallback ok'])
     expect(requests).toHaveLength(2)
     expect(requests[1].body.reasoning_effort).toBeUndefined()
-    expect(requests[1].body.thinking).toBeUndefined()
+    expect(requests[1].body.thinking).toEqual({ type: 'disabled' })
+    expect(requests[1].body.stream_options).toEqual({ include_usage: true })
   })
 
   it('emits onReasoningDelta for reasoning_content and reasoning SSE fields', async () => {
@@ -424,5 +429,130 @@ describe('OpenAiLlmClient — OpenAI-Compatible SSE Contract', () => {
     expect(requests).toHaveLength(2)
     expect(requests[0].body.reasoning_effort).toBe('low')
     expect(requests[1].body.reasoning_effort).toBeUndefined()
+  })
+
+  function rejectParameter(res: ServerResponse, message: string, param?: string, code?: string) {
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: { message, param, code } }))
+  }
+
+  it('switches the probe to the legacy key once, preserving its limit', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      if ('max_completion_tokens' in body) {
+        return rejectParameter(res, 'Unknown parameter: max_completion_tokens')
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"choices":[]}')
+    })
+    const result = await new OpenAiLlmClient().testConnection({ baseUrl, apiKey: '', model: 'legacy' })
+    expect(result.ok).toBe(true)
+    expect(requests).toHaveLength(2)
+    expect(requests[1].body.max_tokens).toBe(5)
+    expect(requests[1].body).not.toHaveProperty('max_completion_tokens')
+  })
+
+  it('handles sequential token, temperature and reasoning rejections without losing the limit', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      if ('max_completion_tokens' in body) {
+        return rejectParameter(res, 'Use max_tokens instead', 'max_completion_tokens', 'unsupported_parameter')
+      }
+      if ('temperature' in body) {
+        return rejectParameter(res, "Unsupported value: 'temperature' does not support 0. Only the default (1) value is supported.")
+      }
+      if ('reasoning_effort' in body) {
+        return rejectParameter(res, 'Supported values are low and high', 'reasoning_effort', 'invalid_value')
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"choices":[{"message":{"content":"ok"}}]}')
+    })
+    const output = await new OpenAiLlmClient().completeChat({
+      baseUrl, apiKey: '', model: 'custom', temperature: 0, reasoningEffort: 'none',
+      maxTokens: 360, messages: [{ role: 'user', content: 'ping' }]
+    })
+    expect(output).toBe('ok')
+    expect(requests).toHaveLength(4)
+    expect(requests[1].body).toMatchObject({ temperature: 0, reasoning_effort: 'none' })
+    expect(requests[2].body.reasoning_effort).toBe('none')
+    for (const { body } of requests.slice(1)) {
+      expect(body.max_tokens).toBe(360)
+      expect(body).not.toHaveProperty('max_completion_tokens')
+    }
+  })
+
+  it('handles nested stream_options and independent thinking options before opening a stream', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      if (body.stream_options) {
+        return rejectParameter(res, 'Not supported', 'stream_options.include_usage')
+      }
+      if (body.thinking_budget) return rejectParameter(res, 'Unknown field: thinking_budget')
+      if (body.enable_thinking) return rejectParameter(res, 'Unsupported parameter: enable_thinking')
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+    })
+    const chunks: string[] = []
+    await new OpenAiLlmClient().streamChat({
+      baseUrl, apiKey: '', model: 'qwen-test', reasoningEffort: 'low',
+      messages: [{ role: 'user', content: 'ping' }]
+    }, part => chunks.push(part))
+    expect(requests).toHaveLength(4)
+    expect(requests[1].body).toMatchObject({ thinking_budget: 256, enable_thinking: true })
+    expect(requests[2].body.enable_thinking).toBe(true)
+    expect(chunks).toEqual(['ok'])
+  })
+
+  it('does not retry unrelated unsupported inputs or invalid token limits', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      if (body.stream) return rejectParameter(res, 'Unsupported parameter: messages[0].role')
+      rejectParameter(res, 'Unsupported value: max_completion_tokens must be >= 16', 'max_completion_tokens', 'unsupported_value')
+    })
+    const client = new OpenAiLlmClient()
+    const config = { baseUrl, apiKey: '', model: 'custom' }
+    await expect(client.streamChat({ ...config, messages: [], reasoningEffort: 'low' }, () => {}))
+      .rejects.toThrow('messages[0].role')
+    expect((await client.testConnection(config)).ok).toBe(false)
+    expect(requests).toHaveLength(2)
+  })
+
+  it('does not bounce between incompatible token keys or submit an unlimited request', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      const field = 'max_tokens' in body ? 'max_tokens' : 'max_completion_tokens'
+      rejectParameter(res, 'Unsupported parameter: ' + field)
+    })
+    const result = await new OpenAiLlmClient().testConnection({ baseUrl, apiKey: '', model: 'custom' })
+    expect(result.ok).toBe(false)
+    expect(requests).toHaveLength(2)
+  })
+
+  it('keeps the original limit on a 422 rejection reported via a parameter code', async () => {
+    const { baseUrl, requests } = await startMockServer(({ body }, res) => {
+      if ('max_completion_tokens' in body) {
+        res.writeHead(422, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({
+          error: { code: 'unknown_parameter', param: 'max_completion_tokens', message: 'Invalid request' }
+        }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"choices":[{"message":{"content":"ok"}}]}')
+    })
+    await new OpenAiLlmClient().completeChat({
+      baseUrl, apiKey: '', model: 'legacy', maxTokens: 42, messages: []
+    })
+    expect(requests).toHaveLength(2)
+    expect(requests[1].body.max_tokens).toBe(42)
+  })
+
+  it('never restarts a stream that has already emitted a delta', async () => {
+    const { baseUrl, requests } = await startMockServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write('data: {"choices":[{"delta":{"content":"first"}}]}\n\n')
+      res.end('data: {"error":{"message":"Unsupported parameter: stream_options"}}\n\n')
+    })
+    const chunks: string[] = []
+    await expect(new OpenAiLlmClient().streamChat({
+      baseUrl, apiKey: '', model: 'custom', messages: []
+    }, chunk => chunks.push(chunk))).rejects.toThrow()
+    expect(chunks).toEqual(['first'])
+    expect(requests).toHaveLength(1)
   })
 })
