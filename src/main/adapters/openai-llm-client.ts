@@ -4,7 +4,7 @@ import type {
   ChatCompletionCreateParamsStreaming,
   ChatCompletionMessageParam
 } from 'openai/resources/chat/completions'
-import type { LlmConnectionTestResult, ReasoningEffort } from '@shared/domain'
+import { isOfficialOpenAiBaseUrl, type LlmConnectionTestResult, type ReasoningEffort } from '@shared/domain'
 import { isVisionUnsupportedMessage } from '@shared/llm-errors'
 import type {
   LlmChatMessage,
@@ -177,6 +177,14 @@ function toOpenAiMessages(messages: LlmChatMessage[]): ChatCompletionMessagePara
   })
 }
 
+function isFastTierRejected(error: unknown): boolean {
+  if (!(error instanceof OpenAI.APIError) || (error.status !== 400 && error.status !== 422)) return false
+  const tier = error.param ? error.param === 'service_tier' : /\bservice_tier\b/i.test(error.message)
+  if (!tier) return false
+  const reason = (error.code ?? '') + ' ' + error.message
+  return /unsupported|not supported|does not support|unknown[ _]parameter|unrecognized|invalid[ _](?:enum_)?value|not allowed|extra_forbidden/i.test(reason)
+}
+
 const MAX_CACHED_CLIENTS = 4
 
 export class OpenAiLlmClient implements LlmClientPort {
@@ -213,14 +221,15 @@ export class OpenAiLlmClient implements LlmClientPort {
     reasoningParams: Record<string, unknown>,
     onDelta: (chunk: string) => void,
     onOutputEmitted: () => void,
-    includeUsage = true
+    options: { includeUsage: boolean; useFast: boolean }
   ): Promise<string> {
     const stream = await client.chat.completions.create(
       {
         model: request.model,
         messages: toOpenAiMessages(request.messages),
         stream: true,
-        ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(options.includeUsage ? { stream_options: { include_usage: true } } : {}),
+        ...(options.useFast ? { service_tier: 'fast' } : {}),
         ...reasoningParams
       } as ChatCompletionCreateParamsStreaming,
       { signal: request.signal }
@@ -237,6 +246,7 @@ export class OpenAiLlmClient implements LlmClientPort {
         | undefined
       const reasoningDelta = deltaObj?.reasoning_content ?? deltaObj?.reasoning
       if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+        onOutputEmitted()
         request.onReasoningDelta?.(reasoningDelta)
       }
       const contentDelta = deltaObj?.content
@@ -251,20 +261,24 @@ export class OpenAiLlmClient implements LlmClientPort {
 
   private resolveUnsupportedRetry(
     err: unknown,
-    emittedOutput: boolean,
-    hasReasoningEffort: boolean
+    hasReasoningEffort: boolean,
+    includeUsage: boolean
   ): { dropReasoning: boolean; dropStreamOptions: boolean } | null {
-    if (emittedOutput || !(err instanceof OpenAI.APIError)) return null
+    if (!(err instanceof OpenAI.APIError)) return null
     if (err.status !== 400 && err.status !== 422) return null
     const dropReasoning = hasReasoningEffort && isReasoningParamUnsupportedError(err)
-    const dropStreamOptions = STREAM_OPTIONS_UNSUPPORTED_PATTERN.test(err.message)
+    const dropStreamOptions = includeUsage && STREAM_OPTIONS_UNSUPPORTED_PATTERN.test(err.message)
     return dropReasoning || dropStreamOptions ? { dropReasoning, dropStreamOptions } : null
   }
 
   async streamChat(request: LlmStreamRequest, onDelta: (chunk: string) => void): Promise<string> {
     const client = this.getClient(request)
     const hasImage = requestContainsImage(request.messages)
-    const reasoningParams = buildReasoningParams(
+    const options = {
+      useFast: Boolean(request.openAiFastMode) && !hasImage && isOfficialOpenAiBaseUrl(request.baseUrl),
+      includeUsage: true
+    }
+    let reasoningParams = buildReasoningParams(
       request.reasoningEffort,
       request.baseUrl,
       request.model
@@ -274,24 +288,28 @@ export class OpenAiLlmClient implements LlmClientPort {
       emittedOutput = true
     }
 
-    try {
-      return await this.runStreamAttempt(client, request, reasoningParams, onDelta, markEmitted)
-    } catch (err) {
-      const retry = this.resolveUnsupportedRetry(err, emittedOutput, request.reasoningEffort !== undefined)
-      if (!retry) {
-        throw new Error(formatLlmError(err, hasImage))
-      }
+    // Each retry drops an option. Never replay a stream after any output.
+    for (;;) {
+      request.signal?.throwIfAborted()
       try {
         return await this.runStreamAttempt(
-          client,
-          request,
-          retry.dropReasoning ? {} : reasoningParams,
-          onDelta,
-          markEmitted,
-          !retry.dropStreamOptions
+          client, request, reasoningParams, onDelta, markEmitted, options
         )
-      } catch (retryErr) {
-        throw new Error(formatLlmError(retryErr, hasImage))
+      } catch (err) {
+        if (emittedOutput) throw new Error(formatLlmError(err, hasImage))
+        if (isFastTierRejected(err)) {
+          if (!options.useFast) throw new Error(formatLlmError(err, hasImage))
+          options.useFast = false
+          continue
+        }
+        const retry = this.resolveUnsupportedRetry(
+          err, Object.keys(reasoningParams).length > 0, options.includeUsage
+        )
+        if (!retry) {
+          throw new Error(formatLlmError(err, hasImage))
+        }
+        if (retry.dropReasoning) reasoningParams = {}
+        if (retry.dropStreamOptions) options.includeUsage = false
       }
     }
   }

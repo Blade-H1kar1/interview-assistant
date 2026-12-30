@@ -1459,6 +1459,7 @@ export function SessionWorkbenchView({
       </div>
 
       <AnswerPreferencesDialog
+        llmConfig={llmConfig}
         open={prefsOpen}
         settings={settings}
         onOpenChange={setPrefsOpen}

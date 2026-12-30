@@ -103,6 +103,7 @@ export interface LlmUsage {
 }
 
 export interface LlmStreamRequest extends LlmResolvedConfig {
+  openAiFastMode?: boolean
   messages: LlmChatMessage[]
   signal?: AbortSignal
   reasoningEffort?: ReasoningEffort

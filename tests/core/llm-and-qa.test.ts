@@ -321,6 +321,35 @@ describe('ApplicationCore — Secure LLM Config & Streaming Manual Q&A', () => {
     expect(fastUserTurn).toContain('极速提词')
   })
 
+  it('keeps Fast opt-in separate from answer style and disables it for third-party or image requests', async () => {
+    const dbPath = createTempDbPath()
+    const llmClient = new FakeLlmClient()
+    const ports = { desktopHost: new FakeDesktopHost(), llmClient }
+    let core = createApplicationCore({ dbPath, ports })
+    const config = { baseUrl: 'https://api.openai.com/v1', model: 'test', apiKey: 'fake' }
+    core.updateLlmConfig(config)
+    core.updateSettings({ answerMode: 'fast' })
+    const sessionId = core.createSession().id
+    const ask = async () => {
+      llmClient.nextChunks = ['测试']
+      await core.askQuestion({ sessionId, questionText: '问题' })
+      return llmClient.streamRequests.at(-1)?.openAiFastMode
+    }
+    expect(await ask()).toBe(false)
+    core.updateSettings({ openAiFastMode: true, answerMode: 'standard' })
+    core.close()
+    core = createApplicationCore({ dbPath, ports })
+    expect(await ask()).toBe(true)
+    await core.askQuestion({ sessionId, imageDataUrl: 'data:image/png;base64,AA==' })
+    expect(llmClient.streamRequests.at(-1)?.openAiFastMode).toBe(false)
+    core.updateLlmConfig({ ...config, baseUrl: 'https://gateway.example.org/v1' })
+    expect(await ask()).toBe(false)
+    core.updateLlmConfig(config)
+    core.updateSettings({ openAiFastMode: false })
+    expect(await ask()).toBe(false)
+    core.close()
+  })
+
   it('persists answerStyle across restarts', async () => {
     const dbPath = createTempDbPath()
     const desktopHost = new FakeDesktopHost()
