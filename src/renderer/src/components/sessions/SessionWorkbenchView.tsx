@@ -68,6 +68,15 @@ import {
 } from '@renderer/lib/audio-capture'
 import { AnswerPreferencesDialog } from '@renderer/components/qa/AnswerPreferencesDialog'
 import { MarkdownContent } from '@renderer/components/qa/MarkdownContent'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger
+} from '@renderer/components/ui/alert-dialog'
 import { Badge } from '@renderer/components/ui/badge'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -76,6 +85,64 @@ import { Textarea } from '@renderer/components/ui/textarea'
 import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
 import { MarkdownExportPopover } from './MarkdownExportPopover'
+
+function ClearHistoryButton({
+  detail,
+  interrupted,
+  disabledReason
+}: {
+  detail: InterviewSessionDetail
+  interrupted: boolean
+  disabledReason: string
+}): React.JSX.Element {
+  const clearHistory = useAppStore((state) => state.clearSessionHistory)
+  const { session, qaRecords, transcriptSegments } = detail
+  const empty = !qaRecords.length && !transcriptSegments.length && !interrupted
+  const disabled = Boolean(disabledReason) || empty
+  const hint = disabledReason || (empty ? '暂无历史记录' : '清空本次面试会话的问答记录和转写片段')
+  return (
+    <AlertDialog>
+      <SimpleTooltip label={hint}>
+        <span className="inline-flex">
+          <AlertDialogTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={disabled}
+              className="enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)]"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              清空历史
+            </Button>
+          </AlertDialogTrigger>
+        </span>
+      </SimpleTooltip>
+      <AlertDialogContent>
+        <AlertDialogTitle>清空历史记录</AlertDialogTitle>
+        <AlertDialogDescription className="break-words">
+          确定清空「{session.title}」中的 {qaRecords.length} 条问答记录及关联图片、
+          {transcriptSegments.length} 条转写片段吗？{interrupted && '未完成的回答也会清除。'}
+          保留面试会话、岗位上下文、简历、知识库和热词。此操作无法撤销。
+        </AlertDialogDescription>
+        <div className="mt-5 flex justify-end gap-2">
+          <AlertDialogCancel asChild>
+            <Button variant="secondary" size="sm">取消</Button>
+          </AlertDialogCancel>
+          <AlertDialogAction asChild>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={disabled}
+              onClick={() => void clearHistory(session.id, qaRecords.length, transcriptSegments.length)}
+            >
+              确认清空
+            </Button>
+          </AlertDialogAction>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
 
 interface SessionWorkbenchViewProps {
   detail: InterviewSessionDetail
@@ -257,6 +324,11 @@ export function SessionWorkbenchView({
   const asrReady = isAsrConfigReady(asrConfig)
   const isCapturingThisSession =
     audioCaptureStatus.active && audioCaptureStatus.sessionId === session.id
+  const clearDisabledReason = isCapturingThisSession || togglingCapture
+    ? '请先停止实时转写，再清空历史'
+    : busy || isCheckingQa || activeStreaming || capturingScreenshot
+      ? '请等待当前操作完成'
+      : ''
   const activeReconnectNotice =
     asrReconnectNotice && asrReconnectNotice.sessionId === session.id ? asrReconnectNotice : null
   const activeAsrError =
@@ -734,6 +806,13 @@ export function SessionWorkbenchView({
             disabled={busy}
             iconOnly
             onExport={onExportSessionMarkdown}
+          />
+          {/* A change to the session or counts closes an open confirmation. */}
+          <ClearHistoryButton
+            key={[session.id, detail.qaRecords.length, transcriptSegments.length, qaRecords.length].join(':')}
+            detail={detail}
+            interrupted={qaRecords.length > detail.qaRecords.length}
+            disabledReason={clearDisabledReason}
           />
         </div>
       </header>

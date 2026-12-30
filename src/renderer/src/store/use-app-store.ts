@@ -200,6 +200,7 @@ interface AppState {
   endSession: (id: string) => Promise<void>
   resumeSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
+  clearSessionHistory: (id: string, qaCount: number, segmentCount: number) => Promise<void>
   exportSessionMarkdown: (
     input: ExportSessionMarkdownInput
   ) => Promise<ExportSessionMarkdownResult | null>
@@ -569,6 +570,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     if (event.type === 'sessionChanged') {
+      if (event.historyCleared) {
+        set((state) => ({
+          ...(state.streamingQa?.sessionId === event.sessionId && { streamingQa: null }),
+          ...(state.pendingQa?.sessionId === event.sessionId && { pendingQa: null }),
+          ...(state.activeSessionDetail?.session.id === event.sessionId && { interimTranscripts: {} })
+        }))
+      }
       void window.interviewAssist.listSessions().then((sessions) => {
         set({ sessions })
       })
@@ -928,6 +936,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   resumeSession: async (id) => {
     await runSessionTransition(set, id, () => window.interviewAssist.resumeSession(id))
+  },
+
+  clearSessionHistory: async (id, qaCount, segmentCount) => {
+    set({ busy: true, error: null, shortcutNotice: null })
+    try {
+      await window.interviewAssist.clearSessionHistory(id, qaCount, segmentCount)
+      set({ shortcutNotice: '已清空本次面试会话的历史记录' })
+    } catch (err) {
+      set({ error: formatErrorMessage(err) })
+    } finally {
+      set({ busy: false })
+    }
   },
 
   deleteSession: async (id) => {

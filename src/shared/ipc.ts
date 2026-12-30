@@ -75,6 +75,7 @@ export const IPC_CHANNELS = {
   SESSIONS_END: 'sessions:end',
   SESSIONS_RESUME: 'sessions:resume',
   SESSIONS_DELETE: 'sessions:delete',
+  SESSIONS_CLEAR_HISTORY: 'sessions:clearHistory',
   SESSIONS_EXPORT_MARKDOWN: 'sessions:exportMarkdown',
   QA_ASK: 'qa:ask',
   QA_QUICK_ANSWER: 'qa:quickAnswer',
@@ -151,6 +152,7 @@ export interface InterviewAssistApi {
   endSession(id: string): Promise<InterviewSession>
   resumeSession(id: string): Promise<InterviewSession>
   deleteSession(id: string): Promise<void>
+  clearSessionHistory(id: string, qaCount: number, segmentCount: number): Promise<void>
   exportSessionMarkdown(input: ExportSessionMarkdownInput): Promise<ExportSessionMarkdownResult>
   askQuestion(input: AskQuestionInput): Promise<QaRecord>
   quickAnswer(sessionId: string): Promise<QaRecord | null>

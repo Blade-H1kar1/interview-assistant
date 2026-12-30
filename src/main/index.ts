@@ -221,6 +221,11 @@ function registerIpcHandlers(appCore: ApplicationCore): void {
   ipcMain.handle(IPC_CHANNELS.SESSIONS_RESUME, (_event, id: string) => appCore.resumeSession(id))
   ipcMain.handle(IPC_CHANNELS.SESSIONS_DELETE, (_event, id: string) => appCore.deleteSession(id))
   ipcMain.handle(
+    IPC_CHANNELS.SESSIONS_CLEAR_HISTORY,
+    (_event, id: string, qaCount: number, segmentCount: number) =>
+      appCore.clearSessionHistory(id, qaCount, segmentCount)
+  )
+  ipcMain.handle(
     IPC_CHANNELS.SESSIONS_EXPORT_MARKDOWN,
     (_event, input: ExportSessionMarkdownInput) => appCore.exportSessionMarkdown(input)
   )

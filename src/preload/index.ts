@@ -90,6 +90,8 @@ const interviewAssistApi: InterviewAssistApi = {
   endSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_END, id),
   resumeSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_RESUME, id),
   deleteSession: (id: string) => ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_DELETE, id),
+  clearSessionHistory: (id, qaCount, segmentCount) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_CLEAR_HISTORY, id, qaCount, segmentCount),
   exportSessionMarkdown: (input: ExportSessionMarkdownInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SESSIONS_EXPORT_MARKDOWN, input),
   askQuestion: (input: AskQuestionInput) => ipcRenderer.invoke(IPC_CHANNELS.QA_ASK, input),
