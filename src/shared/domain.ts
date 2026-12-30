@@ -363,6 +363,7 @@ export const AppSettingsSchema = z.object({
     .int()
     .min(MIN_STANDARD_ANSWER_CHARS)
     .max(MAX_STANDARD_ANSWER_CHARS),
+  openAiFastMode: z.boolean().default(false),
   fastReasoningEffort: ReasoningEffortSchema,
   standardReasoningEffort: ReasoningEffortSchema,
   transcribeMyVoice: z.boolean(),
@@ -402,6 +403,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   answerFontSize: 15,
   fastAnswerMaxChars: DEFAULT_FAST_ANSWER_CHARS,
   standardAnswerMaxChars: DEFAULT_STANDARD_ANSWER_CHARS,
+  openAiFastMode: false,
   fastReasoningEffort: 'none',
   standardReasoningEffort: 'none',
   transcribeMyVoice: false,
@@ -497,6 +499,17 @@ export const DEFAULT_LLM_CONFIG: LlmConfigSummary = {
   vision: { ...DEFAULT_LLM_ROLE_CONFIG },
   offline: { ...DEFAULT_LLM_ROLE_CONFIG },
   refine: { ...DEFAULT_LLM_ROLE_CONFIG }
+}
+
+export function isOfficialOpenAiBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl.trim())
+    return url.origin === 'https://api.openai.com' &&
+      url.pathname.replace(/\/+$/, '') === '/v1' &&
+      !url.username && !url.password && !url.search && !url.hash
+  } catch {
+    return false
+  }
 }
 
 export function isLocalLlmBaseUrl(baseUrl: string): boolean {

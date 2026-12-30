@@ -27,6 +27,7 @@ import {
   WindowModeSchema,
   isLocalLlmBaseUrl,
   isMicTranscriptionRequired,
+  isOfficialOpenAiBaseUrl,
   UpdateAppSettingsInputSchema,
   UpdateAsrConfigInputSchema,
   UpdateInterviewSessionInputSchema,
@@ -1985,6 +1986,8 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
           messages,
           signal: abortController.signal,
           reasoningEffort,
+          openAiFastMode:
+            settings.openAiFastMode && !normalizedImageDataUrl && isOfficialOpenAiBaseUrl(config.baseUrl),
           onUsage: (usage) => {
             if (myGeneration !== qaGeneration) return
             lastUsage = usage

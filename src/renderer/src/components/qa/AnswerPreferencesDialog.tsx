@@ -5,6 +5,9 @@ import {
   MAX_STANDARD_ANSWER_CHARS,
   MIN_FAST_ANSWER_CHARS,
   MIN_STANDARD_ANSWER_CHARS,
+  isLlmConfigReady,
+  isOfficialOpenAiBaseUrl,
+  type LlmConfigSummary,
   type AnswerMode,
   type AnswerStyle,
   type AppSettings,
@@ -19,10 +22,12 @@ import {
   DialogTitle
 } from '@renderer/components/ui/dialog'
 import { Slider } from '@renderer/components/ui/slider'
+import { Switch } from '@renderer/components/ui/switch'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { cn } from '@renderer/lib/cn'
 
 interface AnswerPreferencesDialogProps {
+  llmConfig: LlmConfigSummary
   open: boolean
   settings: AppSettings
   onOpenChange: (open: boolean) => void
@@ -88,6 +93,7 @@ const ANSWER_STYLES: Array<{
 ]
 
 export function AnswerPreferencesDialog({
+  llmConfig,
   open,
   settings,
   onOpenChange,
@@ -245,6 +251,22 @@ export function AnswerPreferencesDialog({
                 </div>
               </div>
             </div>
+            {isLlmConfigReady(llmConfig) && isOfficialOpenAiBaseUrl(llmConfig.baseUrl) && (
+              <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--border-subtle)] px-3.5 py-3">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">OpenAI Fast Mode</div>
+                  <p id="fast-tier-hint" className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    为文字和语音问答请求加速，可能增加 API 费用。与回答模式独立，关闭时沿用项目默认档位。
+                  </p>
+                </div>
+                <Switch
+                  aria-label="OpenAI Fast Mode"
+                  aria-describedby="fast-tier-hint"
+                  checked={settings.openAiFastMode}
+                  onCheckedChange={(openAiFastMode) => void onUpdateSettings({ openAiFastMode })}
+                />
+              </div>
+            )}
           </section>
 
           {/* 2. Answer Style */}
