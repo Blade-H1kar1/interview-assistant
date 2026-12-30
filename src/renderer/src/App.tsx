@@ -325,6 +325,8 @@ export function App(): React.JSX.Element {
     if (activeNav === 'knowledgeBases') {
       return (
         <KnowledgeBasesView
+          pinnedCharLimit={settings.pinnedKnowledgeCharLimit}
+          onUpdatePinnedCharLimit={(pinnedKnowledgeCharLimit) => updateSettings({ pinnedKnowledgeCharLimit })}
           documents={knowledgeDocuments}
           busy={busy}
           onCreateDocument={createKnowledgeDocument}

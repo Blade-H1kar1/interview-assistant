@@ -1800,7 +1800,7 @@ export function createApplicationCore(options: CreateApplicationCoreOptions): Ap
       db,
       session.mountedKbIds,
       params.questionText,
-      { recentContextTexts }
+      { recentContextTexts, pinnedCharLimit: settings.pinnedKnowledgeCharLimit }
     )
     sourceBadges.push(...retrievedKnowledge.sourceBadges)
 
