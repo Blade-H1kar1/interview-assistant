@@ -539,6 +539,51 @@ describe('ApplicationCore — Resumes, Knowledge Bases & Local BM25 Retrieval', 
     core.close()
   })
 
+  it('persists the per-session pinned text limit, keeps existing settings and rejects invalid values', async () => {
+    const dbPath = join(createTempDir(), 'interview-assist.db')
+    const llmClient = new FakeLlmClient()
+    const clock = new FakeClock('2026-12-07T15:00:00.000Z')
+    const ports = { desktopHost: new FakeDesktopHost(), llmClient, clock }
+    let core = createApplicationCore({ dbPath, ports })
+    core.updateLlmConfig({ baseUrl: 'https://api.example.com/v1', model: 'test', apiKey: 'fake' })
+    core.updateSettings({ autoEnrichKnowledgeIndex: false, answerFontSize: 17 })
+    expect(core.getSettings().pinnedKnowledgeCharLimit).toBe(8000)
+    for (const limit of [0, -1, 12000.5, 24001]) {
+      expect(() => core.updateSettings({ pinnedKnowledgeCharLimit: limit })).toThrow()
+    }
+
+    const first = core.createKnowledgeDocument({
+      title: '旧文档', isPinned: true, content: '限流策略'.padEnd(12000, '甲')
+    })
+    clock.advanceMs(1000)
+    const second = core.createKnowledgeDocument({
+      title: '新文档', isPinned: true, content: '缓存策略'.padEnd(12000, '乙')
+    })
+    const sessionId = core.createSession({ mountedKbIds: [first.id, second.id] }).id
+    const ask = async () => {
+      clock.advanceMs(1000)
+      llmClient.nextChunks = ['建议']
+      await core.askQuestion({ sessionId, questionText: '如何限流？' })
+      return String(llmClient.streamRequests.at(-1)?.messages[0].content)
+    }
+    expect(await ask()).not.toContain('缓存策略')
+    core.updateSettings({ pinnedKnowledgeCharLimit: 24000 })
+    core.close()
+    core = createApplicationCore({ dbPath, ports })
+    expect(core.getSettings()).toMatchObject({ pinnedKnowledgeCharLimit: 24000, answerFontSize: 17 })
+    const full = await ask()
+    expect(full).toContain('缓存策略')
+    expect(full).toContain('限流策略')
+
+    core.updateSettings({ pinnedKnowledgeCharLimit: 23999 })
+    const partial = await ask()
+    expect(partial).toContain('缓存策略')
+    expect(partial).not.toContain('限流策略')
+    core.updateSettings({ pinnedKnowledgeCharLimit: 8000 })
+    expect(await ask()).not.toContain('缓存策略')
+    core.close()
+  })
+
   it('falls back oversized pinned docs (> 8000 chars) to boosted BM25 and deduplicates identical snippets', async () => {
     const dir = createTempDir()
     const dbPath = join(dir, 'interview-assist.db')

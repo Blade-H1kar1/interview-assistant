@@ -1,11 +1,10 @@
 import {
-  KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT,
-  KNOWLEDGE_PINNED_HARD_CAP
+  DEFAULT_PINNED_KNOWLEDGE_CHARS,
+  KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
 } from '@shared/domain'
 import type { SqliteDb } from './db'
 
 export const DIRECT_INJECTION_CHAR_LIMIT = KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT
-const PINNED_DIRECT_INJECTION_CHAR_CAP = KNOWLEDGE_PINNED_HARD_CAP
 const MAX_ENTRY_CHUNK_CHARS = 1100
 const BM25_TOP_K = 5
 const BM25_CANDIDATE_LIMIT = 36
@@ -666,6 +665,7 @@ export function ensureKnowledgeIndexVersion(
 }
 
 export interface RetrieveKnowledgeOptions {
+  pinnedCharLimit?: number
   excludeDocIds?: string[]
   recentContextTexts?: string[]
 }
@@ -913,8 +913,9 @@ export function retrieveKnowledgeContext(
     return { directBlocks: [], retrievedBlocks: [], sourceBadges: [], mode: 'none' }
   }
 
-  // Only explicitly pinned documents (within PINNED_DIRECT_INJECTION_CHAR_CAP) are direct-injected
-  // into system prompt; all non-pinned docs and oversized pinned docs use local FTS5/BM25 retrieval.
+  // The limit applies to the combined text of all mounted, pinned documents.
+  // Documents that do not fit remain available for boosted retrieval.
+  const pinnedCharLimit = options.pinnedCharLimit ?? DEFAULT_PINNED_KNOWLEDGE_CHARS
   const directBlocks: string[] = []
   const directDocIds = new Set<string>()
   const overflowPinnedDocIds = new Set<string>()
@@ -924,7 +925,7 @@ export function retrieveKnowledgeContext(
   for (const doc of nonEmptyDocs) {
     if (doc.is_pinned !== 1) continue
     const trimmed = doc.content.trim()
-    if (pinnedUsedChars + trimmed.length > PINNED_DIRECT_INJECTION_CHAR_CAP) {
+    if (pinnedUsedChars + trimmed.length > pinnedCharLimit) {
       overflowPinnedDocIds.add(doc.doc_id)
       continue
     }

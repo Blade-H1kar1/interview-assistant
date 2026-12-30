@@ -46,7 +46,9 @@ export type QaTriggerType = z.infer<typeof QaTriggerTypeSchema>
 
 export const KNOWLEDGE_DIRECT_INJECTION_CHAR_LIMIT = 6000
 export const KNOWLEDGE_PINNED_WARN_CHAR_LIMIT = 4000
-export const KNOWLEDGE_PINNED_HARD_CAP = 8000
+export const DEFAULT_PINNED_KNOWLEDGE_CHARS = 8_000
+export const MAX_PINNED_KNOWLEDGE_CHARS = 24_000
+const PinnedKnowledgeCharLimitSchema = z.number().int().min(1).max(MAX_PINNED_KNOWLEDGE_CHARS)
 
 export const DocumentSourceTypeSchema = z.enum(['pdf', 'markdown', 'manual'])
 export type DocumentSourceType = z.infer<typeof DocumentSourceTypeSchema>
@@ -376,6 +378,7 @@ export const AppSettingsSchema = z.object({
   minTriggerCharCount: z.number().int().min(MIN_TRIGGER_CHAR_COUNT).max(MAX_TRIGGER_CHAR_COUNT),
   offlineLlmEngine: OfflineLlmEngineSchema,
   offlineCliCommand: z.string(),
+  pinnedKnowledgeCharLimit: PinnedKnowledgeCharLimitSchema.default(DEFAULT_PINNED_KNOWLEDGE_CHARS),
   autoEnrichKnowledgeIndex: z.boolean()
 })
 
@@ -415,6 +418,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   minTriggerCharCount: DEFAULT_MIN_TRIGGER_CHAR_COUNT,
   offlineLlmEngine: 'api',
   offlineCliCommand: '',
+  pinnedKnowledgeCharLimit: DEFAULT_PINNED_KNOWLEDGE_CHARS,
   autoEnrichKnowledgeIndex: true
 }
 

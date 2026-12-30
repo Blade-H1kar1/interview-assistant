@@ -11,8 +11,9 @@ import {
   X
 } from 'lucide-react'
 import {
-  KNOWLEDGE_PINNED_HARD_CAP,
+  DEFAULT_PINNED_KNOWLEDGE_CHARS,
   KNOWLEDGE_PINNED_WARN_CHAR_LIMIT,
+  MAX_PINNED_KNOWLEDGE_CHARS,
   type CreateKnowledgeDocumentInput,
   type DocumentFileInspection,
   type DocumentSourceType,
@@ -42,11 +43,14 @@ import {
   DialogTitle
 } from '@renderer/components/ui/dialog'
 import { Input } from '@renderer/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { SimpleTooltip } from '@renderer/components/ui/tooltip'
 import { cn } from '@renderer/lib/cn'
 
 interface KnowledgeBasesViewProps {
+  pinnedCharLimit: number
+  onUpdatePinnedCharLimit: (limit: number) => Promise<void>
   documents: KnowledgeDocument[]
   busy: boolean
   onCreateDocument: (input: CreateKnowledgeDocumentInput) => Promise<KnowledgeDocument>
@@ -114,7 +118,70 @@ function getEnrichmentDisplay(doc: KnowledgeDocument): EnrichmentDisplayMeta {
   }
 }
 
+function PinnedLimitControl({
+  pinnedCharLimit,
+  onUpdatePinnedCharLimit
+}: Pick<KnowledgeBasesViewProps, 'pinnedCharLimit' | 'onUpdatePinnedCharLimit'>): React.JSX.Element {
+  const [open, setOpen] = React.useState(false)
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="sm">
+          <Pin className="h-3.5 w-3.5" />
+          常驻上限 {pinnedCharLimit.toLocaleString()} 字符
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-80 p-4" aria-label="常驻上限">
+        <form
+          className="space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const limit = Number(new FormData(event.currentTarget).get('limit'))
+            void onUpdatePinnedCharLimit(limit)
+            setOpen(false)
+          }}
+        >
+          <label className="block space-y-1.5 text-xs font-medium">
+            <span>每场面试的常驻总上限（1 至 {MAX_PINNED_KNOWLEDGE_CHARS.toLocaleString()} 字符）</span>
+            <Input
+              key={pinnedCharLimit}
+              name="limit"
+              type="number"
+              required
+              min={1}
+              max={MAX_PINNED_KNOWLEDGE_CHARS}
+              defaultValue={pinnedCharLimit}
+              aria-describedby="pinned-limit-hint"
+            />
+          </label>
+          <p id="pinned-limit-hint" className="text-xs leading-relaxed text-[var(--text-secondary)]">
+            此设置对所有面试会话生效。每场挂载的常驻文档共用上限，放不下的文档优先按需检索。
+            调高上限可能增加每次提问的输入费用和等待时间。
+          </p>
+          <div className="flex items-center justify-between">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                void onUpdatePinnedCharLimit(DEFAULT_PINNED_KNOWLEDGE_CHARS)
+                setOpen(false)
+              }}
+            >
+              恢复默认上限
+            </Button>
+            <Button type="submit" variant="primary" size="sm">保存</Button>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 export function KnowledgeBasesView({
+  pinnedCharLimit,
+  onUpdatePinnedCharLimit,
   documents,
   busy,
   onCreateDocument,
@@ -277,6 +344,10 @@ export function KnowledgeBasesView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <PinnedLimitControl
+            pinnedCharLimit={pinnedCharLimit}
+            onUpdatePinnedCharLimit={onUpdatePinnedCharLimit}
+          />
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => setCreateDocOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
             <span>新建文档</span>
@@ -318,7 +389,7 @@ export function KnowledgeBasesView({
           <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="text-xs font-medium text-[var(--text-secondary)]">全部文档</span>
-              <SimpleTooltip label="默认按问题相关性检索匹配片段，仅常驻文档全量注入">
+              <SimpleTooltip label="常驻文档在总上限内全文引用，超出时优先按需检索">
                 <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
                   检索
                 </span>
@@ -700,13 +771,14 @@ export function KnowledgeBasesView({
         <AlertDialogContent>
           <AlertDialogTitle>设为常驻知识文档？</AlertDialogTitle>
           <AlertDialogDescription>
-            设为常驻后，整篇文档将全量注入每次提问上下文，请控制篇幅不要太长（当前共{' '}
-            {pinConfirmDoc?.charCount ?? 0} 字）。
-            {pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_HARD_CAP
-              ? ` 当前文档已超过常驻硬上限（${KNOWLEDGE_PINNED_HARD_CAP} 字），设为常驻后将自动转为高优先级按需检索，避免拖慢回答速度。`
-              : pinConfirmDoc && pinConfirmDoc.charCount > KNOWLEDGE_PINNED_WARN_CHAR_LIMIT
-                ? ` 当前文档已超过建议长度（${KNOWLEDGE_PINNED_WARN_CHAR_LIMIT} 字），可能占用较多上下文空间。`
-                : ''}
+            当前文档共 {pinConfirmDoc?.charCount ?? 0} 字符。每场面试挂载的常驻文档共用
+            {' '}{pinnedCharLimit.toLocaleString()} 字符的上限。
+            {pinConfirmDoc && pinConfirmDoc.charCount > pinnedCharLimit
+              ? '本文档已超过上限，设为常驻后将优先按需检索。'
+              : '剩余容量足够时会全文引用，否则优先按需检索。'}
+            {pinConfirmDoc && pinConfirmDoc.charCount <= pinnedCharLimit &&
+              pinConfirmDoc.charCount > KNOWLEDGE_PINNED_WARN_CHAR_LIMIT &&
+              '文档较长，全文引用可能增加输入费用。'}
           </AlertDialogDescription>
           <div className="mt-5 flex justify-end gap-2">
             <AlertDialogCancel asChild>
