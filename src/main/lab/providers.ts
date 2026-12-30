@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import type { LabReport } from '@shared/replay-lab'
-import { buildReasoningParams, extractLlmUsage } from '../adapters/openai-llm-client'
+import { buildReasoningParams, createCompatibleChat, extractLlmUsage } from '../adapters/openai-llm-client'
 import type { AsrProviderPort, LlmClientPort, LlmStreamRequest, LlmUsage } from '../core/ports'
 import type { TimedTranscript } from '../../../tests/core/bailian-capture'
 
@@ -126,12 +126,12 @@ export function meteredClient(
     let reasoning = ''
     const requestModel = input.model?.trim() || report.config.model
     try {
-      const stream = await sdk.chat.completions.create({
-        model: requestModel, messages, stream: true, max_tokens: output,
+      const stream = await createCompatibleChat(sdk, {
+        model: requestModel, messages, stream: true, max_completion_tokens: output,
         ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
         stream_options: { include_usage: true },
         ...buildReasoningParams(input.reasoningEffort, labBaseURL, requestModel)
-      }, { signal })
+      }, signal)
       for await (const chunk of stream) {
         const extracted = extractLlmUsage(chunk.usage)
         if (extracted) {
